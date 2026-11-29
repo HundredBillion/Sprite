@@ -588,3 +588,5 @@ from `fix/sprite-gap-audit-2026-10-06`. All confirmed findings and introduced
 regressions are fixed, verified and independently reviewed. The final publication
 record changes documentation only; no merge, release or deployment is performed.
 Hosted CI results are reported separately; local native-platform limits remain.
+
+Candidate follow-up: GAP-C01–05 investigations and fixes, continuing stable IDs SPR-024–028, are maintained in [sprite-candidate-audit.md](sprite-candidate-audit.md). This follow-up preserves the earlier accepted fixes and records actual reproduction scope separately from unavailable native qualification.

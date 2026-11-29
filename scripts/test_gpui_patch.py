@@ -4,7 +4,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from scripts.check_gpui_patch import ROOT, archive_path, verify
+if __package__:
+    from scripts.check_gpui_patch import ROOT, archive_path, verify
+else:
+    from check_gpui_patch import ROOT, archive_path, verify
 
 
 def rust_test(source):
@@ -111,6 +114,68 @@ fn uncomposed_ascii_retains_key_delivery_and_multibyte_is_native() {
                                           'commit_text.len() == 1'))
         self.assertNotEqual(result.returncode, 0, 'baseline Wayland branch must be red')
         self.assertIn('composing_one_byte_commit_before_done_is_native', result.stdout)
+
+
+
+
+class NativeQuitPatchTests(unittest.TestCase):
+    def test_native_admission_is_before_irreversible_shutdown(self):
+        app = (ROOT / "vendor/gpui/src/app.rs").read_text()
+        platform = (ROOT / "vendor/gpui/src/platform.rs").read_text()
+        mac = (ROOT / "vendor/gpui/src/platform/mac/platform.rs").read_text()
+        self.assertIn('fn on_quit_request(&self, _callback: Box<dyn FnMut() -> bool>) {}', platform)
+        self.assertIn('platform.on_quit_request(Box::new({', app)
+        self.assertIn('app.try_borrow_mut()', app)
+        final = app[app.index('    pub fn shutdown('):app.index('    pub fn shutdown(') + 1300]
+        self.assertIn('self.windows.clear()', final)
+        self.assertNotIn('request_quit', final)
+        self.assertIn('sel!(applicationShouldTerminate:)', mac)
+        self.assertIn('should_terminate as extern "C" fn(&mut Object, Sel, id) -> usize', mac)
+        self.assertIn('dispatch_async_f(dispatch_get_main_queue()', mac)
+
+    def test_actual_cocoa_admission_body_policy_with_portable_lock_adapter(self):
+        mac = (ROOT / "vendor/gpui/src/platform/mac/platform.rs").read_text()
+        start = mac.index('extern "C" fn should_terminate(')
+        end = mac.index('extern "C" fn will_terminate(', start)
+        body = mac[start:end]
+        harness = r'''
+#![allow(non_camel_case_types)]
+use std::{rc::Rc, cell::RefCell};
+type Sel = ();
+type id = ();
+struct State { quit_request: Option<Box<dyn FnMut() -> bool>>, evaluating_quit_request: bool }
+struct Lock<T>(RefCell<T>);
+impl<T> Lock<T> { fn lock(&self) -> std::cell::RefMut<'_, T> { self.0.borrow_mut() } }
+struct MacPlatform(Lock<State>);
+struct Object { platform: Rc<MacPlatform> }
+unsafe fn get_mac_platform(object: &Object) -> Rc<MacPlatform> { object.platform.clone() }
+fn object() -> Object {
+ Object { platform: Rc::new(MacPlatform(Lock(RefCell::new(State { quit_request: None, evaluating_quit_request: false })))) }
+}
+''' + body + r'''
+#[test]
+fn default_cancel_restore_and_ready() {
+ let mut object=object();
+ assert_eq!(should_terminate(&mut object, (), ()), 1);
+ let allow=Rc::new(std::cell::Cell::new(false));
+ let control=allow.clone();
+ let platform=object.platform.clone();
+ object.platform.0.lock().quit_request=Some(Box::new(move || {
+  assert!(platform.0.0.try_borrow_mut().is_ok(), "callback ran under platform lock");
+  let mut nested=Object { platform: platform.clone() };
+  assert_eq!(should_terminate(&mut nested, (), ()), 0, "nested absence allowed termination");
+  control.get()
+ }));
+ assert_eq!(should_terminate(&mut object, (), ()), 0);
+ assert_eq!(should_terminate(&mut object, (), ()), 0);
+ allow.set(true);
+ assert_eq!(should_terminate(&mut object, (), ()), 1);
+ assert!(object.platform.0.lock().quit_request.is_some());
+}
+'''
+        result = rust_test(harness)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('default_cancel_restore_and_ready', result.stdout)
 
 
 if __name__ == '__main__':

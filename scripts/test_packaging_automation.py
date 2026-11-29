@@ -1,11 +1,112 @@
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import tomllib
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+class ReleaseSourceTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            system = platform.freedesktop_os_release()
+        except OSError:
+            system = {}
+        if 'arch' not in (system.get('ID', '') + ' ' + system.get('ID_LIKE', '')).split():
+            self.skipTest('actual makepkg retrieval requires an Arch Linux host')
+        if not shutil.which('makepkg'):
+            self.skipTest('actual makepkg retrieval requires makepkg')
+        if os.geteuid() == 0:
+            self.skipTest('makepkg refuses to run as root')
+        directory = tempfile.TemporaryDirectory(prefix='sprite-release-source-')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.upstream = self.root / 'Sprite.git'
+        self.upstream.mkdir()
+        self.git('init', '-q')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('config', 'commit.gpgsign', 'false')
+        self.git('config', 'tag.gpgsign', 'false')
+        metadata = subprocess.run(
+            ['bash', '-c', '. ./PKGBUILD; printf "%s" "$pkgver"'],
+            cwd=REPO / 'packaging', capture_output=True, text=True, check=True, timeout=15,
+        )
+        self.release_version = metadata.stdout
+        major, minor, patch = map(int, self.release_version.split('.'))
+        self.later_version = f'{major}.{minor}.{patch + 1}'
+        self.head_version = f'{major}.{minor}.{patch + 2}'
+        self.manifest = self.upstream / 'Cargo.toml'
+        self.manifest.write_text(f'[workspace.package]\nversion = "{self.release_version}"\n')
+        self.git('add', 'Cargo.toml')
+        self.git('commit', '-qm', 'released version')
+        self.git('tag', f'v{self.release_version}')
+        self.manifest.write_text(f'[workspace.package]\nversion = "{self.later_version}"\n')
+        self.git('commit', '-qam', 'later HEAD')
+
+    def git(self, *arguments):
+        return subprocess.run(
+            ['git', *arguments], cwd=self.upstream,
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+
+    def retrieve(self, version=None):
+        packaging = self.root / 'packaging'
+        packaging.mkdir()
+        recipe = (REPO / 'packaging/PKGBUILD').read_text()
+        recipe = recipe.replace(
+            'url="https://github.com/HundredBillion/Sprite"',
+            f'url="{self.upstream.with_suffix("").as_uri()}"',
+        )
+        if version is not None:
+            recipe = recipe.replace(f'pkgver={self.release_version}\n', f'pkgver={version}\n')
+        # Source selection uses the real recipe; preparation would fetch unrelated dependencies.
+        recipe += '\nprepare() { :; }\nbuild() { :; }\ncheck() { :; }\npackage() { :; }\n'
+        (packaging / 'PKGBUILD').write_text(recipe)
+        config = self.root / 'makepkg.conf'
+        shutil.copy('/etc/makepkg.conf', config)
+        env = dict(os.environ, LC_ALL='C', **{
+            name: str(packaging)
+            for name in ('SRCDEST', 'PKGDEST', 'SRCPKGDEST', 'LOGDEST', 'BUILDDIR')
+        })
+        result = subprocess.run(
+            ['makepkg', '--config', str(config), '--nobuild', '--nodeps',
+             '--skippgpcheck', '--skipchecksums'],
+            cwd=packaging, env=env, capture_output=True, text=True, timeout=30,
+        )
+        return packaging, result
+
+    def test_fixed_package_label_retrieves_release_instead_of_later_head(self):
+        packaging, result = self.retrieve()
+        diagnostics = f'makepkg exit {result.returncode}\n{result.stdout}\n{result.stderr}'
+        self.assertEqual(result.returncode, 0, diagnostics)
+        metadata = subprocess.run(
+            ['bash', '-c', '. ./PKGBUILD; printf "%s" "$pkgver"'],
+            cwd=packaging, capture_output=True, text=True, check=True, timeout=15,
+        )
+        source_version = tomllib.loads((packaging / 'src/Sprite/Cargo.toml').read_text())['workspace']['package']['version']
+        self.assertEqual(source_version, metadata.stdout, diagnostics)
+
+    def test_missing_release_tag_refuses_retrieval_from_fresh_cache(self):
+        self.git('tag', '-d', f'v{self.release_version}')
+        _, result = self.retrieve()
+        diagnostics = f'makepkg exit {result.returncode}\n{result.stdout}\n{result.stderr}'
+        self.assertNotEqual(result.returncode, 0, diagnostics)
+        self.assertIn(f'invalid reference: v{self.release_version}', result.stderr, diagnostics)
+
+    def test_updated_package_label_selects_later_release_tag(self):
+        self.git('tag', f'v{self.later_version}')
+        self.manifest.write_text(f'[workspace.package]\nversion = "{self.head_version}"\n')
+        self.git('commit', '-qam', 'HEAD after later release')
+        packaging, result = self.retrieve(version=self.later_version)
+        diagnostics = f'makepkg exit {result.returncode}\n{result.stdout}\n{result.stderr}'
+        self.assertEqual(result.returncode, 0, diagnostics)
+        source_version = tomllib.loads((packaging / 'src/Sprite/Cargo.toml').read_text())['workspace']['package']['version']
+        self.assertEqual(source_version, self.later_version, diagnostics)
 
 
 class LocalPackagingTests(unittest.TestCase):

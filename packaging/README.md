@@ -9,7 +9,7 @@ from the pinned Ghostty checkout before installation.
 | `install.sh` | Installs an already-built Sprite into a prefix. Builds nothing. |
 | `sprite.desktop` | The desktop entry. Passes `desktop-file-validate`. |
 | `sprite.svg` | The icon, scalable, for `hicolor/scalable/apps`. |
-| `PKGBUILD` | The Arch recipe, building from a clean checkout. |
+| `PKGBUILD` | The Arch release recipe, building from the `v$pkgver` Git tag. |
 | `PKGBUILD.local` | Packages the existing release binary with the workspace version. Its preparation generates terminfo. |
 | `prepare.sh` | Generates `target/ghostty.terminfo` with Zig from the pinned Ghostty source. |
 | `third-party-notices.py` | Regenerates `THIRD-PARTY-NOTICES.md` from Cargo's resolution. |
@@ -102,9 +102,16 @@ cd packaging
 makepkg -si
 ~~~
 
+The distribution recipe retrieves the release tag `v$pkgver`, so an advancing
+upstream HEAD cannot change the source packaged under a fixed version label.
+The matching tag must exist; makepkg refuses retrieval if it is missing.
+This selects a tag, without verifying its signature or preventing upstream tag
+replacement.
+
 `packaging/update.sh` uses `PKGBUILD.local` after building the release binary.
 The local recipe requires Zig, ncurses and Python; its version comes from
-`Cargo.toml`, and its `prepare()` generates terminfo even in a fresh checkout.
+the working tree's `Cargo.toml`, and its `prepare()` generates terminfo even in
+a fresh checkout. It packages local work without retrieving a release tag.
 
 Two deviations from the distribution recipe's usual makepkg shape, both deliberate:
 

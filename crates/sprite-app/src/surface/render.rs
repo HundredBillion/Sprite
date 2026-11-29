@@ -2,6 +2,8 @@
 //! built fresh on every frame the way GPUI's own views are. Decoded SVGs stay
 //! with the description so redraws reuse them and an update releases them.
 
+mod svg_filters;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
@@ -106,6 +108,14 @@ pub(crate) fn render_svg_with_budget(
         .checked_mul(height as usize)?
         .checked_mul(4)?;
     if bytes > available_bytes.min(MAX_SVG_RASTER_BYTES) {
+        return None;
+    }
+    if !svg_filters::admitted(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        width,
+        height,
+    ) {
         return None;
     }
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
@@ -388,6 +398,145 @@ mod tests {
 
     use crate::config::Colors;
     use crate::surface::description;
+
+    #[test]
+    fn primitive_subregion_metadata_is_validated_before_actual_rendering() {
+        for primitive_width in [4097, 16] {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><defs><filter id='f' filterUnits='userSpaceOnUse' primitiveUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'><feFlood x='1' y='1' width='{primitive_width}' height='8' flood-color='red'/></filter></defs><rect width='16' height='16' filter='url(#f)'/></svg>"
+            );
+            assert_eq!(render_svg(&svg, None).is_some(), primitive_width == 16);
+        }
+    }
+
+    #[test]
+    fn modest_supported_filters_render_visible_icons_at_display_scale() {
+        for primitive in [
+            "<feGaussianBlur stdDeviation='.6'/>",
+            "<feDropShadow dx='1' dy='1' stdDeviation='.6'/>",
+            "<feFlood flood-color='red'/><feComposite in2='SourceGraphic' operator='in'/>",
+            "<feColorMatrix type='saturate' values='.5'/><feComponentTransfer><feFuncA type='linear' slope='.8'/></feComponentTransfer>",
+            "<feOffset dx='1'/><feBlend in2='SourceGraphic'/>",
+            "<feFlood flood-color='red' result='r'/><feMerge><feMergeNode in='r'/><feMergeNode in='SourceGraphic'/></feMerge>",
+        ] {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><defs><filter id='f'>{primitive}</filter></defs><rect x='3' y='3' width='10' height='10' fill='blue' filter='url(#f)'/></svg>"
+            );
+            for width in [16.0, 32.0, 64.0] {
+                let image = render_svg(&svg, Some(width))
+                    .unwrap_or_else(|| panic!("{primitive} at {width}"));
+                assert!(
+                    image
+                        .as_bytes(0)
+                        .unwrap()
+                        .chunks_exact(4)
+                        .any(|pixel| pixel[3] != 0)
+                );
+            }
+        }
+        assert!(render_svg("<svg xmlns='http://www.w3.org/2000/svg' width='512' height='512'><rect width='512' height='512'/></svg>", None).is_some());
+    }
+
+    #[test]
+    fn large_unequal_filter_regions_and_reused_definitions_reach_actual_decoder() {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='512' height='512'><defs><filter id='a' filterUnits='userSpaceOnUse' x='0' y='0' width='512' height='512'><feFlood/></filter><filter id='b' filterUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'><feColorMatrix/></filter></defs><rect width='16' height='16' filter='url(#a) url(#b)'/></svg>";
+        assert!(render_svg(svg, None).is_none());
+        assert!(render_svg(svg, Some(64.0)).is_some());
+        let defs =
+            "<defs><filter id='f' x='0' y='0' width='1' height='1'><feFlood/></filter></defs>";
+        for (count, accepted) in [(2, true), (3, false)] {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='512' height='512'>{defs}{}</svg>",
+                "<rect width='512' height='512' filter='url(#f)'/>".repeat(count)
+            );
+            assert_eq!(render_svg(&svg, None).is_some(), accepted);
+        }
+    }
+
+    #[test]
+    fn variable_work_filters_and_filtered_special_subroots_are_refused() {
+        for primitive in [
+            "<feMorphology radius='2'/>",
+            "<feConvolveMatrix order='3' kernelMatrix='0 0 0 0 1 0 0 0 0'/>",
+            "<feTurbulence baseFrequency='.1'/>",
+            "<feDiffuseLighting><feDistantLight elevation='45'/></feDiffuseLighting>",
+            "<feSpecularLighting><feDistantLight elevation='45'/></feSpecularLighting>",
+            "<feDisplacementMap scale='1'/>",
+            "<feTile/>",
+            "<feImage href='#content'/>",
+        ] {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><defs><rect id='content' width='8' height='8'/><filter id='f'>{primitive}</filter></defs><rect width='16' height='16' filter='url(#f)'/></svg>"
+            );
+            assert!(render_svg(&svg, None).is_none(), "accepted {primitive}");
+        }
+        for (special, usage) in [
+            (
+                "<mask id='s'><rect width='16' height='16' filter='url(#f)'/></mask>",
+                "<rect width='16' height='16' mask='url(#s)'/>",
+            ),
+            (
+                "<pattern id='s' patternUnits='userSpaceOnUse' width='16' height='16'><rect width='16' height='16' filter='url(#f)'/></pattern>",
+                "<path d='M0 0H16V16H0Z' fill='url(#s)' stroke='url(#s)'/><rect width='16' height='16' fill='url(#s)'/>",
+            ),
+        ] {
+            for filtered in [true, false] {
+                let special = if filtered {
+                    special.to_owned()
+                } else {
+                    special.replace(" filter='url(#f)'", "")
+                };
+                let svg = format!(
+                    "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><defs><filter id='f'><feFlood/></filter>{special}</defs>{usage}<rect width='1' height='1' filter='url(#f)'/></svg>"
+                );
+                assert_eq!(render_svg(&svg, None).is_none(), filtered, "{svg}");
+            }
+        }
+        let nested = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><defs><filter id='f'><feFlood/></filter></defs><rect width='16' height='16' filter='url(#f)'/></svg>";
+        let encoded: String = nested.bytes().map(|byte| format!("%{byte:02X}")).collect();
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><image width='16' height='16' href='data:image/svg+xml,{encoded}'/></svg>"
+        );
+        assert!(render_svg(&svg, None).is_none());
+    }
+
+    #[test]
+    fn repeated_filter_is_refused_by_actual_decoder_and_element_cache() {
+        let svg = include_str!("fixtures/repeated-filter.svg");
+        assert!(render_svg(svg, None).is_none());
+        let (ours, _peer) = UnixStream::pair().unwrap();
+        let connection = SurfaceConnection::new(&ours).unwrap();
+        let registry = TokenRegistry::new(&Colors::default());
+        let document = description::parse(
+            &json!({"version":1,"root":{"kind":"image","svg":svg}}),
+            &registry,
+        )
+        .unwrap()
+        .description;
+        let mut cache = ElementImageCache::default();
+        let _ = render(
+            &document,
+            SurfaceId(1),
+            &registry,
+            &connection,
+            None,
+            &mut cache,
+        );
+        assert!(cache.images[&0].is_none());
+        let accepted = description::parse(
+            &json!({"version":1,"root":{"kind":"image","svg":"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'/>"}}), &registry,
+        ).unwrap().description;
+        let _ = render(
+            &accepted,
+            SurfaceId(1),
+            &registry,
+            &connection,
+            None,
+            &mut cache,
+        );
+        assert!(cache.images[&0].is_none(), "negative slot survives redraw");
+        assert_eq!(cache.retained_bytes, 0);
+    }
 
     #[test]
     fn svg_raster_refuses_oversized_dimensions_and_bytes() {

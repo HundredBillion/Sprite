@@ -247,9 +247,13 @@ than the no-op backend. Sprite's development dependency also enables
 
 **License and source.** Apache-2.0. <https://github.com/zed-industries/zed>.
 
-**Local input patch.** The exact published 0.2.2 archive is retained in
+**Local input and quit-admission patch.** The exact published 0.2.2 archive is retained in
 `vendor/gpui`, with its Apache license and a narrow recorded native-commit/key-
-fallback patch. `scripts/check_gpui_patch.py` verifies the complete source
+fallback patch plus cancellable ordinary Cocoa termination admission.
+`App::request_quit` permits termination only when all retained subscribers allow;
+other platforms retain the optional callback default. Forced `App::shutdown`
+stays irreversible. ADR0028 records the single-window coordinator and native
+qualification limits. `scripts/check_gpui_patch.py` verifies the complete source
 against the SHA256-pinned archive plus `patches/gpui-0.2.2-native-text.patch`;
 CI runs this and its tamper-negative/source trace tests. Cargo.lock changes only
 GPUI's registry source/checksum removal for the local path. Existing versions

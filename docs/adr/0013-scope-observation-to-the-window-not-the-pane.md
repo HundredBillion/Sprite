@@ -36,6 +36,16 @@ scope resolves only against the panes of the window that was asked, so a request
 cannot name a pane elsewhere. That is structural rather than a check: the broker
 is handed one window's panes and cannot see any others.
 
+**Automatic launch credentials name the containing window.** Every new pane,
+split and tab replaces inherited observation and Surface credentials with its
+own window's endpoint exports. If a listener is disabled or fails to open, its
+socket and key are explicitly empty; if neither endpoint exists, tab and pane
+identity are empty too. The bundled clients treat empty credentials as no
+window. This applies to new sessions only: existing panes retain credentials
+whose endpoint has been revoked. An authorized program can still copy and use
+credentials explicitly, as described in ADR 0001; launch scoping adds no new
+broker authorization rule.
+
 **`--from` may be self-reported without harm.** A caller claiming to be a
 different pane gains nothing it could not already have by asking for `--window`.
 It shapes the default scope for convenience; it is not a privilege, and the code

@@ -95,6 +95,10 @@ unsafe fn build_classes() {
                 should_handle_reopen as extern "C" fn(&mut Object, Sel, id, bool),
             );
             decl.add_method(
+                sel!(applicationShouldTerminate:),
+                should_terminate as extern "C" fn(&mut Object, Sel, id) -> usize,
+            );
+            decl.add_method(
                 sel!(applicationWillTerminate:),
                 will_terminate as extern "C" fn(&mut Object, Sel, id),
             );
@@ -168,6 +172,8 @@ pub(crate) struct MacPlatformState {
     reopen: Option<Box<dyn FnMut()>>,
     on_keyboard_layout_change: Option<Box<dyn FnMut()>>,
     quit: Option<Box<dyn FnMut()>>,
+    quit_request: Option<Box<dyn FnMut() -> bool>>,
+    evaluating_quit_request: bool,
     menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
     validate_menu_command: Option<Box<dyn FnMut(&dyn Action) -> bool>>,
     will_open_menu: Option<Box<dyn FnMut()>>,
@@ -209,6 +215,8 @@ impl MacPlatform {
             metadata_pasteboard_type: unsafe { ns_string("zed-metadata") },
             reopen: None,
             quit: None,
+            quit_request: None,
+            evaluating_quit_request: false,
             menu_command: None,
             validate_menu_command: None,
             will_open_menu: None,
@@ -871,6 +879,10 @@ impl Platform for MacPlatform {
             .detach();
     }
 
+    fn on_quit_request(&self, callback: Box<dyn FnMut() -> bool>) {
+        self.0.lock().quit_request = Some(callback);
+    }
+
     fn on_quit(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().quit = Some(callback);
     }
@@ -1416,6 +1428,23 @@ extern "C" fn should_handle_reopen(this: &mut Object, _: Sel, _: id, has_open_wi
             platform.0.lock().reopen.get_or_insert(callback);
         }
     }
+}
+
+extern "C" fn should_terminate(this: &mut Object, _: Sel, _: id) -> usize {
+    let platform = unsafe { get_mac_platform(this) };
+    let mut lock = platform.0.lock();
+    if lock.evaluating_quit_request {
+        return 0;
+    }
+    let Some(mut callback) = lock.quit_request.take() else { return 1; };
+    lock.evaluating_quit_request = true;
+    drop(lock);
+    let allowed = callback();
+    let mut lock = platform.0.lock();
+    lock.quit_request.get_or_insert(callback);
+    lock.evaluating_quit_request = false;
+    // NSApplicationTerminateReply uses NSUInteger: cancel = 0, now = 1.
+    usize::from(allowed)
 }
 
 extern "C" fn will_terminate(this: &mut Object, _: Sel, _: id) {

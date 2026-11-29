@@ -69,6 +69,7 @@ impl Workspace {
         }
         let cleanups = self.begin_shutdown(cx);
         if cleanups.is_empty() {
+            self.quit_ready = true;
             quit_app(cx);
             return;
         }
@@ -77,9 +78,12 @@ impl Workspace {
                 cleanup.await;
             }
         });
-        cx.spawn(async move |_workspace, cx| {
+        cx.spawn(async move |workspace, cx| {
             finished.await;
-            let _ = cx.update(quit_app);
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.quit_ready = true;
+                quit_app(cx);
+            });
         })
         .detach();
     }
@@ -134,6 +138,17 @@ impl Workspace {
     /// Keeps the native window alive until pane cleanup has finished.
     pub fn close_window(&mut self, cx: &mut Context<Self>) -> bool {
         if self.confirm_close(cx) {
+            self.shutdown_and_quit(cx);
+        }
+        false
+    }
+
+    /// Admit native termination only after confirmation and owned cleanup finish.
+    pub fn request_native_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.quit_ready {
+            return true;
+        }
+        if self.may_close(CloseScope::Quit, cx) {
             self.shutdown_and_quit(cx);
         }
         false
@@ -345,6 +360,7 @@ mod tests {
         started: std::rc::Rc<std::cell::RefCell<Vec<PaneId>>>,
         completed: std::sync::Arc<std::sync::Mutex<Vec<PaneId>>>,
         shutting_down: bool,
+        busy: bool,
     }
 
     impl gpui::Focusable for ShutdownPane {
@@ -368,7 +384,9 @@ mod tests {
     impl sprite_pane::Pane for ShutdownPane {
         type Request = crate::surface::channel::SurfaceRequest;
         fn close_warning(&self) -> Option<sprite_pane::CloseWarning> {
-            None
+            self.busy.then(|| sprite_pane::CloseWarning {
+                program: Some("editor".into()),
+            })
         }
         fn title(&self) -> Option<gpui::SharedString> {
             None
@@ -435,6 +453,17 @@ mod tests {
         std::sync::Arc<std::sync::Mutex<Vec<PaneId>>>,
         Vec<async_channel::Sender<()>>,
     ) {
+        gated_panes_with_warning(workspace, cx, false)
+    }
+
+    fn gated_panes_with_warning(
+        workspace: &gpui::Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+        busy: bool,
+    ) -> (
+        std::sync::Arc<std::sync::Mutex<Vec<PaneId>>>,
+        Vec<async_channel::Sender<()>>,
+    ) {
         use gpui::AppContext;
         QUIT_REQUESTS.with(|requests| requests.set(0));
         let completed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -451,6 +480,7 @@ mod tests {
                     started: started.clone(),
                     completed: completed.clone(),
                     shutting_down: false,
+                    busy,
                 })) as Rc<dyn PaneHandle<Request = SurfaceRequest>>
             };
             workspace.tabs = Tabs::new(&mut make);
@@ -459,6 +489,158 @@ mod tests {
             workspace.refresh_layout(cx);
         });
         (completed, gates)
+    }
+
+    #[gpui::test]
+    fn native_request_busy_confirmation_and_cleanup(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = test_workspace(cx);
+        let (completed, gates) = gated_panes_with_warning(&workspace, cx, true);
+        assert!(!cx.cx.update(|app| app.request_quit()));
+        workspace.read_with(cx, |workspace, _| {
+            assert!(!workspace.stopping);
+            assert!(matches!(workspace.mode, Mode::ConfirmingClose(_)));
+            assert!(workspace.pending_cleanups.is_empty());
+        });
+        assert!(!cx.cx.update(|app| app.request_quit()));
+        assert!(!cx.cx.update(|app| app.request_quit()));
+        assert_eq!(cx.windows().len(), 1);
+        gates[0].try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(completed.lock().unwrap().len(), 1);
+        assert!(!cx.cx.update(|app| app.request_quit()));
+        gates[1].try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(completed.lock().unwrap().len(), 2);
+        assert!(cx.cx.update(|app| app.request_quit()));
+        assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
+    }
+
+    #[gpui::test]
+    fn native_request_default_unsubscribe_all_must_allow_and_reentry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        cx.update(|app| {
+            assert!(app.request_quit());
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let first_calls = calls.clone();
+            let first = app.on_app_quit_request(move |app| {
+                first_calls.borrow_mut().push(1);
+                assert!(!app.request_quit(), "nested admission must refuse");
+                false
+            });
+            let second_calls = calls.clone();
+            let second = app.on_app_quit_request(move |_| {
+                second_calls.borrow_mut().push(2);
+                true
+            });
+            assert!(!app.request_quit());
+            assert_eq!(*calls.borrow(), vec![1, 2]);
+            assert!(!app.request_quit());
+            assert_eq!(*calls.borrow(), vec![1, 2, 1, 2]);
+            drop(first);
+            assert!(app.request_quit());
+            drop(second);
+            assert!(app.request_quit());
+            assert_eq!(*calls.borrow(), vec![1, 2, 1, 2, 2]);
+        });
+    }
+
+    #[gpui::test]
+    fn zero_cleanup_paths_ready_before_native_followup(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        for entry in [CloseScope::Quit, CloseScope::Window, CloseScope::Pane] {
+            let (workspace, cx) = test_workspace(cx);
+            QUIT_REQUESTS.with(|requests| requests.set(0));
+            workspace.update(cx, |workspace, cx| {
+                let mut make = |_, _| {
+                    Rc::new(cx.new(|cx| BusyPane {
+                        focus: cx.focus_handle(),
+                    })) as Rc<dyn PaneHandle<Request = SurfaceRequest>>
+                };
+                workspace.tabs = Tabs::new(&mut make);
+                workspace.mode = Mode::ConfirmingClose(PendingClose {
+                    scope: entry,
+                    label: "confirm".into(),
+                });
+            });
+            match entry {
+                CloseScope::Quit => {
+                    workspace.update_in(cx, |workspace, window, cx| workspace.quit(window, cx))
+                }
+                CloseScope::Window => {
+                    workspace.update(cx, |workspace, cx| workspace.close_window(cx));
+                }
+                CloseScope::Pane => {
+                    workspace.update(cx, |workspace, cx| workspace.close_focused_pane(cx))
+                }
+                CloseScope::Tab => unreachable!(),
+            }
+            assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
+            assert!(cx.cx.update(|app| app.request_quit()));
+            cx.cx.update(|app| app.shutdown());
+        }
+    }
+
+    #[gpui::test]
+    fn zero_cleanup_native_request_schedules_one_ready_retry(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let (workspace, cx) = test_workspace(cx);
+        QUIT_REQUESTS.with(|requests| requests.set(0));
+        workspace.update(cx, |workspace, cx| {
+            let mut make = |_, _| {
+                Rc::new(cx.new(|cx| BusyPane {
+                    focus: cx.focus_handle(),
+                })) as Rc<dyn PaneHandle<Request = SurfaceRequest>>
+            };
+            workspace.tabs = Tabs::new(&mut make);
+        });
+        assert!(!cx.cx.update(|app| app.request_quit()));
+        assert!(!workspace.read_with(cx, |workspace, _| workspace.stopping));
+        assert!(!cx.cx.update(|app| app.request_quit()));
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quit_ready));
+        assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
+        assert!(cx.cx.update(|app| app.request_quit()));
+        assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
+    }
+
+    #[gpui::test]
+    fn removed_workspace_unsubscribes_native_admission(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = test_workspace(cx);
+        cx.cx.update(|app| app.shutdown());
+        drop(workspace);
+        cx.run_until_parked();
+        assert!(cx.cx.update(|app| app.request_quit()));
+    }
+
+    #[gpui::test]
+    fn native_request_retains_current_and_removed_cleanup(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = test_workspace(cx);
+        let (completed, gates) = gated_panes(&workspace, cx);
+        workspace.update(cx, |workspace, cx| workspace.close_focused_pane(cx));
+        assert!(
+            !cx.cx.update(|app| app.request_quit()),
+            "native request bypassed cleanup"
+        );
+        assert_eq!(cx.windows().len(), 1);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.stopping));
+        assert!(!cx.cx.update(|app| app.request_quit()));
+        workspace.update_in(cx, |workspace, window, cx| workspace.quit(window, cx));
+        assert!(!workspace.update(cx, |workspace, cx| workspace.close_window(cx)));
+        cx.run_until_parked();
+        assert!(completed.lock().unwrap().is_empty());
+        gates[1].try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(*completed.lock().unwrap(), vec![PaneId(1)]);
+        assert!(!cx.cx.update(|app| app.request_quit()));
+        assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 0);
+        gates[0].try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(completed.lock().unwrap().len(), 2);
+        assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
+        assert!(cx.cx.update(|app| app.request_quit()));
+        cx.cx.update(|app| app.shutdown());
+        assert!(cx.windows().is_empty());
     }
 
     #[gpui::test]
@@ -487,6 +669,7 @@ mod tests {
         done.sort_unstable();
         assert_eq!(done, vec![PaneId(0), PaneId(1)]);
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
+        assert!(cx.cx.update(|app| app.request_quit()));
     }
 
     #[gpui::test]
@@ -512,6 +695,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(completed.lock().unwrap().len(), 2);
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
+        assert!(cx.cx.update(|app| app.request_quit()));
     }
 
     #[gpui::test]
@@ -538,6 +722,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(completed.lock().unwrap().len(), 2);
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
+        assert!(cx.cx.update(|app| app.request_quit()));
     }
 
     #[gpui::test]
@@ -636,6 +821,7 @@ mod tests {
                     started: started.clone(),
                     completed: completed.clone(),
                     shutting_down: false,
+                    busy: false,
                 }))
                     as std::rc::Rc<
                         dyn sprite_pane::PaneHandle<

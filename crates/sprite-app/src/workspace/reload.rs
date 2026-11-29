@@ -231,10 +231,11 @@ mod tests {
                 PaneId(0),
             );
             assert!(
-                !environment
+                environment
                     .iter()
-                    .any(|(key, _)| key == "SPRITE_OBSERVATION_KEY"
+                    .filter(|(key, _)| key == "SPRITE_OBSERVATION_KEY"
                         || key == "SPRITE_OBSERVATION_SOCKET")
+                    .all(|(_, value)| value.is_empty())
             );
         });
         assert!(!old_socket.exists());

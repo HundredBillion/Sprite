@@ -27,7 +27,7 @@ depends=(
     'xcb-util-keysyms'
 )
 makedepends=('git' 'ncurses' 'python' 'rustup' 'zig')
-source=("git+$url.git")
+source=("git+$url.git#tag=v$pkgver")
 sha256sums=('SKIP')
 
 _root="$srcdir/Sprite"

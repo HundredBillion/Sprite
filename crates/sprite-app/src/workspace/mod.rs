@@ -104,6 +104,8 @@ pub struct Workspace {
     mode: Mode,
     pending_cleanups: Vec<PendingCleanup>,
     stopping: bool,
+    quit_ready: bool,
+    _quit_request: gpui::Subscription,
     #[cfg(test)]
     cleanup_gates: std::collections::VecDeque<async_channel::Receiver<()>>,
     /// The file this window was told to read, if it was told.
@@ -284,6 +286,15 @@ impl Workspace {
             mode: Mode::Idle,
             pending_cleanups: Vec::new(),
             stopping: false,
+            quit_ready: false,
+            _quit_request: {
+                let workspace = cx.entity().downgrade();
+                cx.on_app_quit_request(move |cx| {
+                    workspace
+                        .update(cx, |workspace, cx| workspace.request_native_quit(cx))
+                        .unwrap_or(true)
+                })
+            },
             #[cfg(test)]
             cleanup_gates: Default::default(),
             window_title: None,

@@ -230,6 +230,8 @@ pub(crate) trait Platform: 'static {
     fn reveal_path(&self, path: &Path);
     fn open_with_system(&self, path: &Path);
 
+    /// Platforms with pre-termination admission invoke this before final quit.
+    fn on_quit_request(&self, _callback: Box<dyn FnMut() -> bool>) {}
     fn on_quit(&self, callback: Box<dyn FnMut()>);
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
 

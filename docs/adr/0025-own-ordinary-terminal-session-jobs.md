@@ -71,3 +71,33 @@ proc_bsdinfo/proc_listallpids/proc_pidinfo bindings;
 [process status constants](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc.h),
 [getsid implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_prot.c),
 [BSD-info privilege checks](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c).
+
+## Startup ownership addendum (2026-10-06)
+
+Successful child launch creates a cleanup obligation before the child waiter
+exists. The startup owner retains the child across both metadata guards and the
+fallible waiter-thread handoff. A shared single-take cell lets only a successfully
+launched waiter take ownership; failed thread creation returns the retained child
+to startup. Normal waiter completion still starts natural draining before
+sending ChildExited, preserving ADR0026's ordering.
+
+Exceptional startup cleanup runs on the existing worker before publishing the
+primary startup error. It retains captured Ordinary Session Job ownership,
+sends HUP, TERM at two seconds and repeated KILL from three seconds, and polls
+Child::try_wait within the existing six-second budget. If metadata is missing,
+the retained Child supplies the direct-child fallback; no process scope is
+invented. Pinned portable-pty0.9.0 Child::kill has a bounded 200ms HUP grace before
+KILL. Its potential grace is spent inside this worker's cleanup budget. No
+fallback helper thread or unbounded Child::wait is introduced. The primary
+SessionError operation remains unchanged, with an incomplete-cleanup suffix if
+the deadline expires; this does not guarantee reaping an unresponsive child.
+
+Linux public-session tests isolate a pthread_create EAGAIN injection to the
+worker's first small-stack helper after the owned, ten-second child has installed
+its signal handlers. Failed-waiter and fault-free control both assert bounded
+shutdown and direct-child reaping. Focused helper tests cover absent metadata
+fallback and unavailable child status at the deadline. Native missing-PID and
+missing-master-descriptor guards are source-qualified: pinned Unix portable-pty
+normally exposes both, so the public fixture does not reproduce those guards.
+The Linux test needs a C compiler and /usr/bin/python3; macOS execution remains
+unqualified by this fixture.

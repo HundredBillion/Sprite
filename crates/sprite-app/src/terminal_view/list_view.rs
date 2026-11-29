@@ -1005,6 +1005,41 @@ mod tests {
         assert_eq!(cache.len(), 2);
     }
     #[test]
+    fn filtered_list_assets_are_admitted_at_display_scale_and_failures_cached() {
+        let flood = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><defs><filter id='f' x='0' y='0' width='1' height='1'><feFlood flood-color='red' result='r'/><feMerge><feMergeNode in='r'/></feMerge></filter></defs><rect width='16' height='16' filter='url(#f)'/></svg>";
+        let assets = BTreeMap::from([
+            ("icon".to_owned(), flood.to_owned()),
+            ("subregion".to_owned(), "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><defs><filter id='f' filterUnits='userSpaceOnUse' primitiveUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'><feFlood width='4097' height='1'/></filter></defs><rect width='16' height='16' filter='url(#f)'/></svg>".to_owned()),
+            (
+                "moderate".to_owned(),
+                include_str!("../surface/fixtures/moderate-repeated-filter.svg").to_owned(),
+            ),
+            (
+                "repeated".to_owned(),
+                include_str!("../surface/fixtures/repeated-filter.svg").to_owned(),
+            ),
+        ]);
+        let mut cache = Arc::new(BTreeMap::new());
+        sync_image_cache(&mut cache, &assets, assets.keys().cloned(), 64.0);
+        assert!(cache["icon"].is_some());
+        assert!(cache["moderate"].is_some());
+        assert!(cache["repeated"].is_none());
+        assert!(cache["subregion"].is_none());
+        let first = cache.clone();
+        sync_image_cache(&mut cache, &assets, assets.keys().cloned(), 64.0);
+        assert!(Arc::ptr_eq(&first, &cache));
+        cache = Arc::new(BTreeMap::new());
+        sync_image_cache(&mut cache, &assets, assets.keys().cloned(), 128.0);
+        assert!(cache["icon"].is_some());
+        assert!(cache["moderate"].is_none());
+        assert!(cache["repeated"].is_none());
+        assert!(cache["subregion"].is_none());
+        let first = cache.clone();
+        sync_image_cache(&mut cache, &assets, assets.keys().cloned(), 128.0);
+        assert!(Arc::ptr_eq(&first, &cache));
+    }
+
+    #[test]
     fn invalid_visible_svg_is_cached_as_an_empty_slot() {
         let mut cache = Arc::new(BTreeMap::new());
         let assets = BTreeMap::from([("broken".to_owned(), "<svg invalid".to_owned())]);

@@ -1,3 +1,73 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -573,6 +573,8 @@
+     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
+     pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
+     pub(crate) quit_observers: SubscriberSet<(), QuitHandler>,
++    quit_request_observers: SubscriberSet<(), Box<dyn FnMut(&mut App) -> bool>>,
++    evaluating_quit_request: bool,
+     pub(crate) restart_observers: SubscriberSet<(), Handler>,
+     pub(crate) restart_path: Option<PathBuf>,
+     pub(crate) window_closed_observers: SubscriberSet<(), WindowClosedHandler>,
+@@ -649,6 +651,8 @@
+                 keyboard_layout_observers: SubscriberSet::new(),
+                 global_observers: SubscriberSet::new(),
+                 quit_observers: SubscriberSet::new(),
++                quit_request_observers: SubscriberSet::new(),
++                evaluating_quit_request: false,
+                 restart_observers: SubscriberSet::new(),
+                 restart_path: None,
+                 window_closed_observers: SubscriberSet::new(),
+@@ -680,6 +684,15 @@
+                         .clone()
+                         .retain(&(), move |callback| (callback)(cx));
+                 }
++            }
++        }));
++
++        platform.on_quit_request(Box::new({
++            let app = Rc::downgrade(&app);
++            move || {
++                let Some(app) = app.upgrade() else { return true; };
++                let Ok(mut cx) = app.try_borrow_mut() else { return false; };
++                cx.request_quit()
+             }
+         }));
+ 
+@@ -1766,6 +1779,33 @@
+         self.actions.documentation()
+     }
+ 
++    /// Evaluate ordinary termination before irreversible shutdown.
++    /// Every subscriber must allow; nested requests are refused.
++    pub fn request_quit(&mut self) -> bool {
++        if self.evaluating_quit_request {
++            return false;
++        }
++        self.evaluating_quit_request = true;
++        let mut allowed = true;
++        self.quit_request_observers.clone().retain(&(), |callback| {
++            allowed &= callback(self);
++            true
++        });
++        self.evaluating_quit_request = false;
++        allowed
++    }
++
++    /// Register cancellable ordinary quit admission until the subscription is dropped.
++    /// Callbacks run in registration order, including after another callback refuses.
++    pub fn on_app_quit_request(
++        &self,
++        callback: impl FnMut(&mut App) -> bool + 'static,
++    ) -> Subscription {
++        let (subscription, activate) = self.quit_request_observers.insert((), Box::new(callback));
++        activate();
++        subscription
++    }
++
+     /// Register a callback to be invoked when the application is about to quit.
+     /// It is not possible to cancel the quit event at this point.
+     pub fn on_app_quit<Fut>(
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -44,6 +44,17 @@
@@ -37,6 +107,74 @@
      fn replace_and_mark_text_in_range(
          &mut self,
          range_utf16: Option<Range<usize>>,
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1,4 +1,6 @@
+ mod app_menu;
++#[cfg(target_os = "macos")]
++mod key_text_scope;
+ mod keyboard;
+ mod keystroke;
+ 
+@@ -228,6 +230,8 @@
+     fn reveal_path(&self, path: &Path);
+     fn open_with_system(&self, path: &Path);
+ 
++    /// Platforms with pre-termination admission invoke this before final quit.
++    fn on_quit_request(&self, _callback: Box<dyn FnMut() -> bool>) {}
+     fn on_quit(&self, callback: Box<dyn FnMut()>);
+     fn on_reopen(&self, callback: Box<dyn FnMut()>);
+ 
+@@ -912,6 +916,19 @@
+             .ok();
+     }
+ 
++    fn replace_text_in_range_from_key(
++        &mut self,
++        replacement_range: Option<Range<usize>>,
++        text: &str,
++    ) {
++        self.cx
++            .update(|window, cx| {
++                self.handler
++                    .replace_text_in_range_from_key(replacement_range, text, window, cx);
++            })
++            .ok();
++    }
++
+     pub fn replace_and_mark_text_in_range(
+         &mut self,
+         range_utf16: Option<Range<usize>>,
+@@ -951,7 +968,8 @@
+     }
+ 
+     pub(crate) fn dispatch_input(&mut self, input: &str, window: &mut Window, cx: &mut App) {
+-        self.handler.replace_text_in_range(None, input, window, cx);
++        self.handler
++            .replace_text_in_range_from_key(None, input, window, cx);
+     }
+ 
+     pub fn selected_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+@@ -1033,6 +1051,19 @@
+         window: &mut Window,
+         cx: &mut App,
+     );
++
++    /// Insert the printable text fallback for an already dispatched key.
++    /// The default preserves existing text-editor clients. Clients that encode
++    /// keys themselves can override this without dropping independent commits.
++    fn replace_text_in_range_from_key(
++        &mut self,
++        replacement_range: Option<Range<usize>>,
++        text: &str,
++        window: &mut Window,
++        cx: &mut App,
++    ) {
++        self.replace_text_in_range(replacement_range, text, window, cx);
++    }
+ 
+     /// Replace the text in the given document range with the given text,
+     /// and mark the given text as part of an IME 'composing' state
 --- /dev/null
 +++ b/src/platform/key_text_scope.rs
 @@ -0,0 +1,109 @@
@@ -190,6 +328,72 @@
                          state = self.state.borrow_mut();
                      }
                      state.input_handler = Some(input_handler);
+--- a/src/platform/mac/platform.rs
++++ b/src/platform/mac/platform.rs
+@@ -95,6 +95,10 @@
+                 should_handle_reopen as extern "C" fn(&mut Object, Sel, id, bool),
+             );
+             decl.add_method(
++                sel!(applicationShouldTerminate:),
++                should_terminate as extern "C" fn(&mut Object, Sel, id) -> usize,
++            );
++            decl.add_method(
+                 sel!(applicationWillTerminate:),
+                 will_terminate as extern "C" fn(&mut Object, Sel, id),
+             );
+@@ -168,6 +172,8 @@
+     reopen: Option<Box<dyn FnMut()>>,
+     on_keyboard_layout_change: Option<Box<dyn FnMut()>>,
+     quit: Option<Box<dyn FnMut()>>,
++    quit_request: Option<Box<dyn FnMut() -> bool>>,
++    evaluating_quit_request: bool,
+     menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
+     validate_menu_command: Option<Box<dyn FnMut(&dyn Action) -> bool>>,
+     will_open_menu: Option<Box<dyn FnMut()>>,
+@@ -209,6 +215,8 @@
+             metadata_pasteboard_type: unsafe { ns_string("zed-metadata") },
+             reopen: None,
+             quit: None,
++            quit_request: None,
++            evaluating_quit_request: false,
+             menu_command: None,
+             validate_menu_command: None,
+             will_open_menu: None,
+@@ -871,6 +879,10 @@
+             .detach();
+     }
+ 
++    fn on_quit_request(&self, callback: Box<dyn FnMut() -> bool>) {
++        self.0.lock().quit_request = Some(callback);
++    }
++
+     fn on_quit(&self, callback: Box<dyn FnMut()>) {
+         self.0.lock().quit = Some(callback);
+     }
+@@ -1418,6 +1430,23 @@
+     }
+ }
+ 
++extern "C" fn should_terminate(this: &mut Object, _: Sel, _: id) -> usize {
++    let platform = unsafe { get_mac_platform(this) };
++    let mut lock = platform.0.lock();
++    if lock.evaluating_quit_request {
++        return 0;
++    }
++    let Some(mut callback) = lock.quit_request.take() else { return 1; };
++    lock.evaluating_quit_request = true;
++    drop(lock);
++    let allowed = callback();
++    let mut lock = platform.0.lock();
++    lock.quit_request.get_or_insert(callback);
++    lock.evaluating_quit_request = false;
++    // NSApplicationTerminateReply uses NSUInteger: cancel = 0, now = 1.
++    usize::from(allowed)
++}
++
+ extern "C" fn will_terminate(this: &mut Object, _: Sel, _: id) {
+     let platform = unsafe { get_mac_platform(this) };
+     let mut lock = platform.0.lock();
 --- a/src/platform/mac/window.rs
 +++ b/src/platform/mac/window.rs
 @@ -403,6 +403,7 @@
@@ -274,62 +478,3 @@
          with_input_handler(this, |input_handler| {
              input_handler.replace_and_mark_text_in_range(replacement_range, text, selected_range)
          });
---- a/src/platform.rs
-+++ b/src/platform.rs
-@@ -1,4 +1,6 @@
- mod app_menu;
-+#[cfg(target_os = "macos")]
-+mod key_text_scope;
- mod keyboard;
- mod keystroke;
- 
-@@ -912,6 +914,19 @@
-             .ok();
-     }
- 
-+    fn replace_text_in_range_from_key(
-+        &mut self,
-+        replacement_range: Option<Range<usize>>,
-+        text: &str,
-+    ) {
-+        self.cx
-+            .update(|window, cx| {
-+                self.handler
-+                    .replace_text_in_range_from_key(replacement_range, text, window, cx);
-+            })
-+            .ok();
-+    }
-+
-     pub fn replace_and_mark_text_in_range(
-         &mut self,
-         range_utf16: Option<Range<usize>>,
-@@ -951,7 +966,8 @@
-     }
- 
-     pub(crate) fn dispatch_input(&mut self, input: &str, window: &mut Window, cx: &mut App) {
--        self.handler.replace_text_in_range(None, input, window, cx);
-+        self.handler
-+            .replace_text_in_range_from_key(None, input, window, cx);
-     }
- 
-     pub fn selected_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
-@@ -1033,6 +1049,19 @@
-         window: &mut Window,
-         cx: &mut App,
-     );
-+
-+    /// Insert the printable text fallback for an already dispatched key.
-+    /// The default preserves existing text-editor clients. Clients that encode
-+    /// keys themselves can override this without dropping independent commits.
-+    fn replace_text_in_range_from_key(
-+        &mut self,
-+        replacement_range: Option<Range<usize>>,
-+        text: &str,
-+        window: &mut Window,
-+        cx: &mut App,
-+    ) {
-+        self.replace_text_in_range(replacement_range, text, window, cx);
-+    }
- 
-     /// Replace the text in the given document range with the given text,
-     /// and mark the given text as part of an IME 'composing' state

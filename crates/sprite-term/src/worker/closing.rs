@@ -191,6 +191,51 @@ pub(crate) fn finish_shutdown(mut processes: pty_unix::SessionProcesses, request
     }
 }
 
+pub(super) fn finish_startup_cleanup(
+    child: &mut (dyn portable_pty::Child + Send + Sync),
+    mut processes: Option<pty_unix::SessionProcesses>,
+) -> bool {
+    let requested_at = Instant::now();
+    if let Some(processes) = &mut processes {
+        processes.signal(&GroupSignal::Hangup);
+    }
+    let mut reaped = false;
+    let mut terminated = false;
+    let mut direct_killed = false;
+    loop {
+        if !reaped {
+            reaped = matches!(child.try_wait(), Ok(Some(_)));
+        }
+        let jobs_gone = processes
+            .as_mut()
+            .is_none_or(|processes| !processes.is_alive());
+        if reaped && jobs_gone {
+            return true;
+        }
+        let waited = requested_at.elapsed();
+        if waited >= GIVE_UP_AFTER {
+            return false;
+        }
+        if waited >= KILL_AFTER {
+            if let Some(processes) = &mut processes {
+                processes.signal(&GroupSignal::Kill);
+            }
+        } else if waited >= TERM_AFTER && !terminated {
+            if let Some(processes) = &mut processes {
+                processes.signal(&GroupSignal::Terminate);
+            }
+            terminated = true;
+        }
+        // Missing scope must still clean the retained child, without guessing process ownership.
+        // Pinned portable-pty bounds Child::kill's HUP grace before its final KILL.
+        if !reaped && !direct_killed && (processes.is_none() || waited >= KILL_AFTER) {
+            let _ = child.kill();
+            direct_killed = true;
+        }
+        std::thread::sleep(CLOSING_SLICE.min(GIVE_UP_AFTER.saturating_sub(requested_at.elapsed())));
+    }
+}
+
 /// Reports one cause, never two: a signalled child has no exit code.
 fn child_exit(status: &ExitStatus, requested: bool) -> ChildExit {
     match status.signal() {

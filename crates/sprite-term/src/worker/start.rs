@@ -403,9 +403,10 @@ pub(super) fn start(
     // shutdown and pump cancellation depend on them, and discovering a missing
     // one later would mean weakening either guarantee.
     let Some(child_pid) = child.process_id() else {
-        return Err(SessionError::new(
-            "spawn_child",
-            "the child reported no process id",
+        return Err(startup_failure(
+            SessionError::new("spawn_child", "the child reported no process id"),
+            child,
+            None,
         ));
     };
     // Foreground observation retains the shell group; cleanup separately owns
@@ -413,9 +414,10 @@ pub(super) fn start(
     let process_group = pty_unix::process_group_of(child_pid);
     let processes = pty_unix::SessionProcesses::capture(child_pid);
     let Some(master_fd) = pair.master.as_raw_fd() else {
-        return Err(SessionError::new(
-            "open_pty",
-            "the PTY master exposed no file descriptor",
+        return Err(startup_failure(
+            SessionError::new("open_pty", "the PTY master exposed no file descriptor"),
+            child,
+            processes,
         ));
     };
 
@@ -423,7 +425,10 @@ pub(super) fn start(
     // child's exit.
     drop(pair.slave);
 
-    let waiter = spawn_child_waiter(child, commands.clone(), events)?;
+    let waiter = match spawn_child_waiter(child, commands.clone(), events) {
+        Ok(waiter) => waiter,
+        Err((child, error)) => return Err(startup_failure(error, child, processes)),
+    };
 
     Ok(Started {
         master: pair.master,
@@ -434,26 +439,126 @@ pub(super) fn start(
     })
 }
 
+type StartupChild = Box<dyn portable_pty::Child + Send + Sync>;
+
+fn startup_failure(
+    mut error: SessionError,
+    mut child: StartupChild,
+    processes: Option<pty_unix::SessionProcesses>,
+) -> SessionError {
+    if !closing::finish_startup_cleanup(child.as_mut(), processes) {
+        error
+            .message
+            .push_str("; exceptional startup cleanup incomplete at deadline");
+    }
+    error
+}
+
 /// Blocks in `Child::wait` off the worker so a quiet exit is reaped without a
 /// timer, and descendants holding the PTY open cannot mask it.
 fn spawn_child_waiter(
-    mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    child: StartupChild,
     commands: SyncSender<Message>,
     events: Arc<crate::event_mailbox::Mailbox>,
-) -> Result<JoinHandle<()>, SessionError> {
-    thread::Builder::new()
+) -> Result<JoinHandle<()>, (StartupChild, SessionError)> {
+    // A rejected thread spawn drops its closure, so startup retains a second owner until handoff.
+    let child = Arc::new(std::sync::Mutex::new(Some(child)));
+    let handoff = Arc::clone(&child);
+    match thread::Builder::new()
         .name("sprite-term-child-waiter".to_owned())
         .stack_size(HELPER_STACK_BYTES)
         .spawn(move || {
+            let mut child = handoff.lock().unwrap().take().unwrap();
             let status = child.wait().map_err(|error| error.to_string());
             events.begin_natural_drain();
             let _ = commands.send(Message::ChildExited(status));
-        })
-        .map_err(|error| SessionError::new("spawn_child_waiter", error))
+        }) {
+        Ok(waiter) => Ok(waiter),
+        Err(error) => Err((
+            child.lock().unwrap().take().unwrap(),
+            SessionError::new("spawn_child_waiter", error),
+        )),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use portable_pty::{Child, ChildKiller, ExitStatus};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug)]
+    struct MetadataUnavailableChild {
+        killed: Arc<AtomicBool>,
+        unresponsive: bool,
+    }
+
+    impl ChildKiller for MetadataUnavailableChild {
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.killed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            panic!("exceptional cleanup must not create a separate killer")
+        }
+    }
+
+    impl Child for MetadataUnavailableChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+            if self.unresponsive {
+                Err(std::io::Error::other("unavailable child status"))
+            } else if self.killed.load(Ordering::SeqCst) {
+                Ok(Some(ExitStatus::with_exit_code(0)))
+            } else {
+                Ok(None)
+            }
+        }
+        fn wait(&mut self) -> std::io::Result<ExitStatus> {
+            panic!("exceptional startup cleanup must never block in wait")
+        }
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    #[test]
+    fn missing_metadata_cleanup_uses_retained_child_and_preserves_operation() {
+        let killed = Arc::new(AtomicBool::new(false));
+        for operation in ["spawn_child", "open_pty"] {
+            killed.store(false, Ordering::SeqCst);
+            let error = super::startup_failure(
+                crate::SessionError::new(operation, "missing metadata"),
+                Box::new(MetadataUnavailableChild {
+                    killed: Arc::clone(&killed),
+                    unresponsive: false,
+                }),
+                None,
+            );
+            assert!(killed.load(Ordering::SeqCst));
+            assert_eq!(error.operation, operation);
+            assert_eq!(error.message, "missing metadata");
+        }
+    }
+
+    #[test]
+    fn incomplete_startup_cleanup_reports_deadline_and_preserves_primary_error() {
+        let started = Instant::now();
+        let error = super::startup_failure(
+            crate::SessionError::new("spawn_child_waiter", "resource exhaustion"),
+            Box::new(MetadataUnavailableChild {
+                killed: Arc::new(AtomicBool::new(false)),
+                unresponsive: true,
+            }),
+            None,
+        );
+        assert_eq!(error.operation, "spawn_child_waiter");
+        assert!(error.message.starts_with("resource exhaustion;"));
+        assert!(error.message.contains("cleanup incomplete at deadline"));
+        assert!(started.elapsed() >= Duration::from_secs(6));
+        assert!(started.elapsed() < Duration::from_secs(8));
+    }
+
     #[test]
     fn child_environment_disables_inherited_no_color() {
         let mut command = portable_pty::CommandBuilder::new("sh");

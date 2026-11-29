@@ -573,6 +573,8 @@ pub struct App {
     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
     pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
     pub(crate) quit_observers: SubscriberSet<(), QuitHandler>,
+    quit_request_observers: SubscriberSet<(), Box<dyn FnMut(&mut App) -> bool>>,
+    evaluating_quit_request: bool,
     pub(crate) restart_observers: SubscriberSet<(), Handler>,
     pub(crate) restart_path: Option<PathBuf>,
     pub(crate) window_closed_observers: SubscriberSet<(), WindowClosedHandler>,
@@ -649,6 +651,8 @@ impl App {
                 keyboard_layout_observers: SubscriberSet::new(),
                 global_observers: SubscriberSet::new(),
                 quit_observers: SubscriberSet::new(),
+                quit_request_observers: SubscriberSet::new(),
+                evaluating_quit_request: false,
                 restart_observers: SubscriberSet::new(),
                 restart_path: None,
                 window_closed_observers: SubscriberSet::new(),
@@ -680,6 +684,15 @@ impl App {
                         .clone()
                         .retain(&(), move |callback| (callback)(cx));
                 }
+            }
+        }));
+
+        platform.on_quit_request(Box::new({
+            let app = Rc::downgrade(&app);
+            move || {
+                let Some(app) = app.upgrade() else { return true; };
+                let Ok(mut cx) = app.try_borrow_mut() else { return false; };
+                cx.request_quit()
             }
         }));
 
@@ -1764,6 +1777,33 @@ impl App {
     /// Get a map from an action name to the documentation.
     pub fn action_documentation(&self) -> &HashMap<&'static str, &'static str> {
         self.actions.documentation()
+    }
+
+    /// Evaluate ordinary termination before irreversible shutdown.
+    /// Every subscriber must allow; nested requests are refused.
+    pub fn request_quit(&mut self) -> bool {
+        if self.evaluating_quit_request {
+            return false;
+        }
+        self.evaluating_quit_request = true;
+        let mut allowed = true;
+        self.quit_request_observers.clone().retain(&(), |callback| {
+            allowed &= callback(self);
+            true
+        });
+        self.evaluating_quit_request = false;
+        allowed
+    }
+
+    /// Register cancellable ordinary quit admission until the subscription is dropped.
+    /// Callbacks run in registration order, including after another callback refuses.
+    pub fn on_app_quit_request(
+        &self,
+        callback: impl FnMut(&mut App) -> bool + 'static,
+    ) -> Subscription {
+        let (subscription, activate) = self.quit_request_observers.insert((), Box::new(callback));
+        activate();
+        subscription
     }
 
     /// Register a callback to be invoked when the application is about to quit.

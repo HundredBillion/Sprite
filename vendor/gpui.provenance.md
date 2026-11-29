@@ -9,7 +9,7 @@ All published files, including `LICENSE-APACHE`, Cargo manifests and source
 metadata, are preserved. Exact `=0.2.2` and existing features remain unchanged.
 
 `patches/gpui-0.2.2-native-text.patch` is the complete additive input-origin
-patch. `python3 scripts/check_gpui_patch.py` verifies every byte of the local
+and ordinary Cocoa quit-admission patch. `python3 scripts/check_gpui_patch.py` verifies every byte of the local
 tree against the checksum-verified archive after replaying each unified hunk at its exact lines and context, without
 offset/fuzz, including additions and unexpected files. The checker uses Python 3.9+
 standard-library reads only, without archive extraction or system patch tools. `--fetch` obtains the exact
@@ -73,3 +73,33 @@ contains space-before-tab indentation, and the recorded unified patch contains
 blank context lines with the required leading space. The initial staged
 `git diff --cached --check` reported those preserved bytes. They were retained,
 with narrow `.gitattributes` exceptions, rather than altering upstream content.
+
+## Ordinary native quit admission
+
+The additional patch changes `app.rs`, the Platform trait in `platform.rs`, and
+Cocoa `platform/mac/platform.rs`. App subscriptions run in registration order;
+every active subscriber must allow, and nested evaluation refuses. Dropping the
+subscription removes its gate. Platform registration defaults to a no-op, so
+other platforms retain their existing behavior. Cocoa takes the request callback
+out of the platform lock and restores it after evaluation, with a separate
+reentrant guard so temporary callback absence cannot default-allow a nested
+request. AppCell's fallible borrow refuses a request during an existing App
+borrow instead of panicking.
+
+`applicationShouldTerminate:` returns a pointer-sized unsigned
+NSApplicationTerminateReply (NSUInteger), cancel0 or now1. Apple’s Objective-C
+declaration and terminate discussion were checked through its official
+documentation JSON on2026-10-06:
+https://developer.apple.com/documentation/appkit/nsapplication/terminatereply
+and https://developer.apple.com/documentation/appkit/nsapplication/terminate(_:).
+Cancellation restores the ordinary event loop; the existing asynchronously
+dispatched `Platform::quit` retries after Sprite’s Workspace becomes ready.
+No terminateLater modal loop or100ms final-observer extension is introduced.
+
+Portable tests execute the actual Cocoa admission body using a lock adapter;
+headless tests execute App’s real admission and Workspace cleanup. Source
+contracts retain the selector/return declaration and irreversible shutdown.
+They do not compile Objective-C selector encoding or run AppKit; native ABI,
+Dock/system request scheduling and final retry remain unqualified on Linux.
+Exact archive-plus-patch verification still includes every preexisting native
+text edit.

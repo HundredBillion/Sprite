@@ -24,6 +24,10 @@ before cancelling a PTY retained by descendants, then parses already accepted
 output under a bounded final-drain budget before the final snapshot. Explicit
 shutdown keeps the
 existing bounded HUP/TERM/KILL cleanup policy.
+Startup retains child ownership until waiter creation succeeds. A failed handoff
+performs bounded cleanup on the existing worker and reports incomplete cleanup
+if the deadline prevents reaping; missing ownership metadata permits only
+retained direct-child fallback.
 _Avoid_: shell (only one possible child), terminal instance
 
 **Command Admission**:
@@ -80,6 +84,10 @@ _Avoid_: splitter, gutter, sash, handle, border
 The top-level desktop window that owns tabs and Panes. It also owns pending
 cleanup after a Pane leaves the layout; its last window stays alive until
 removed and present Pane cleanup completes.
+Ordinary Cocoa application quit uses that same confirmation and cleanup before
+native teardown. Cleanup readiness is distinct from having started shutdown.
+Forced application shutdown and termination after a platform event loop exits
+remain irreversible.
 _Avoid_: workspace, session, terminal window
 
 **Pane Observation**:
@@ -103,6 +111,9 @@ _Avoid_: Pane Snapshot, screen buffer, frame
 **Observation Client**:
 A local shell tool, initially `sprite panes snapshot`, that requests Pane
 Snapshots from its Sprite Window.
+Automatic credentials for new panes identify their containing Sprite Window.
+An absent listener clears inherited credentials; existing children retain
+credentials whose endpoint has been revoked.
 _Avoid_: LLM client, agent, remote client
 
 **Surface**:
@@ -128,6 +139,10 @@ An update preserves the existing element, grid or virtual-list body kind.
 Surface SVG decoding bounds final raster dimensions to 4096, each bitmap to
 16MiB and retained decoded pixels to 64MiB per cache. These bounds do not
 cover SVG parsing/filter intermediates or process-wide memory.
+Ordinary supported filters also pass a capped weighted-work admission model;
+unsupported filtered contexts, invalid primitive regions and over-limit work are
+omitted. This model does not guarantee rendering latency or complete allocation
+bounds; its compatibility limits are recorded in ADR0029.
 _Avoid_: markup, HTML, template, DSL, layout code
 
 **Semantic Token**:
