@@ -1455,6 +1455,9 @@ fn parse_normal_key(
         );
         get_keystroke_key(vkey, scan_code as u32, &mut modifiers)
     })?;
+    if vkey == VK_SPACE && !modifiers.control && !modifiers.platform {
+        key_char = Some(" ".to_string());
+    }
     Some(Keystroke {
         modifiers,
         key,

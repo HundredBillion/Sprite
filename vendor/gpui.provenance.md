@@ -392,6 +392,20 @@ windows-native-text patch.
   `!shutdown` and no window has `active == true`, and calls `RedrawWindow` only
   for active windows.
 
+## Windows space key text
+
+`patches/gpui-0.2.2-windows-space-key-char.patch` follows the
+windows-release-and-idle patch.
+
+- `parse_normal_key` (`platform/windows/events.rs`): `VK_SPACE` is named by
+  `parse_immutable`, which skips `generate_key_char`, so a plain space press
+  arrived as `key == "space"` with `key_char == None`. The `WM_CHAR` that
+  follows is the key's own fallback and is routed to
+  `replace_text_in_range_from_key`, which Sprite deliberately ignores, so the
+  space was never typed. Space now carries `key_char == " "` unless `control`
+  or `platform` is held, matching macOS and Linux; `ctrl-space` and
+  `ctrl-shift-space` keep `key_char == None` so they still encode as chords.
+
 ## Execution limits
 
 Linux headless Sprite tests, actual raw PTYs and Surface sockets execute here.
