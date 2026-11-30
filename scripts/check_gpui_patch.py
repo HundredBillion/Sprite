@@ -26,6 +26,7 @@ PATCHES = (
     "gpui-0.2.2-recorded-paint.patch",
     "gpui-0.2.2-windows-native-text.patch",
     "gpui-0.2.2-windows-release-and-idle.patch",
+    "gpui-0.2.2-windows-space-key-char.patch",
 )
 
 

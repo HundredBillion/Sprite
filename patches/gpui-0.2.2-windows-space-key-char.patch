@@ -1,0 +1,12 @@
+--- a/src/platform/windows/events.rs
++++ b/src/platform/windows/events.rs
+@@ -1455,6 +1455,9 @@
+         );
+         get_keystroke_key(vkey, scan_code as u32, &mut modifiers)
+     })?;
++    if vkey == VK_SPACE && !modifiers.control && !modifiers.platform {
++        key_char = Some(" ".to_string());
++    }
+     Some(Keystroke {
+         modifiers,
+         key,
