@@ -10,11 +10,11 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor,
-    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSPasteboardTypeFileURL,
-    NSTextInputClient, NSTextInputContext, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
+    NSPasteboardTypeFileURL, NSTextInputClient, NSTextInputContext, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSNotFound, NSNotification, NSObject,
@@ -485,6 +485,31 @@ define_class!(
                     }),
                 );
             });
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            guard_objc(false, || {
+                let modifier_flags = event.modifierFlags();
+                if !modifier_flags.contains(NSEventModifierFlags::Command) {
+                    return false;
+                }
+                let Some(state_rc) = self.ivars().state.upgrade() else {
+                    return false;
+                };
+                let keystroke = parse_keystroke(event);
+                let is_held = event.isARepeat();
+                {
+                    let mut state = state_rc.borrow_mut();
+                    state.modifiers = keystroke.modifiers;
+                    state.capslock = parse_capslock(modifier_flags);
+                }
+                let _res = MacWindowState::dispatch_input_event(
+                    &state_rc,
+                    PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held }),
+                );
+                true
+            })
         }
 
         #[unsafe(method(keyDown:))]

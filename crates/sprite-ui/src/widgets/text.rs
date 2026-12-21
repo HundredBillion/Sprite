@@ -13,7 +13,8 @@ use crate::geometry::{Bounds, Hsla, Pixels, Point, SharedString, bounds, fill, p
 use crate::gpu::{AtlasTextureId, AtlasTextureKind, AtlasTile};
 use crate::layout::{AvailableSpace, LayoutId};
 use crate::platform::{
-    DecorationRun, LineLayout, ShapedLine, StrikethroughStyle, TextRun, UnderlineStyle,
+    DecorationRun, LineLayout, RenderGlyphParams, ShapedLine, StrikethroughStyle, TextRun,
+    UnderlineStyle,
 };
 use crate::style::{HighlightStyle, Style, TextAlign, TextOverflow, TextStyle, WhiteSpace};
 use crate::window::Window;
@@ -343,6 +344,13 @@ fn paint_line(
         );
         let glyph_w = px((layout.font_size.0 * 0.6).max(1.0));
         let scale = window.scale_factor();
+        let inv_scale = if scale.is_finite() && scale > 0.0 {
+            1.0 / scale
+        } else {
+            1.0
+        };
+        let padding_top = ((line_height.0 - layout.ascent.0 - layout.descent.0) * 0.5).max(0.0);
+        let has_gpu = window.has_gpu_backend();
 
         for (run_ix, run) in layout.runs.iter().enumerate() {
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
@@ -393,24 +401,50 @@ fn paint_line(
 
                 let gx = base_x + glyph.position.x;
                 let gy = px(origin.y.0 + row as f32 * line_height.0);
-                let glyph_bounds = bounds(point(gx, gy), size(glyph_w, line_height));
-                let tile = AtlasTile {
-                    texture_id: AtlasTextureId {
-                        index: 0,
-                        kind: if glyph.is_emoji {
-                            AtlasTextureKind::Polychrome
-                        } else {
-                            AtlasTextureKind::Monochrome
-                        },
-                    },
-                    tile_id: glyph.id.0,
-                    padding: 0,
-                    bounds: glyph_bounds.to_device_pixels(scale),
+                let params = RenderGlyphParams {
+                    font_id: run.font_id,
+                    glyph_id: glyph.id,
+                    font_size: layout.font_size,
+                    subpixel_variant: point(0, 0),
+                    scale_factor: scale,
+                    is_emoji: glyph.is_emoji,
                 };
-                if glyph.is_emoji {
-                    window.paint_emoji(glyph_bounds, tile);
-                } else {
-                    window.paint_glyph(glyph_bounds, tile, color);
+                if let Some((tile, raster_bounds)) = window.get_or_rasterize_glyph(&params) {
+                    let baseline_y = gy.0 + padding_top + layout.ascent.0 + glyph.position.y.0;
+                    let dev_x = (gx.0 * scale).round() + raster_bounds.origin.x.0 as f32;
+                    let dev_y = (baseline_y * scale).round() + raster_bounds.origin.y.0 as f32;
+                    let glyph_bounds = bounds(
+                        point(px(dev_x * inv_scale), px(dev_y * inv_scale)),
+                        size(
+                            px(raster_bounds.size.width.0 as f32 * inv_scale),
+                            px(raster_bounds.size.height.0 as f32 * inv_scale),
+                        ),
+                    );
+                    if glyph.is_emoji {
+                        window.paint_emoji(glyph_bounds, tile);
+                    } else {
+                        window.paint_glyph(glyph_bounds, tile, color);
+                    }
+                } else if !has_gpu {
+                    let glyph_bounds = bounds(point(gx, gy), size(glyph_w, line_height));
+                    let tile = AtlasTile {
+                        texture_id: AtlasTextureId {
+                            index: 0,
+                            kind: if glyph.is_emoji {
+                                AtlasTextureKind::Polychrome
+                            } else {
+                                AtlasTextureKind::Monochrome
+                            },
+                        },
+                        tile_id: glyph.id.0,
+                        padding: 0,
+                        bounds: glyph_bounds.to_device_pixels(scale),
+                    };
+                    if glyph.is_emoji {
+                        window.paint_emoji(glyph_bounds, tile);
+                    } else {
+                        window.paint_glyph(glyph_bounds, tile, color);
+                    }
                 }
             }
         }

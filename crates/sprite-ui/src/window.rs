@@ -17,15 +17,17 @@ use crate::element::{
 use crate::entity::{Entity, SubscriberSet, Subscription};
 use crate::focus::{FocusHandle, FocusTree, TabStopMap, TabStopOperation, WindowFocusEvent};
 use crate::geometry::{
-    Background, Bounds, ContentMask, Corners, Hsla, Pixels, Point, ScaledPixels, SharedString,
-    Size, bounds, point, px, size,
+    Background, Bounds, ContentMask, Corners, DevicePixels, Hsla, Pixels, Point, ScaledPixels,
+    SharedString, Size, bounds, point, px, size,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::gpu::DrawnPrimitive;
+use crate::gpu::atlas::BoundedAtlas;
 use crate::gpu::{
-    AtlasTile, GpuBackend, GridCellInstance, GridDecorationInstance, TexturePlacementRef,
+    AtlasTextureKind, AtlasTile, GpuBackend, GridCellInstance, GridDecorationInstance,
+    TexturePlacementRef,
 };
-use crate::id::{EntityId, FocusId, TextureId};
+use crate::id::{EntityId, FocusId, FontId, TextureId};
 use crate::input::{
     DispatchEventResult, DispatchPhase, FileDropEvent, KeyDownEvent, KeyEvent, KeyUpEvent,
     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseEvent,
@@ -34,7 +36,8 @@ use crate::input::{
 };
 use crate::layout::{AvailableSpace, LayoutId, TaffyLayoutEngine};
 use crate::platform::{
-    AnyWindowHandle, CursorStyle, PlatformWindow, TextSystem, WindowAppearance, WindowInvalidator,
+    AnyWindowHandle, CursorStyle, GlyphId, PlatformWindow, RenderGlyphParams, TextSystem,
+    WindowAppearance, WindowInvalidator,
 };
 use crate::scene::{
     MonochromeSprite, PaintRecording, PaintSurface, PolychromeSource, PolychromeSprite, Quad,
@@ -321,6 +324,31 @@ impl Drop for ReentrancyGuard {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct WindowGlyphKey {
+    font_id: FontId,
+    glyph_id: GlyphId,
+    font_size_bits: u32,
+    scale_bits: u32,
+    subpixel_x: u8,
+    subpixel_y: u8,
+    is_emoji: bool,
+}
+
+impl WindowGlyphKey {
+    fn from_params(params: &RenderGlyphParams) -> Self {
+        Self {
+            font_id: params.font_id,
+            glyph_id: params.glyph_id,
+            font_size_bits: params.font_size.0.to_bits(),
+            scale_bits: params.scale_factor.to_bits(),
+            subpixel_x: params.subpixel_variant.x,
+            subpixel_y: params.subpixel_variant.y,
+            is_emoji: params.is_emoji,
+        }
+    }
+}
+
 /// Complete window runtime holding layout engine, scene graph, hitboxes, focus tree,
 /// element state, tooltip overlay, and platform window handle.
 pub struct Window {
@@ -374,6 +402,10 @@ pub struct Window {
     next_frame_callbacks: Vec<NextFrameCallback>,
     platform_window: Box<dyn PlatformWindow>,
     text_system: Arc<TextSystem>,
+    glyph_atlas_mono: BoundedAtlas<WindowGlyphKey>,
+    glyph_atlas_poly: BoundedAtlas<WindowGlyphKey>,
+    glyph_raster_bounds: FxHashMap<WindowGlyphKey, Bounds<DevicePixels>>,
+    glyph_frame_index: u64,
 }
 
 impl Window {
@@ -443,6 +475,10 @@ impl Window {
             next_frame_callbacks: Vec::new(),
             platform_window,
             text_system,
+            glyph_atlas_mono: BoundedAtlas::new(AtlasTextureKind::Monochrome),
+            glyph_atlas_poly: BoundedAtlas::new(AtlasTextureKind::Polychrome),
+            glyph_raster_bounds: FxHashMap::default(),
+            glyph_frame_index: 1,
         }
     }
 
@@ -500,6 +536,8 @@ impl Window {
         }
         let prev_path = self.current_focus_path();
         self.active = active;
+        self.dirty = true;
+        self.invalidator.set_dirty(true);
         let next_path = self.current_focus_path();
         self.last_rendered_focus_path = next_path.clone();
         self.dispatch_focus_transition(prev_path, next_path, cx);
@@ -1827,6 +1865,78 @@ impl Window {
         });
     }
 
+    /// Returns `true` if this window is backed by a live GPU renderer.
+    pub(crate) fn has_gpu_backend(&mut self) -> bool {
+        self.platform_window.gpu_backend_mut().is_some()
+    }
+
+    /// Looks up or rasterizes and uploads a glyph tile into this window's GPU atlas.
+    pub(crate) fn get_or_rasterize_glyph(
+        &mut self,
+        params: &RenderGlyphParams,
+    ) -> Option<(AtlasTile, Bounds<DevicePixels>)> {
+        let key = WindowGlyphKey::from_params(params);
+        let raster_bounds = if let Some(&cached) = self.glyph_raster_bounds.get(&key) {
+            cached
+        } else {
+            let computed = self
+                .text_system
+                .backend()
+                .glyph_raster_bounds(params)
+                .unwrap_or_default();
+            self.glyph_raster_bounds.insert(key, computed);
+            computed
+        };
+        if raster_bounds.size.width.0 <= 0 || raster_bounds.size.height.0 <= 0 {
+            return None;
+        }
+
+        let frame = self.glyph_frame_index;
+        let atlas = if params.is_emoji {
+            &mut self.glyph_atlas_poly
+        } else {
+            &mut self.glyph_atlas_mono
+        };
+        if let Some(tile) = atlas.get(&key, frame) {
+            return Some((tile, raster_bounds));
+        }
+
+        let Ok((actual_size, pixels)) = self
+            .text_system
+            .backend()
+            .rasterize_glyph(params, raster_bounds)
+        else {
+            return None;
+        };
+        if actual_size.width.0 <= 0 || actual_size.height.0 <= 0 || pixels.is_empty() {
+            return None;
+        }
+
+        let atlas = if params.is_emoji {
+            &mut self.glyph_atlas_poly
+        } else {
+            &mut self.glyph_atlas_mono
+        };
+        let Ok(tile) = atlas.insert_with_pixels(key, frame, actual_size, &pixels) else {
+            return None;
+        };
+        let uploads = atlas.take_pending_uploads();
+        if !uploads.is_empty()
+            && let Some(gpu) = self.platform_window.gpu_backend_mut()
+        {
+            for upload in uploads {
+                let _upload_res = gpu.upload_atlas_tile(
+                    upload.kind,
+                    upload.page,
+                    upload.origin,
+                    upload.size,
+                    &upload.pixels,
+                );
+            }
+        }
+        Some((tile, raster_bounds))
+    }
+
     /// Paints a monochrome glyph tile tinted by `color`.
     pub fn paint_glyph(&mut self, bounds: Bounds<Pixels>, tile: AtlasTile, color: Hsla) {
         let scale = self.scale_factor;
@@ -2124,6 +2234,10 @@ impl Window {
                 .submit_to_gpu(gpu, viewport_dev, self.scale_factor);
         }
         self.platform_window.completed_frame();
+        self.glyph_frame_index = self.glyph_frame_index.wrapping_add(1);
+        let completed = self.glyph_frame_index.saturating_sub(4);
+        let _reclaimed_mono = self.glyph_atlas_mono.reclaim_retired(completed);
+        let _reclaimed_poly = self.glyph_atlas_poly.reclaim_retired(completed);
     }
 
     /// Returns the number of distinct ordering regions in the last rendered scene.

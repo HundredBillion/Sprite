@@ -44,8 +44,8 @@ fn map_special_key(code: u32) -> Option<String> {
     match code {
         0x20 => Some("space".to_owned()),
         0x09 | 0x19 => Some("tab".to_owned()),
-        0x0D | 0x03 => Some("enter".to_owned()),
-        0x7F => Some("backspace".to_owned()),
+        0x0D | 0x0A | 0x03 => Some("enter".to_owned()),
+        0x08 | 0x7F => Some("backspace".to_owned()),
         0x1B => Some("escape".to_owned()),
         x if x == NSUpArrowFunctionKey => Some("up".to_owned()),
         x if x == NSDownArrowFunctionKey => Some("down".to_owned()),
@@ -110,11 +110,12 @@ pub(crate) fn parse_keystroke(event: &NSEvent) -> Keystroke {
         };
     }
 
-    let mut key = if modifiers.control
+    let is_caseless_shifted = modifiers.control
         && modifiers.shift
         && !with_shift.is_empty()
         && with_shift != unmodified
-    {
+        && !unmodified.chars().any(char::is_alphabetic);
+    let mut key = if is_caseless_shifted {
         modifiers.shift = false;
         with_shift
     } else if !unmodified.is_empty() {
