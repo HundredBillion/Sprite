@@ -691,7 +691,9 @@ impl RetainedGridState {
                 {
                     let color = match cell.style.underline_color {
                         SnapshotColor::Default => drawn.foreground,
-                        other => resolve(other, paint.default_fg, paint.palette.as_deref()),
+                        other @ (SnapshotColor::Palette(_) | SnapshotColor::Rgb(_)) => {
+                            resolve(other, paint.default_fg, paint.palette.as_deref())
+                        }
                     };
                     self.grid.push_decoration(GridDecorationInstance {
                         bounds: [
