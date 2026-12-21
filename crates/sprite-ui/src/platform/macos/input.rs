@@ -47,6 +47,10 @@ fn map_special_key(code: u32) -> Option<String> {
         0x0D | 0x0A | 0x03 => Some("enter".to_owned()),
         0x08 | 0x7F => Some("backspace".to_owned()),
         0x1B => Some("escape".to_owned()),
+        0x1E => Some("up".to_owned()),
+        0x1F => Some("down".to_owned()),
+        0x1C => Some("left".to_owned()),
+        0x1D => Some("right".to_owned()),
         x if x == NSUpArrowFunctionKey => Some("up".to_owned()),
         x if x == NSDownArrowFunctionKey => Some("down".to_owned()),
         x if x == NSLeftArrowFunctionKey => Some("left".to_owned()),
@@ -68,8 +72,10 @@ fn map_special_key(code: u32) -> Option<String> {
 /// Translates an AppKit key event into a `sprite-ui` [`Keystroke`].
 pub(crate) fn parse_keystroke(event: &NSEvent) -> Keystroke {
     let flags = event.modifierFlags();
-    let mut modifiers = parse_modifiers(flags);
-
+    let ignoring_modifiers = event
+        .charactersIgnoringModifiers()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
     let unmodified = event
         .charactersByApplyingModifiers(NSEventModifierFlags::empty())
         .map(|s| s.to_string())
@@ -82,15 +88,43 @@ pub(crate) fn parse_keystroke(event: &NSEvent) -> Keystroke {
         .characters()
         .map(|s| s.to_string())
         .unwrap_or_default();
+    let printable_flags = flags
+        & (NSEventModifierFlags::Shift
+            | NSEventModifierFlags::Option
+            | NSEventModifierFlags::CapsLock);
+    let printable = event
+        .charactersByApplyingModifiers(printable_flags)
+        .map(|s| s.to_string());
+    parse_keystroke_parts(
+        flags,
+        ignoring_modifiers,
+        unmodified,
+        with_shift,
+        characters,
+        printable,
+    )
+}
 
-    let first_code = unmodified
+fn parse_keystroke_parts(
+    flags: NSEventModifierFlags,
+    ignoring_modifiers: String,
+    unmodified: String,
+    with_shift: String,
+    characters: String,
+    printable: Option<String>,
+) -> Keystroke {
+    let mut modifiers = parse_modifiers(flags);
+
+    let first_code = ignoring_modifiers
         .chars()
         .next()
+        .or_else(|| unmodified.chars().next())
         .or_else(|| characters.chars().next())
         .map(u32::from);
 
     if let Some(code) = first_code
-        && (NSUpArrowFunctionKey..=NSModeSwitchFunctionKey).contains(&code)
+        && ((NSUpArrowFunctionKey..=NSModeSwitchFunctionKey).contains(&code)
+            || (0x1C..=0x1F).contains(&code))
     {
         modifiers.function = false;
     }
@@ -121,29 +155,22 @@ pub(crate) fn parse_keystroke(event: &NSEvent) -> Keystroke {
     } else if !unmodified.is_empty() {
         unmodified
     } else {
-        characters.clone()
+        characters
     };
 
     if key.len() == 1 && key.is_ascii() {
         key = key.to_ascii_lowercase();
     }
 
-    let printable_flags = flags
-        & (NSEventModifierFlags::Shift
-            | NSEventModifierFlags::Option
-            | NSEventModifierFlags::CapsLock);
     let key_char = if !modifiers.control && !modifiers.platform {
-        event
-            .charactersByApplyingModifiers(printable_flags)
-            .map(|s| s.to_string())
-            .filter(|s| {
-                !s.is_empty()
-                    && !s.chars().any(|c| {
-                        c.is_control()
-                            || (u32::from(c) >= NSUpArrowFunctionKey
-                                && u32::from(c) <= NSModeSwitchFunctionKey)
-                    })
-            })
+        printable.filter(|s| {
+            !s.is_empty()
+                && !s.chars().any(|c| {
+                    c.is_control()
+                        || (u32::from(c) >= NSUpArrowFunctionKey
+                            && u32::from(c) <= NSModeSwitchFunctionKey)
+                })
+        })
     } else {
         None
     };
@@ -329,8 +356,13 @@ mod tests {
         assert_eq!(map_special_key(0x20).as_deref(), Some("space"));
         assert_eq!(map_special_key(0x09).as_deref(), Some("tab"));
         assert_eq!(map_special_key(0x0D).as_deref(), Some("enter"));
+        assert_eq!(map_special_key(0x08).as_deref(), Some("backspace"));
         assert_eq!(map_special_key(0x7F).as_deref(), Some("backspace"));
         assert_eq!(map_special_key(0x1B).as_deref(), Some("escape"));
+        assert_eq!(map_special_key(0x1E).as_deref(), Some("up"));
+        assert_eq!(map_special_key(0x1F).as_deref(), Some("down"));
+        assert_eq!(map_special_key(0x1C).as_deref(), Some("left"));
+        assert_eq!(map_special_key(0x1D).as_deref(), Some("right"));
         assert_eq!(map_special_key(NSUpArrowFunctionKey).as_deref(), Some("up"));
         assert_eq!(map_special_key(NSF1FunctionKey).as_deref(), Some("f1"));
         assert_eq!(map_special_key(NSF35FunctionKey).as_deref(), Some("f35"));
@@ -355,6 +387,90 @@ mod tests {
             Some(MouseButton::Navigate(NavigationDirection::Forward))
         );
         assert_eq!(mouse_button_from_number(99), None);
+    }
+
+    #[test]
+    fn parse_keystroke_handles_real_macos_arrows_backspace_and_shortcuts() {
+        // macOS arrow keys carry Function | NumericPad flags; `charactersIgnoringModifiers`
+        // returns 0xF700..=0xF703 while `charactersByApplyingModifiers(empty)` returns 0x1C..=0x1F.
+        let arrow_flags = NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad;
+        for (ignoring, unmodified, expected) in [
+            ("\u{f700}", "\u{1e}", "up"),
+            ("\u{f701}", "\u{1f}", "down"),
+            ("\u{f702}", "\u{1c}", "left"),
+            ("\u{f703}", "\u{1d}", "right"),
+            ("", "\u{1e}", "up"),
+        ] {
+            let ks = parse_keystroke_parts(
+                arrow_flags,
+                ignoring.to_owned(),
+                unmodified.to_owned(),
+                unmodified.to_owned(),
+                ignoring.to_owned(),
+                Some(unmodified.to_owned()),
+            );
+            assert_eq!(ks.key, expected);
+            assert!(
+                !ks.modifiers.function,
+                "{expected} must clear function flag"
+            );
+            assert_eq!(ks.key_char, None);
+        }
+
+        // Backspace: macOS reports 0x08 from `charactersByApplyingModifiers(empty)` and 0x7F from `characters`.
+        for (ignoring, unmodified) in [("\u{7f}", "\u{08}"), ("", "\u{08}")] {
+            let ks = parse_keystroke_parts(
+                NSEventModifierFlags::empty(),
+                ignoring.to_owned(),
+                unmodified.to_owned(),
+                unmodified.to_owned(),
+                "\u{7f}".to_owned(),
+                Some(unmodified.to_owned()),
+            );
+            assert_eq!(ks.key, "backspace");
+            assert_eq!(ks.key_char, None);
+        }
+
+        // Ctrl+Shift+T preserves shift on ASCII letters (NewTab).
+        let ctrl_shift = NSEventModifierFlags::Control | NSEventModifierFlags::Shift;
+        let ks_cst = parse_keystroke_parts(
+            ctrl_shift,
+            "T".to_owned(),
+            "t".to_owned(),
+            "T".to_owned(),
+            "\u{14}".to_owned(),
+            Some("T".to_owned()),
+        );
+        assert_eq!(ks_cst.key, "t");
+        assert!(ks_cst.modifiers.control);
+        assert!(ks_cst.modifiers.shift);
+
+        // Ctrl+Shift+- clears shift and reports shifted punctuation "_" (FontSmaller).
+        let ks_minus = parse_keystroke_parts(
+            ctrl_shift,
+            "_".to_owned(),
+            "-".to_owned(),
+            "_".to_owned(),
+            "\u{1f}".to_owned(),
+            Some("_".to_owned()),
+        );
+        assert_eq!(ks_minus.key, "_");
+        assert!(ks_minus.modifiers.control);
+        assert!(!ks_minus.modifiers.shift);
+
+        // Cmd+V produces platform=true, key="v".
+        let ks_cv = parse_keystroke_parts(
+            NSEventModifierFlags::Command,
+            "v".to_owned(),
+            "v".to_owned(),
+            "V".to_owned(),
+            "v".to_owned(),
+            Some("v".to_owned()),
+        );
+        assert_eq!(ks_cv.key, "v");
+        assert!(ks_cv.modifiers.platform);
+        assert!(!ks_cv.modifiers.control);
+        assert!(!ks_cv.modifiers.shift);
     }
 
     #[test]
