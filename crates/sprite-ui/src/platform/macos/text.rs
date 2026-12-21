@@ -42,6 +42,11 @@ const K_CG_IMAGE_ALPHA_ONLY: u32 = 7;
 const SUBPIXEL_VARIANTS: f64 = 4.0;
 const GLYPH_CACHE_LIMIT: usize = 131_072;
 
+thread_local! {
+    static DEVICE_RGB_COLOR_SPACE: CGColorSpace = CGColorSpace::create_device_rgb();
+    static DEVICE_GRAY_COLOR_SPACE: CGColorSpace = CGColorSpace::create_device_gray();
+}
+
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
     fn CTFontCreateCopyWithAttributes(
@@ -103,31 +108,39 @@ impl CoreTextBackend {
         out
     }
 
-    fn id_for_native_font(&self, ct_font: &CTFont) -> FontId {
+    fn id_for_native_font(&self, ct_font: &CTFont) -> (FontId, bool) {
         let ps_name = ct_font.get_string_by_name_key(CTFontNameSpecifier::PostScript);
         if let Some(ref name) = ps_name {
             let state = self.state.read();
             if let Some(&id) = state.font_ids_by_postscript.get(name) {
-                return id;
+                let is_emoji = state.fonts.get(id).is_some_and(|f| f.is_emoji);
+                drop(state);
+                return (id, is_emoji);
             }
+            drop(state);
         }
 
         let loaded = build_loaded_font(ct_font.clone(), ps_name.clone());
+        let is_emoji = loaded.is_emoji;
         let mut state = self.state.write();
         if let Some(ref name) = ps_name
             && let Some(&existing) = state.font_ids_by_postscript.get(name)
         {
-            return existing;
+            let existing_emoji = state.fonts.get(existing).is_some_and(|f| f.is_emoji);
+            drop(state);
+            return (existing, existing_emoji);
         }
-        match state.fonts.try_insert(loaded) {
+        let result = match state.fonts.try_insert(loaded) {
             Ok(id) => {
                 if let Some(name) = ps_name {
                     state.font_ids_by_postscript.insert(name, id);
                 }
-                id
+                (id, is_emoji)
             }
-            Err(_) => FontId::INVALID,
-        }
+            Err(_) => (FontId::INVALID, is_emoji),
+        };
+        drop(state);
+        result
     }
 
     fn resolve_family(&self, family: &str, descriptor: &Font) -> Option<CTFont> {
@@ -673,24 +686,31 @@ impl TextBackend for CoreTextBackend {
             .ok_or_else(|| PlatformError::FontLoadFailed("glyph bitmap overflow".to_owned()))?;
         let mut buffer = vec![0_u8; total_bytes];
 
-        let (color_space, bitmap_info) = if params.is_emoji {
-            (
-                CGColorSpace::create_device_rgb(),
-                kCGImageAlphaPremultipliedLast,
-            )
+        let ctx = if params.is_emoji {
+            DEVICE_RGB_COLOR_SPACE.with(|color_space| {
+                CGContext::create_bitmap_context(
+                    Some(buffer.as_mut_ptr().cast()),
+                    w,
+                    h,
+                    8,
+                    bytes_per_row,
+                    color_space,
+                    kCGImageAlphaPremultipliedLast,
+                )
+            })
         } else {
-            (CGColorSpace::create_device_gray(), K_CG_IMAGE_ALPHA_ONLY)
+            DEVICE_GRAY_COLOR_SPACE.with(|color_space| {
+                CGContext::create_bitmap_context(
+                    Some(buffer.as_mut_ptr().cast()),
+                    w,
+                    h,
+                    8,
+                    bytes_per_row,
+                    color_space,
+                    K_CG_IMAGE_ALPHA_ONLY,
+                )
+            })
         };
-
-        let ctx = CGContext::create_bitmap_context(
-            Some(buffer.as_mut_ptr().cast()),
-            w,
-            h,
-            8,
-            bytes_per_row,
-            &color_space,
-            bitmap_info,
-        );
 
         ctx.set_allows_antialiasing(true);
         ctx.set_should_antialias(true);
@@ -836,10 +856,7 @@ impl TextBackend for CoreTextBackend {
 
                 let (run_font_id, is_emoji) = match run_ct_font {
                     Some(ref native_font) => {
-                        let fid = self.id_for_native_font(native_font);
-                        let ps =
-                            native_font.get_string_by_name_key(CTFontNameSpecifier::PostScript);
-                        let emoji = is_emoji_font(native_font, ps.as_deref());
+                        let (fid, emoji) = self.id_for_native_font(native_font);
                         (
                             if fid.is_valid() {
                                 fid

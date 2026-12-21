@@ -147,10 +147,13 @@ impl DispatchTree {
 pub struct PrepaintRange {
     hitboxes: Range<usize>,
     hitbox_listeners: Range<usize>,
+    global_mouse_listeners: Range<usize>,
     hover_listeners: Range<usize>,
     key_down_listeners: Range<usize>,
     key_up_listeners: Range<usize>,
     modifiers_listeners: Range<usize>,
+    frame_focus_listeners: Range<usize>,
+    input_handlers: Range<usize>,
     tab_ops: Range<usize>,
     debug_bounds: Range<usize>,
     focus_nodes: Range<usize>,
@@ -161,6 +164,9 @@ impl PrepaintRange {
     pub(crate) fn merge_paint_listeners(&mut self, paint_range: Self) {
         if self.hitbox_listeners.is_empty() {
             self.hitbox_listeners = paint_range.hitbox_listeners;
+        }
+        if self.global_mouse_listeners.is_empty() {
+            self.global_mouse_listeners = paint_range.global_mouse_listeners;
         }
         if self.hover_listeners.is_empty() {
             self.hover_listeners = paint_range.hover_listeners;
@@ -174,6 +180,12 @@ impl PrepaintRange {
         if self.modifiers_listeners.is_empty() {
             self.modifiers_listeners = paint_range.modifiers_listeners;
         }
+        if self.frame_focus_listeners.is_empty() {
+            self.frame_focus_listeners = paint_range.frame_focus_listeners;
+        }
+        if self.input_handlers.is_empty() {
+            self.input_handlers = paint_range.input_handlers;
+        }
     }
 }
 
@@ -182,10 +194,13 @@ impl PrepaintRange {
 pub struct PrepaintIndex {
     hitboxes: usize,
     hitbox_listeners: usize,
+    global_mouse_listeners: usize,
     hover_listeners: usize,
     key_down_listeners: usize,
     key_up_listeners: usize,
     modifiers_listeners: usize,
+    frame_focus_listeners: usize,
+    input_handlers: usize,
     tab_ops: usize,
     debug_bounds: usize,
     focus_nodes: usize,
@@ -197,10 +212,13 @@ impl PrepaintIndex {
         PrepaintRange {
             hitboxes: self.hitboxes..end.hitboxes,
             hitbox_listeners: self.hitbox_listeners..end.hitbox_listeners,
+            global_mouse_listeners: self.global_mouse_listeners..end.global_mouse_listeners,
             hover_listeners: self.hover_listeners..end.hover_listeners,
             key_down_listeners: self.key_down_listeners..end.key_down_listeners,
             key_up_listeners: self.key_up_listeners..end.key_up_listeners,
             modifiers_listeners: self.modifiers_listeners..end.modifiers_listeners,
+            frame_focus_listeners: self.frame_focus_listeners..end.frame_focus_listeners,
+            input_handlers: self.input_handlers..end.input_handlers,
             tab_ops: self.tab_ops..end.tab_ops,
             debug_bounds: self.debug_bounds..end.debug_bounds,
             focus_nodes: self.focus_nodes..end.focus_nodes,
@@ -252,6 +270,7 @@ struct Frame {
     key_up_listeners: Vec<KeyUpListenerEntry>,
     modifiers_listeners: Vec<ModifiersListenerEntry>,
     frame_focus_listeners: Vec<(FocusId, bool, FrameFocusCallback)>,
+    input_handlers: Vec<(FocusId, PlatformInputHandler)>,
     tab_stops: TabStopMap,
     dispatch_tree: DispatchTree,
     debug_bounds_log: Vec<(String, Bounds<Pixels>)>,
@@ -275,6 +294,7 @@ impl Frame {
         self.key_up_listeners.clear();
         self.modifiers_listeners.clear();
         self.frame_focus_listeners.clear();
+        self.input_handlers.clear();
         self.tab_stops.clear();
         self.dispatch_tree.clear();
         self.debug_bounds_log.clear();
@@ -755,6 +775,9 @@ impl Window {
         if self.focused(cx).as_ref().map(FocusHandle::focus_id) == Some(focus_handle.focus_id()) {
             let platform_handler =
                 PlatformInputHandler::new(self.to_async(cx), Box::new(input_handler));
+            self.next_frame
+                .input_handlers
+                .push((focus_handle.focus_id(), platform_handler.clone()));
             self.input_handlers.push(Some(platform_handler));
         }
     }
@@ -1145,10 +1168,13 @@ impl Window {
         PrepaintIndex {
             hitboxes: self.next_frame.hitboxes.len(),
             hitbox_listeners: self.next_frame.hitbox_listeners.len(),
+            global_mouse_listeners: self.next_frame.global_mouse_listeners.len(),
             hover_listeners: self.next_frame.hover_listeners.len(),
             key_down_listeners: self.next_frame.key_down_listeners.len(),
             key_up_listeners: self.next_frame.key_up_listeners.len(),
             modifiers_listeners: self.next_frame.modifiers_listeners.len(),
+            frame_focus_listeners: self.next_frame.frame_focus_listeners.len(),
+            input_handlers: self.next_frame.input_handlers.len(),
             tab_ops: self.next_frame.tab_stops.paint_index(),
             debug_bounds: self.next_frame.debug_bounds_log.len(),
             focus_nodes: self.next_frame.recorded_focus_ops.len(),
@@ -1174,9 +1200,6 @@ impl Window {
                     self.next_hitbox_id = self.next_hitbox_id.max(hb.id.0 + 1);
                 }
                 existing_ids.insert(cloned.id);
-                if cloned.contains(&self.mouse_position) {
-                    self.next_frame.hovered_hitboxes.insert(cloned.id);
-                }
                 self.next_frame.hitboxes.push(cloned);
             }
         }
@@ -1207,6 +1230,16 @@ impl Window {
                     listener: entry.listener.clone(),
                 });
             }
+        }
+
+        if let Some(slice) = self
+            .rendered_frame
+            .global_mouse_listeners
+            .get(range.global_mouse_listeners.clone())
+        {
+            self.next_frame
+                .global_mouse_listeners
+                .extend_from_slice(slice);
         }
 
         if let Some(slice) = self
@@ -1246,6 +1279,29 @@ impl Window {
             .get(range.modifiers_listeners.clone())
         {
             self.next_frame.modifiers_listeners.extend_from_slice(slice);
+        }
+        if let Some(slice) = self
+            .rendered_frame
+            .frame_focus_listeners
+            .get(range.frame_focus_listeners.clone())
+        {
+            self.next_frame
+                .frame_focus_listeners
+                .extend_from_slice(slice);
+        }
+        if let Some(slice) = self
+            .rendered_frame
+            .input_handlers
+            .get(range.input_handlers.clone())
+        {
+            for (focus_id, handler) in slice {
+                if self.focus_enabled && self.focus == Some(*focus_id) {
+                    self.next_frame
+                        .input_handlers
+                        .push((*focus_id, handler.clone()));
+                    self.input_handlers.push(Some(handler.clone()));
+                }
+            }
         }
 
         if let Some(ops) = self
@@ -1348,16 +1404,29 @@ impl Window {
             content_mask: self.content_mask(),
             behavior,
         };
-        if hitbox.contains(&self.mouse_position) {
-            self.next_frame.hovered_hitboxes.insert(id);
-        }
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
     }
 
     pub(crate) fn is_hitbox_hovered(&self, id: HitboxId) -> bool {
-        self.next_frame.hovered_hitboxes.contains(&id)
-            || self.rendered_frame.hovered_hitboxes.contains(&id)
+        if !self.next_frame.hitboxes.is_empty() {
+            for hb in self.next_frame.hitboxes.iter().rev() {
+                if !hb.contains(&self.mouse_position) {
+                    continue;
+                }
+                if hb.id == id {
+                    return true;
+                }
+                if matches!(
+                    hb.behavior,
+                    HitboxBehavior::BlockMouse | HitboxBehavior::BlockMouseExceptScroll
+                ) {
+                    return false;
+                }
+            }
+            return false;
+        }
+        self.rendered_frame.hovered_hitboxes.contains(&id)
     }
 
     pub(crate) fn was_hitbox_hovered_last_frame(&self, id: HitboxId) -> bool {
@@ -2013,6 +2082,10 @@ impl Window {
         self.next_frame.scene.finish();
         std::mem::swap(&mut self.rendered_frame, &mut self.next_frame);
         self.next_frame.clear();
+        self.rendered_frame.hovered_hitboxes = self
+            .hit_test_hitboxes(self.mouse_position, false)
+            .into_iter()
+            .collect();
 
         let mut registered_ids: Vec<EntityId> =
             self.rendered_frame.dispatch_tree.view_ids().collect();
@@ -3425,5 +3498,198 @@ mod tests {
                 .expect("normal drop");
         }
         assert_eq!(dropped_count.get(), 1);
+    }
+
+    #[test]
+    fn cached_view_hit_preserves_input_handlers_and_global_mouse_listeners() {
+        use crate::input::{InputHandler, UTF16Selection};
+        use crate::style::StyleRefinement;
+
+        struct RecordingInput {
+            committed: Rc<RefCell<String>>,
+        }
+        impl InputHandler for RecordingInput {
+            fn selected_text_range(
+                &mut self,
+                _: bool,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<UTF16Selection> {
+                None
+            }
+            fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+                None
+            }
+            fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+            fn text_for_range(
+                &mut self,
+                _: Range<usize>,
+                _: &mut Option<Range<usize>>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<String> {
+                None
+            }
+            fn replace_text_in_range(
+                &mut self,
+                _: Option<Range<usize>>,
+                text: &str,
+                _: &mut Window,
+                _: &mut App,
+            ) {
+                self.committed.borrow_mut().push_str(text);
+            }
+            fn replace_and_mark_text_in_range(
+                &mut self,
+                _: Option<Range<usize>>,
+                _: &str,
+                _: Option<Range<usize>>,
+                _: &mut Window,
+                _: &mut App,
+            ) {
+            }
+            fn bounds_for_range(
+                &mut self,
+                _: Range<usize>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<Bounds<Pixels>> {
+                None
+            }
+            fn character_index_for_point(
+                &mut self,
+                _: Point<Pixels>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<usize> {
+                None
+            }
+        }
+
+        struct CachedChild {
+            focus: FocusHandle,
+            render_count: Rc<Cell<usize>>,
+            committed: Rc<RefCell<String>>,
+            mouse_moves: Rc<Cell<usize>>,
+        }
+        impl Render for CachedChild {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) -> impl crate::element::IntoElement {
+                self.render_count.set(self.render_count.get() + 1);
+                window.handle_input(
+                    &self.focus,
+                    RecordingInput {
+                        committed: Rc::clone(&self.committed),
+                    },
+                    cx,
+                );
+                let moves = Rc::clone(&self.mouse_moves);
+                window.on_mouse_event(move |_ev: &MouseMoveEvent, phase, _, _| {
+                    if phase == DispatchPhase::Bubble {
+                        moves.set(moves.get() + 1);
+                    }
+                });
+                div().size_full().track_focus(&self.focus)
+            }
+        }
+
+        struct HostView {
+            child: AnyView,
+        }
+        impl Render for HostView {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> impl crate::element::IntoElement {
+                let mut style = StyleRefinement::default();
+                style.size.width = Some(crate::geometry::Length::Definite(
+                    crate::geometry::DefiniteLength::Fraction(1.0),
+                ));
+                style.size.height = Some(crate::geometry::Length::Definite(
+                    crate::geometry::DefiniteLength::Fraction(1.0),
+                ));
+                div().size_full().child(self.child.clone().cached(style))
+            }
+        }
+
+        let app_cell = App::new_for_test(Rc::new(HeadlessPlatform::new()));
+        let render_count = Rc::new(Cell::new(0));
+        let committed = Rc::new(RefCell::new(String::new()));
+        let mouse_moves = Rc::new(Cell::new(0));
+
+        let win = {
+            let mut app = app_cell.borrow_mut();
+            let render_count = Rc::clone(&render_count);
+            let committed = Rc::clone(&committed);
+            let mouse_moves = Rc::clone(&mouse_moves);
+            app.open_window(WindowOptions::default(), move |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus);
+                let child: AnyView = cx
+                    .new(|_| CachedChild {
+                        focus,
+                        render_count,
+                        committed,
+                        mouse_moves,
+                    })
+                    .into();
+                cx.new(|_| HostView { child })
+            })
+            .expect("open")
+        };
+
+        // Frame 1: cache miss populates input handler and global mouse listener.
+        let mut ih1 = {
+            let mut app = app_cell.borrow_mut();
+            win.into_any()
+                .update(&mut *app, |_, window, cx| {
+                    window.draw(cx);
+                    window
+                        .take_last_input_handler()
+                        .expect("input handler on initial draw")
+                })
+                .expect("frame 1")
+        };
+        assert_eq!(render_count.get(), 1);
+        ih1.replace_text_in_range(None, "a");
+        assert_eq!(committed.borrow().as_str(), "a");
+
+        // Frame 2: cache hit (child is not dirty, render_count stays 1).
+        let mut ih2 = {
+            let mut app = app_cell.borrow_mut();
+            win.into_any()
+                .update(&mut *app, |_, window, cx| {
+                    window.draw(cx);
+                    let handler = window
+                        .take_last_input_handler()
+                        .expect("input handler preserved on cache hit");
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(px(10.0), px(10.0)),
+                            pressed_button: None,
+                            modifiers: Modifiers::none(),
+                        }),
+                        cx,
+                    );
+                    handler
+                })
+                .expect("frame 2")
+        };
+        assert_eq!(render_count.get(), 1, "child view must hit cache");
+        assert_eq!(
+            mouse_moves.get(),
+            1,
+            "global mouse listener must fire on cached view hit"
+        );
+        ih2.replace_text_in_range(None, "b");
+        assert_eq!(
+            committed.borrow().as_str(),
+            "ab",
+            "replayed IME input handler must remain functional"
+        );
     }
 }

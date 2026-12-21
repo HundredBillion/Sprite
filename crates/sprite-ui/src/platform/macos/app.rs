@@ -72,14 +72,11 @@ impl MacDisplay {
         }
     }
 
-    pub(crate) fn from_cg_display(display_id: u32, primary_height: f64) -> Self {
+    pub(crate) fn from_cg_display(display_id: u32) -> Self {
         let cg = CGDisplay::new(display_id);
         let rect = cg.bounds();
         let bounds = Bounds::new(
-            point(
-                px(rect.origin.x as f32),
-                px((primary_height - rect.origin.y - rect.size.height) as f32),
-            ),
+            point(px(rect.origin.x as f32), px(rect.origin.y as f32)),
             size(px(rect.size.width as f32), px(rect.size.height as f32)),
         );
         Self {
@@ -659,14 +656,10 @@ impl Platform for MacPlatform {
                 return out;
             }
         }
-        let primary_height = CGDisplay::main().bounds().size.height;
         match CGDisplay::active_displays() {
             Ok(ids) => ids
                 .into_iter()
-                .map(|id| {
-                    Rc::new(MacDisplay::from_cg_display(id, primary_height))
-                        as Rc<dyn PlatformDisplay>
-                })
+                .map(|id| Rc::new(MacDisplay::from_cg_display(id)) as Rc<dyn PlatformDisplay>)
                 .collect(),
             Err(_) => Vec::new(),
         }

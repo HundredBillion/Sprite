@@ -196,7 +196,8 @@ impl ScrollHandle {
         let view_bottom = -inner.offset.y.0 + inner.bounds.size.height.0;
         let mut last_visible = 0;
         for (idx, b) in inner.child_bounds.iter().enumerate() {
-            if b.top().0 < view_bottom {
+            let rel_top = b.top().0 - inner.bounds.origin.y.0;
+            if rel_top < view_bottom {
                 last_visible = idx;
             }
         }
@@ -208,8 +209,10 @@ impl ScrollHandle {
         let inner = self.0.borrow();
         let scroll_top = -inner.offset.y.0;
         for (idx, b) in inner.child_bounds.iter().enumerate() {
-            if b.bottom().0 > scroll_top {
-                let delta = (scroll_top - b.top().0).max(0.0);
+            let rel_top = b.top().0 - inner.bounds.origin.y.0;
+            let rel_bottom = b.bottom().0 - inner.bounds.origin.y.0;
+            if rel_bottom > scroll_top {
+                let delta = (scroll_top - rel_top).max(0.0);
                 return (idx, px(delta));
             }
         }

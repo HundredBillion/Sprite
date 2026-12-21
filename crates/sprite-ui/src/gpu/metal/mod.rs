@@ -916,7 +916,10 @@ impl MetalGpu {
         }
         let old_buf = std::mem::replace(&mut slot.geometry_buffer, new_buf);
         slot.geometry_capacity = new_cap;
-        retirement.retire(frame_index, RetiredGpuResource::Buffer(old_buf));
+        retirement.retire(
+            frame_index.saturating_add(1),
+            RetiredGpuResource::Buffer(old_buf),
+        );
 
         let offset =
             write_to_shared_buffer(&slot.geometry_buffer, &mut slot.geometry_cursor, bytes)
@@ -955,7 +958,10 @@ impl MetalGpu {
         }
         let old_buf = std::mem::replace(&mut slot.staging_buffer, new_buf);
         slot.staging_capacity = new_cap;
-        retirement.retire(frame_index, RetiredGpuResource::Buffer(old_buf));
+        retirement.retire(
+            frame_index.saturating_add(1),
+            RetiredGpuResource::Buffer(old_buf),
+        );
 
         write_to_shared_buffer(&slot.staging_buffer, &mut slot.staging_cursor, bytes)
             .ok_or_else(|| GpuError::Backend("staging ring buffer growth insufficient".into()))
@@ -991,6 +997,7 @@ impl MetalGpu {
             Some(rec) => rec.width != snap.width || rec.height != snap.height,
             None => true,
         };
+        let retire_frame = self.frame_index.saturating_add(1);
         let dst_texture = if needs_new {
             let new_tex = create_private_rgba_texture(&self.device, snap.width, snap.height)?;
             if let Some(old_rec) = self.textures.insert(
@@ -1000,14 +1007,14 @@ impl MetalGpu {
                     width: snap.width,
                     height: snap.height,
                     byte_len: snap.byte_len,
-                    synced_generation: snap.generation,
+                    synced_generation: 0,
                     owned_by_backend: false,
                     retired: false,
                 },
             ) {
                 if old_rec.owned_by_backend {
                     self.retirement_ring.retire(
-                        self.frame_index,
+                        retire_frame,
                         RetiredGpuResource::OwnedTexture {
                             id,
                             texture: old_rec.texture,
@@ -1015,15 +1022,12 @@ impl MetalGpu {
                         },
                     );
                 } else {
-                    self.retirement_ring.retire(
-                        self.frame_index,
-                        RetiredGpuResource::Texture(old_rec.texture),
-                    );
+                    self.retirement_ring
+                        .retire(retire_frame, RetiredGpuResource::Texture(old_rec.texture));
                 }
             }
             new_tex
-        } else if let Some(rec) = self.textures.get_mut(&id) {
-            rec.synced_generation = snap.generation;
+        } else if let Some(rec) = self.textures.get(&id) {
             rec.texture.clone()
         } else {
             return Ok(());
@@ -1036,6 +1040,9 @@ impl MetalGpu {
             self.frame_index,
             &snap.pixels,
         )?;
+        if let Some(rec) = self.textures.get_mut(&id) {
+            rec.synced_generation = snap.generation;
+        }
         self.pending_blits.push(PendingBlitUpload {
             staging_offset,
             bytes_per_row: (snap.width as usize) * 4,
@@ -1211,8 +1218,10 @@ impl MetalGpu {
                 }
             }
             self.mono_array.page_count = max_mono_page;
-            self.retirement_ring
-                .retire(self.frame_index, RetiredGpuResource::Texture(old_tex));
+            self.retirement_ring.retire(
+                self.frame_index.saturating_add(1),
+                RetiredGpuResource::Texture(old_tex),
+            );
         }
 
         let max_poly_page = uploads
@@ -1273,8 +1282,10 @@ impl MetalGpu {
                 }
             }
             self.poly_array.page_count = max_poly_page;
-            self.retirement_ring
-                .retire(self.frame_index, RetiredGpuResource::Texture(old_tex));
+            self.retirement_ring.retire(
+                self.frame_index.saturating_add(1),
+                RetiredGpuResource::Texture(old_tex),
+            );
         }
 
         let mut staged_blits = Vec::with_capacity(uploads.len());
@@ -3396,5 +3407,94 @@ mod tests {
         gpu.wait_idle();
         assert_eq!(gpu.frame_index(), 2);
         assert!(gpu.textures.contains_key(&mutable.handle()));
+    }
+
+    #[test]
+    fn metal_srgb_colors_round_trip_accurately_without_double_gamma() {
+        let mut gpu = MetalGpu::new_offscreen(64, 32, 1.0).expect("offscreen MetalGpu");
+        let clip = sp_bounds(0.0, 0.0, 64.0, 32.0);
+
+        // Draw opaque sRGB quad (0x40, 0x80, 0xC0) on left, path (0x80, 0x40, 0x20) in middle,
+        // and grid cell bg (0x30, 0x70, 0xB0) on right.
+        let mut grid = RetainedGrid::new(1, 1);
+        let cell = GridCellInstance {
+            col: 0,
+            row_slot: 0,
+            glyph_rect: [0, 0, 0, 0],
+            glyph_offset: [0, 0],
+            fg_rgba: [255, 255, 255, 255],
+            bg_rgba: [0x30, 0x70, 0xB0, 0xFF],
+            flags: 0,
+            reserved: 0,
+        };
+        grid.set_row(0, 1, &[cell]);
+
+        gpu.begin_frame(size(DevicePixels(64), DevicePixels(32)), 1.0);
+        gpu.draw_quad(&QuadPrimitive {
+            bounds: sp_bounds(0.0, 0.0, 16.0, 32.0),
+            clip,
+            corner_radii: Corners::default(),
+            border_widths: Edges::default(),
+            background: Background::from(rgb(0x4080C0)),
+            border_color: Hsla::default(),
+            border_style: BorderStyle::Solid,
+        });
+        gpu.draw_path(&PathPrimitive {
+            bounds: sp_bounds(16.0, 0.0, 16.0, 32.0),
+            clip,
+            vertices: vec![
+                PathVertex {
+                    position: point(ScaledPixels(16.0), ScaledPixels(0.0)),
+                },
+                PathVertex {
+                    position: point(ScaledPixels(32.0), ScaledPixels(0.0)),
+                },
+                PathVertex {
+                    position: point(ScaledPixels(32.0), ScaledPixels(32.0)),
+                },
+                PathVertex {
+                    position: point(ScaledPixels(16.0), ScaledPixels(0.0)),
+                },
+                PathVertex {
+                    position: point(ScaledPixels(32.0), ScaledPixels(32.0)),
+                },
+                PathVertex {
+                    position: point(ScaledPixels(16.0), ScaledPixels(32.0)),
+                },
+            ],
+            color: Hsla::from(rgb(0x804020)),
+        });
+        gpu.draw_retained_grid_surface(
+            sp_bounds(32.0, 0.0, 16.0, 32.0),
+            clip,
+            size(ScaledPixels(16.0), ScaledPixels(32.0)),
+            grid.row_slots(),
+            grid.cells(),
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+
+        let bgra = gpu.readback_offscreen_bgra().expect("readback");
+        let px_at = |x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * 64 + x) * 4;
+            [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]
+        };
+        let assert_bgra_near = |actual: [u8; 4], expected_rgb: [u8; 3]| {
+            let expected_bgra = [expected_rgb[2], expected_rgb[1], expected_rgb[0], 255];
+            for ch in 0..4 {
+                assert!(
+                    actual[ch].abs_diff(expected_bgra[ch]) <= 1,
+                    "channel {ch}: got {:?}, expected {:?}",
+                    actual,
+                    expected_bgra
+                );
+            }
+        };
+        assert_bgra_near(px_at(8, 16), [0x40, 0x80, 0xC0]);
+        assert_bgra_near(px_at(24, 16), [0x80, 0x40, 0x20]);
+        assert_bgra_near(px_at(40, 16), [0x30, 0x70, 0xB0]);
     }
 }

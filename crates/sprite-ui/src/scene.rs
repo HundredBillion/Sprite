@@ -57,6 +57,7 @@ pub struct BoundsTree<U> {
     nodes: Vec<BoundsNode<U>>,
     leaf_count: usize,
     stack: Vec<usize>,
+    search_stack: Vec<usize>,
 }
 
 impl<U> Default for BoundsTree<U> {
@@ -66,6 +67,7 @@ impl<U> Default for BoundsTree<U> {
             nodes: Vec::new(),
             leaf_count: 0,
             stack: Vec::new(),
+            search_stack: Vec::new(),
         }
     }
 }
@@ -86,6 +88,7 @@ where
         self.nodes.clear();
         self.leaf_count = 0;
         self.stack.clear();
+        self.search_stack.clear();
     }
 
     /// Returns the number of inserted distinct bounding regions.
@@ -180,13 +183,14 @@ where
     }
 
     fn find_max_ordering(
-        &self,
+        &mut self,
         start_index: usize,
         query: &Bounds<U>,
         mut max_order: DrawOrder,
     ) -> DrawOrder {
-        let mut search = vec![start_index];
-        while let Some(idx) = search.pop() {
+        self.search_stack.clear();
+        self.search_stack.push(start_index);
+        while let Some(idx) = self.search_stack.pop() {
             let Some(node) = self.nodes.get(idx) else {
                 continue;
             };
@@ -198,8 +202,9 @@ where
                     max_order = max_order.max(*order);
                 }
                 BoundsNode::Internal { left, right, .. } => {
-                    search.push(*left);
-                    search.push(*right);
+                    let (left, right) = (*left, *right);
+                    self.search_stack.push(left);
+                    self.search_stack.push(right);
                 }
             }
         }
@@ -680,13 +685,6 @@ pub struct Scene {
     pub(crate) paint_operations: Vec<PaintOperation>,
     primitive_bounds: BoundsTree<ScaledPixels>,
     layer_stack: Vec<(DrawOrder, Bounds<ScaledPixels>)>,
-    pub(crate) shadows: Vec<Shadow>,
-    pub(crate) quads: Vec<Quad>,
-    pub(crate) paths: Vec<ScenePath<ScaledPixels>>,
-    pub(crate) underlines: Vec<Underline>,
-    pub(crate) monochrome_sprites: Vec<MonochromeSprite>,
-    pub(crate) polychrome_sprites: Vec<PolychromeSprite>,
-    pub(crate) surfaces: Vec<PaintSurface>,
 }
 
 impl Scene {
@@ -700,13 +698,6 @@ impl Scene {
         self.paint_operations.clear();
         self.primitive_bounds.clear();
         self.layer_stack.clear();
-        self.shadows.clear();
-        self.quads.clear();
-        self.paths.clear();
-        self.underlines.clear();
-        self.monochrome_sprites.clear();
-        self.polychrome_sprites.clear();
-        self.surfaces.clear();
     }
 
     /// Returns the number of recorded paint operations.
@@ -759,34 +750,13 @@ impl Scene {
             .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
 
         match &mut primitive {
-            Primitive::Shadow(shadow) => {
-                shadow.order = order;
-                self.shadows.push(shadow.clone());
-            }
-            Primitive::Quad(quad) => {
-                quad.order = order;
-                self.quads.push(quad.clone());
-            }
-            Primitive::Path(path) => {
-                path.order = order;
-                self.paths.push(path.clone());
-            }
-            Primitive::Underline(underline) => {
-                underline.order = order;
-                self.underlines.push(underline.clone());
-            }
-            Primitive::MonochromeSprite(sprite) => {
-                sprite.order = order;
-                self.monochrome_sprites.push(sprite.clone());
-            }
-            Primitive::PolychromeSprite(sprite) => {
-                sprite.order = order;
-                self.polychrome_sprites.push(sprite.clone());
-            }
-            Primitive::Surface(surface) => {
-                surface.order = order;
-                self.surfaces.push(surface.clone());
-            }
+            Primitive::Shadow(shadow) => shadow.order = order,
+            Primitive::Quad(quad) => quad.order = order,
+            Primitive::Path(path) => path.order = order,
+            Primitive::Underline(underline) => underline.order = order,
+            Primitive::MonochromeSprite(sprite) => sprite.order = order,
+            Primitive::PolychromeSprite(sprite) => sprite.order = order,
+            Primitive::Surface(surface) => surface.order = order,
         }
 
         self.paint_operations
@@ -820,22 +790,14 @@ impl Scene {
         }
     }
 
-    /// Sorts all per-kind primitive vectors by their assigned [`DrawOrder`].
-    pub fn finish(&mut self) {
-        self.shadows.sort_by_key(|p| p.order);
-        self.quads.sort_by_key(|p| p.order);
-        self.paths.sort_by_key(|p| p.order);
-        self.underlines.sort_by_key(|p| p.order);
-        self.monochrome_sprites
-            .sort_by_key(|p| (p.order, p.tile.tile_id));
-        self.polychrome_sprites.sort_by_key(|p| p.order);
-        self.surfaces.sort_by_key(|p| p.order);
-    }
+    /// Finalizes the scene prior to GPU submission.
+    pub fn finish(&mut self) {}
 
     /// Returns all drawn primitives in ascending `(order, emission)` order for test verification.
     #[cfg(any(test, feature = "test-support"))]
     pub fn drawn_primitives(&self) -> Vec<DrawnPrimitive> {
-        let mut ordered: Vec<(DrawOrder, usize, &Primitive)> = Vec::new();
+        let mut ordered: Vec<(DrawOrder, usize, &Primitive)> =
+            Vec::with_capacity(self.paint_operations.len());
         let mut seq = 0_usize;
         for op in &self.paint_operations {
             let PaintOperation::Primitive(prim) = op else {
@@ -954,7 +916,8 @@ impl Scene {
     ) {
         gpu.begin_frame(viewport, scale_factor);
 
-        let mut ordered: Vec<(DrawOrder, usize, &Primitive)> = Vec::new();
+        let mut ordered: Vec<(DrawOrder, usize, &Primitive)> =
+            Vec::with_capacity(self.paint_operations.len());
         let mut seq = 0_usize;
         for op in &self.paint_operations {
             if let PaintOperation::Primitive(prim) = op {

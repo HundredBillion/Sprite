@@ -5,9 +5,9 @@ use crate::element::{
     AnyElement, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId,
     InteractiveElement, Interactivity, IntoElement, ParentElement,
 };
-use crate::geometry::{Bounds, Pixels, Size, point, px};
+use crate::geometry::{Bounds, ContentMask, Pixels, Size, point, px};
 use crate::layout::LayoutId;
-use crate::style::{Style, StyleRefinement, Styled};
+use crate::style::{Overflow, Style, StyleRefinement, Styled};
 use crate::window::Window;
 
 /// Creates an empty [`Div`] container element.
@@ -192,18 +192,30 @@ impl Element for Div {
                     handle.set_children_bounds(child_bounds);
                 }
                 let text_ref = Some(style_ref.text.clone());
+                let clip_content = matches!(
+                    style_ref.overflow.x,
+                    Overflow::Clip | Overflow::Hidden | Overflow::Scroll
+                ) || matches!(
+                    style_ref.overflow.y,
+                    Overflow::Clip | Overflow::Hidden | Overflow::Scroll
+                );
+                let mask = clip_content.then(|| ContentMask {
+                    bounds: bounds.inset(style_ref.border_widths.to_pixels(window.rem_size())),
+                });
                 window.with_text_style(text_ref, |window| {
-                    if scroll_offset != point(Pixels::ZERO, Pixels::ZERO) {
-                        window.with_element_offset(scroll_offset, |window| {
+                    window.with_content_mask(mask, |window| {
+                        if scroll_offset != point(Pixels::ZERO, Pixels::ZERO) {
+                            window.with_element_offset(scroll_offset, |window| {
+                                for child in self.children.as_mut_slice() {
+                                    child.prepaint(window, cx);
+                                }
+                            });
+                        } else {
                             for child in self.children.as_mut_slice() {
                                 child.prepaint(window, cx);
                             }
-                        });
-                    } else {
-                        for child in self.children.as_mut_slice() {
-                            child.prepaint(window, cx);
                         }
-                    }
+                    });
                 });
             },
         );

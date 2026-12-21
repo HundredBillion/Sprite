@@ -187,3 +187,45 @@ core-video = { version = "=0.4.3", default-features = false, features = ["displa
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# Optimize cold/heavy third-party crates for binary size while keeping
+# workspace crates (`sprite-ui`, `sprite-term`, `sprite-pane`, `sprite-app`)
+# at the release default (`opt-level = 3`).
+[profile.release.package.syntect]
+opt-level = "s"
+
+[profile.release.package.resvg]
+opt-level = "s"
+
+[profile.release.package.usvg]
+opt-level = "s"
+
+[profile.release.package.tiny-skia]
+opt-level = "s"
+
+[profile.release.package.scraper]
+opt-level = "s"
+
+[profile.release.package.html5ever]
+opt-level = "s"
+
+[profile.release.package.pulldown-cmark]
+opt-level = "s"
+
+[profile.release.package.taffy]
+opt-level = "s"
+
+[profile.release.package.serde_yaml_ng]
+opt-level = "s"
+
+[profile.release.package.toml]
+opt-level = "s"
+
+[profile.release.package.regex-automata]
+opt-level = "s"
+
+[profile.release.package.regex-syntax]
+opt-level = "s"
+
+[profile.release.package.fancy-regex]
+opt-level = "s"

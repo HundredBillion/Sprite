@@ -29,7 +29,6 @@ pub(crate) fn default_vram_budget() -> &'static VramBudget {
 #[derive(Debug)]
 pub(crate) struct Picture {
     image: Arc<RenderImage>,
-    texture: Option<MutableTexture>,
 }
 
 impl Picture {
@@ -49,14 +48,11 @@ impl Picture {
         height: u32,
         rgba: Vec<u8>,
     ) -> Option<Arc<Self>> {
-        let texture = MutableTexture::create_rgba(budget, width, height, &rgba).ok()?;
-        let handle = texture.handle();
-        let image = RenderImage::from_rgba(width, height, rgba)
-            .ok()?
-            .with_texture_id(handle);
+        let texture = Arc::new(MutableTexture::create_rgba(budget, width, height, &rgba).ok()?);
+        drop(rgba);
+        let image = RenderImage::from_mutable_texture(texture);
         Some(Arc::new(Self {
             image: Arc::new(image),
-            texture: Some(texture),
         }))
     }
 
@@ -69,9 +65,7 @@ impl Picture {
     /// Generational GPU texture handle for [`sprite_ui::TexturePlacement`].
     #[allow(dead_code)]
     pub(crate) fn texture_id(&self) -> TextureId {
-        self.texture
-            .as_ref()
-            .map_or(TextureId::INVALID, MutableTexture::handle)
+        self.image.texture_id().unwrap_or(TextureId::INVALID)
     }
 }
 
@@ -85,7 +79,6 @@ impl Deref for Picture {
 
 struct RetiredPicture {
     image: Arc<RenderImage>,
-    texture: Option<MutableTexture>,
 }
 
 thread_local! {
@@ -112,7 +105,6 @@ impl Drop for Picture {
             let frame = DRAW_FRAME.try_with(Cell::get).unwrap_or(0);
             let retired = RetiredPicture {
                 image: Arc::clone(&self.image),
-                texture: self.texture.take(),
             };
             RETIREMENT
                 .try_with(|ring| ring.borrow_mut().retire(frame, retired))
@@ -139,7 +131,6 @@ pub(crate) fn release_dropped(_window: &mut Window, cx: &mut App) {
     });
     for retired in reclaimed {
         cx.drop_image(retired.image);
-        drop(retired.texture);
     }
 }
 

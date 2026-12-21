@@ -110,6 +110,7 @@ pub struct TaffyLayoutEngine {
     parents: FxHashMap<LayoutId, LayoutId>,
     absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
     computed_layouts: FxHashSet<LayoutId>,
+    child_nodes_scratch: Vec<taffy::NodeId>,
 }
 
 impl Default for TaffyLayoutEngine {
@@ -128,6 +129,7 @@ impl TaffyLayoutEngine {
             parents: FxHashMap::default(),
             absolute_layout_bounds: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
+            child_nodes_scratch: Vec::new(),
         }
     }
 
@@ -137,6 +139,7 @@ impl TaffyLayoutEngine {
         self.parents.clear();
         self.absolute_layout_bounds.clear();
         self.computed_layouts.clear();
+        self.child_nodes_scratch.clear();
     }
 
     /// Allocates a layout node with `style` and `children`.
@@ -156,8 +159,13 @@ impl TaffyLayoutEngine {
                 Err(_) => return LayoutId(taffy::NodeId::new(0)),
             }
         } else {
-            let child_nodes: Vec<taffy::NodeId> = children.iter().map(|c| c.0).collect();
-            match self.taffy.new_with_children(taffy_style, &child_nodes) {
+            self.child_nodes_scratch.clear();
+            self.child_nodes_scratch
+                .extend(children.iter().map(|c| c.0));
+            match self
+                .taffy
+                .new_with_children(taffy_style, &self.child_nodes_scratch)
+            {
                 Ok(id) => id,
                 Err(_) => return LayoutId(taffy::NodeId::new(0)),
             }

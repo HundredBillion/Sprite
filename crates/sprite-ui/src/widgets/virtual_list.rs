@@ -192,8 +192,9 @@ impl UniformListScrollHandle {
 
     /// Returns `true` if total content height exceeds viewport height.
     pub fn is_scrollable(&self) -> bool {
-        if let Some(sz) = self.0.borrow().last_item_size {
-            sz.contents.height > sz.item.height
+        let state = self.0.borrow();
+        if let Some(sz) = state.last_item_size {
+            sz.contents.height > state.base_handle.bounds().size.height
         } else {
             false
         }
@@ -491,17 +492,19 @@ impl Element for UniformList {
                     width: AvailableSpace::Definite(bounds.size.width),
                     height: AvailableSpace::Definite(px(item_h)),
                 };
-                for (rel_i, item_el) in visible_items.iter_mut().enumerate() {
-                    let abs_idx = visible_range.start + rel_i;
-                    let y = if y_flipped {
-                        bounds.bottom().0 - (abs_idx as f32 + 1.0) * item_h - scroll_offset.y.0
-                    } else {
-                        bounds.origin.y.0 + abs_idx as f32 * item_h + scroll_offset.y.0
-                    };
-                    let origin = point(px(bounds.origin.x.0 + scroll_offset.x.0), px(y));
-                    let _ = item_el.layout_as_root(avail, window, cx);
-                    item_el.prepaint_at(origin, window, cx);
-                }
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for (rel_i, item_el) in visible_items.iter_mut().enumerate() {
+                        let abs_idx = visible_range.start + rel_i;
+                        let y = if y_flipped {
+                            bounds.bottom().0 - (abs_idx as f32 + 1.0) * item_h - scroll_offset.y.0
+                        } else {
+                            bounds.origin.y.0 + abs_idx as f32 * item_h + scroll_offset.y.0
+                        };
+                        let origin = point(px(bounds.origin.x.0 + scroll_offset.x.0), px(y));
+                        let _ = item_el.layout_as_root(avail, window, cx);
+                        item_el.prepaint_at(origin, window, cx);
+                    }
+                });
             },
         );
 

@@ -66,6 +66,19 @@ static inline float4 glyph_hsla_to_rgba(float h_in, float s_in, float l_in, floa
     return float4(r + m, g + m, b + m, a);
 }
 
+static inline float glyph_srgb_channel_to_linear(float c) {
+    c = clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline float3 glyph_srgb_to_linear(float3 color) {
+    return float3(
+        glyph_srgb_channel_to_linear(color.r),
+        glyph_srgb_channel_to_linear(color.g),
+        glyph_srgb_channel_to_linear(color.b)
+    );
+}
+
 // Sprite v0.9.1 macOS text gamma and contrast correction curve.
 static inline float glyph_apply_gamma_contrast(
     float sample_alpha,
@@ -180,7 +193,11 @@ fragment float4 glyph_fragment(
             return float4(0.0f);
         }
         uint safe_page = min(in.atlas_page, uniforms.poly_atlas_pages - 1u);
-        return poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
+        float4 c = poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
+        if (c.a > 1e-4f) {
+            c.rgb /= c.a;
+        }
+        return c;
     }
 
     if (uniforms.mono_atlas_pages == 0u || in.atlas_page >= uniforms.mono_atlas_pages) {
@@ -200,5 +217,5 @@ fragment float4 glyph_fragment(
         uniforms.grayscale_enhanced_contrast,
         g_ratios
     );
-    return float4(in.color.rgb, in.color.a * corrected_a);
+    return float4(glyph_srgb_to_linear(in.color.rgb), in.color.a * corrected_a);
 }

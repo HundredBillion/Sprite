@@ -75,12 +75,17 @@ static inline float4 quad_hsla_to_rgba(float h_in, float s_in, float l_in, float
     return float4(r + m, g + m, b + m, a);
 }
 
-static inline float3 quad_srgb_to_linear(float3 color) {
-    return pow(max(color, float3(0.0f)), float3(2.2f));
+static inline float quad_srgb_channel_to_linear(float c) {
+    c = clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
 }
 
-static inline float3 quad_linear_to_srgb(float3 color) {
-    return pow(max(color, float3(0.0f)), float3(1.0f / 2.2f));
+static inline float3 quad_srgb_to_linear(float3 color) {
+    return float3(
+        quad_srgb_channel_to_linear(color.r),
+        quad_srgb_channel_to_linear(color.g),
+        quad_srgb_channel_to_linear(color.b)
+    );
 }
 
 static inline float4 quad_srgb_to_oklab(float4 color) {
@@ -101,7 +106,7 @@ static inline float4 quad_srgb_to_oklab(float4 color) {
     );
 }
 
-static inline float4 quad_oklab_to_srgb(float4 color) {
+static inline float4 quad_oklab_to_linear(float4 color) {
     float l_ = color.r + 0.3963377774f * color.g + 0.2158037573f * color.b;
     float m_ = color.r - 0.1055613458f * color.g - 0.0638541728f * color.b;
     float s_ = color.r - 0.0894841775f * color.g - 1.2914855480f * color.b;
@@ -115,7 +120,7 @@ static inline float4 quad_oklab_to_srgb(float4 color) {
         -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s,
         -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s
     );
-    return float4(quad_linear_to_srgb(linear_rgb), color.a);
+    return float4(max(linear_rgb, float3(0.0f)), color.a);
 }
 
 static inline float quad_pick_corner_radius(float2 center_to_point, float4 radii) {
@@ -213,8 +218,10 @@ vertex QuadVertexOut quad_vertex(
 
     out.position = float4(ndc, 0.0f, 1.0f);
     out.valid = 1u;
-    out.border_color = quad_hsla_to_rgba(q.border_hsla[0], q.border_hsla[1], q.border_hsla[2], q.border_hsla[3]);
-    out.solid_color = quad_hsla_to_rgba(q.solid_hsla[0], q.solid_hsla[1], q.solid_hsla[2], q.solid_hsla[3]);
+    float4 border_rgba = quad_hsla_to_rgba(q.border_hsla[0], q.border_hsla[1], q.border_hsla[2], q.border_hsla[3]);
+    out.border_color = float4(quad_srgb_to_linear(border_rgba.rgb), border_rgba.a);
+    float4 solid_rgba = quad_hsla_to_rgba(q.solid_hsla[0], q.solid_hsla[1], q.solid_hsla[2], q.solid_hsla[3]);
+    out.solid_color = float4(quad_srgb_to_linear(solid_rgba.rgb), solid_rgba.a);
     float4 c0 = quad_hsla_to_rgba(q.stop0_hsla[0], q.stop0_hsla[1], q.stop0_hsla[2], q.stop0_hsla[3]);
     float4 c1 = quad_hsla_to_rgba(q.stop1_hsla[0], q.stop1_hsla[1], q.stop1_hsla[2], q.stop1_hsla[3]);
     if (q.background_tag == 1u && q.color_space == 1u) {
@@ -270,7 +277,9 @@ fragment float4 quad_fragment(
             t = clamp(t, 0.0f, 1.0f);
         }
         float4 mixed = mix(in.stop0_color, in.stop1_color, t);
-        bg = (q.color_space == 1u) ? quad_oklab_to_srgb(mixed) : mixed;
+        bg = (q.color_space == 1u)
+            ? quad_oklab_to_linear(mixed)
+            : float4(quad_srgb_to_linear(mixed.rgb), mixed.a);
     } else if (q.background_tag == 2u) {
         float h_enc = max(q.gradient_angle, 1.0f);
         float pattern_w = max((h_enc / 65535.0f) / 255.0f, 1.0f);
@@ -407,7 +416,8 @@ vertex UnderlineVertexOut underline_vertex(
 
     out.position = float4(ndc, 0.0f, 1.0f);
     out.valid = 1u;
-    out.color = quad_hsla_to_rgba(u.color_hsla[0], u.color_hsla[1], u.color_hsla[2], u.color_hsla[3]);
+    float4 u_rgba = quad_hsla_to_rgba(u.color_hsla[0], u.color_hsla[1], u.color_hsla[2], u.color_hsla[3]);
+    out.color = float4(quad_srgb_to_linear(u_rgba.rgb), u_rgba.a);
     out.clip_distance[0] = pos.x - u.clip[0];
     out.clip_distance[1] = (u.clip[0] + c_size.x) - pos.x;
     out.clip_distance[2] = pos.y - u.clip[1];

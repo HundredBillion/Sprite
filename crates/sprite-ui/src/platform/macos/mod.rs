@@ -126,15 +126,17 @@ pub(crate) struct RunLoopSignal {
 impl RunLoopSignal {
     /// Marks the associated `CFRunLoopSource` as ready and wakes the main `CFRunLoop`.
     pub(crate) fn signal(&self) {
-        let addr_opt = *self.source_addr.lock();
-        if let Some(addr) = addr_opt {
+        let guard = self.source_addr.lock();
+        if let Some(addr) = *guard {
             let source_ref = addr as CFRunLoopSourceRef;
-            // SAFETY: `source_addr` mutex guarantees `source_ref` is live and not invalidated.
+            // SAFETY: holding `source_addr` mutex across both calls guarantees
+            // `MainRunLoopSource::drop` cannot invalidate or CFRelease `source_ref` concurrently.
             unsafe {
                 CFRunLoopSourceSignal(source_ref);
                 CFRunLoopWakeUp(self.run_loop.as_concrete_TypeRef());
             }
         }
+        drop(guard);
     }
 }
 

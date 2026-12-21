@@ -12,6 +12,7 @@ use crate::element::{
 use crate::geometry::{Bounds, ContentMask, DevicePixels, Pixels, Size, point, px, size};
 use crate::id::TextureId;
 use crate::layout::{AvailableSpace, LayoutId};
+use crate::retained::MutableTexture;
 use crate::style::{Style, StyleRefinement, Styled};
 use crate::window::Window;
 
@@ -47,13 +48,36 @@ impl Display for ImageCacheError {
 
 impl std::error::Error for ImageCacheError {}
 
+#[derive(Clone, Debug)]
+enum RenderImagePixels {
+    Owned(Arc<[u8]>),
+    Texture(Arc<MutableTexture>),
+}
+
+impl RenderImagePixels {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Texture(tex) => tex.pixels(),
+        }
+    }
+}
+
+impl PartialEq for RenderImagePixels {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for RenderImagePixels {}
+
 /// Pure-Rust RGBA8 image buffer with optional bound GPU [`TextureId`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderImage {
     id: u64,
     width: u32,
     height: u32,
-    pixels: Arc<[u8]>,
+    pixels: RenderImagePixels,
     texture_id: Option<TextureId>,
 }
 
@@ -82,9 +106,20 @@ impl RenderImage {
             id: NEXT_RENDER_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
             width,
             height,
-            pixels,
+            pixels: RenderImagePixels::Owned(pixels),
             texture_id: None,
         })
+    }
+
+    /// Creates a [`RenderImage`] backed directly by a [`MutableTexture`] without duplicating pixels.
+    pub fn from_mutable_texture(texture: Arc<MutableTexture>) -> Self {
+        Self {
+            id: NEXT_RENDER_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
+            width: texture.width(),
+            height: texture.height(),
+            texture_id: Some(texture.handle()),
+            pixels: RenderImagePixels::Texture(texture),
+        }
     }
 
     /// Associates a GPU [`TextureId`] with this [`RenderImage`].
@@ -118,7 +153,7 @@ impl RenderImage {
 
     /// Returns the raw RGBA8 bytes.
     pub fn pixels(&self) -> &[u8] {
-        &self.pixels
+        self.pixels.as_slice()
     }
 
     /// Returns the associated [`TextureId`], if uploaded/bound.

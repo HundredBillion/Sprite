@@ -71,6 +71,19 @@ static inline float4 grid_unpack_rgba(uchar4 raw) {
     return float4(raw) / 255.0f;
 }
 
+static inline float grid_srgb_channel_to_linear(float c) {
+    c = clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline float3 grid_srgb_to_linear(float3 color) {
+    return float3(
+        grid_srgb_channel_to_linear(color.r),
+        grid_srgb_channel_to_linear(color.g),
+        grid_srgb_channel_to_linear(color.b)
+    );
+}
+
 // Sprite v0.9.1 macOS text gamma and contrast correction curve.
 static inline float grid_apply_gamma_contrast(
     float sample_alpha,
@@ -149,7 +162,8 @@ vertex GridBgOut grid_bg_vertex(
     float2 ndc = (pos / vp) * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f);
 
     out.position = float4(ndc, 0.0f, 1.0f);
-    out.color = grid_unpack_rgba(uchar4(cell.bg_rgba[0], cell.bg_rgba[1], cell.bg_rgba[2], cell.bg_rgba[3]));
+    float4 bg_srgb = grid_unpack_rgba(uchar4(cell.bg_rgba[0], cell.bg_rgba[1], cell.bg_rgba[2], cell.bg_rgba[3]));
+    out.color = float4(grid_srgb_to_linear(bg_srgb.rgb), bg_srgb.a);
     out.valid = 1u;
     out.clip_distance[0] = pos.x - uniforms.clip[0];
     out.clip_distance[1] = (uniforms.clip[0] + c_size.x) - pos.x;
@@ -286,7 +300,11 @@ fragment float4 grid_fg_fragment(
             return float4(0.0f);
         }
         uint safe_page = min(in.atlas_page, uniforms.poly_atlas_pages - 1u);
-        return poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
+        float4 c = poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
+        if (c.a > 1e-4f) {
+            c.rgb /= c.a;
+        }
+        return c;
     }
 
     if (uniforms.mono_atlas_pages == 0u || in.atlas_page >= uniforms.mono_atlas_pages) {
@@ -306,7 +324,7 @@ fragment float4 grid_fg_fragment(
         uniforms.grayscale_enhanced_contrast,
         g_ratios
     );
-    return float4(in.color.rgb, in.color.a * corrected_a);
+    return float4(grid_srgb_to_linear(in.color.rgb), in.color.a * corrected_a);
 }
 
 vertex GridFgOut grid_overflow_vertex(
@@ -451,7 +469,8 @@ vertex GridDecorationOut grid_decoration_vertex(
     float2 ndc = (pos / vp) * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f);
 
     out.position = float4(ndc, 0.0f, 1.0f);
-    out.color = grid_unpack_rgba(uchar4(d.color_rgba[0], d.color_rgba[1], d.color_rgba[2], d.color_rgba[3]));
+    float4 deco_srgb = grid_unpack_rgba(uchar4(d.color_rgba[0], d.color_rgba[1], d.color_rgba[2], d.color_rgba[3]));
+    out.color = float4(grid_srgb_to_linear(deco_srgb.rgb), deco_srgb.a);
     out.valid = 1u;
     out.clip_distance[0] = pos.x - uniforms.clip[0];
     out.clip_distance[1] = (uniforms.clip[0] + c_size.x) - pos.x;

@@ -1287,8 +1287,8 @@ impl MacWindow {
 
         let view_frame = NSRect::new(NSPoint::ZERO, NSSize::new(req_w, req_h));
         let mac_view = MacView::new(mtm, view_frame, Rc::downgrade(&state));
-        mac_view.setWantsLayer(true);
         mac_view.setLayer(Some(&*metal_layer));
+        mac_view.setWantsLayer(true);
         mac_view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
         let drag_types = NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]);
         mac_view.registerForDraggedTypes(&drag_types);

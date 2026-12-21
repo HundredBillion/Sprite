@@ -1551,7 +1551,6 @@ impl GridPaint {
         let kept = self.row_paints.clone();
         let mut kept = kept.as_ref().map(|kept| kept.borrow_mut());
         if let Some(kept) = kept.as_deref_mut() {
-            kept.retained.sync(self, bounds.origin, scale);
             kept.begin_frame(
                 RowFrame {
                     bounds,

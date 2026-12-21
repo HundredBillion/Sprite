@@ -234,13 +234,15 @@ where
     /// Looks up `key` and updates its LRU timestamp to `current_frame` on hit.
     pub fn get(&mut self, key: &K, current_frame: u64) -> Option<AtlasTile> {
         let entry = self.entries.get_mut(key)?;
-        let old_order = (entry.last_used_frame, entry.lru_seq);
-        self.lru_order.remove(&old_order);
-        let next_seq = self.next_lru_seq;
-        self.next_lru_seq = self.next_lru_seq.wrapping_add(1);
-        entry.last_used_frame = current_frame;
-        entry.lru_seq = next_seq;
-        self.lru_order.insert((current_frame, next_seq), *key);
+        if entry.last_used_frame != current_frame {
+            let old_order = (entry.last_used_frame, entry.lru_seq);
+            self.lru_order.remove(&old_order);
+            let next_seq = self.next_lru_seq;
+            self.next_lru_seq = self.next_lru_seq.wrapping_add(1);
+            entry.last_used_frame = current_frame;
+            entry.lru_seq = next_seq;
+            self.lru_order.insert((current_frame, next_seq), *key);
+        }
         Some(entry.tile)
     }
 
@@ -297,7 +299,7 @@ where
             });
         }
 
-        let (page_idx, alloc) = self.allocate_slot(w, h, current_frame)?;
+        let (page_idx, alloc) = self.allocate_slot(w, h)?;
         let tile_id = self.next_tile_id;
         self.next_tile_id = self.next_tile_id.wrapping_add(1).max(1);
 
@@ -369,12 +371,7 @@ where
         Some(page)
     }
 
-    fn allocate_slot(
-        &mut self,
-        w: u32,
-        h: u32,
-        current_frame: u64,
-    ) -> Result<(u16, etagere::Allocation), GpuError> {
+    fn allocate_slot(&mut self, w: u32, h: u32) -> Result<(u16, etagere::Allocation), GpuError> {
         let req_size = size2(w as i32, h as i32);
 
         // 1. Try existing pages.
@@ -409,10 +406,10 @@ where
             }
         }
 
-        // 3. Under 64 MiB cap pressure: reclaim any previously retired tiles past the GPU fence,
-        //    then evict and immediately reclaim LRU tiles whose `last_used_frame <= safe_reclaim_frame`.
-        //    Never evict live tiles still in-flight (`last_used_frame > safe_reclaim_frame`).
-        let safe_reclaim_frame = self.completed_frame.max(current_frame.saturating_sub(3));
+        // 3. Under 64 MiB cap pressure: reclaim any previously retired tiles past the real GPU fence,
+        //    then evict and immediately reclaim LRU tiles whose `last_used_frame <= self.completed_frame`.
+        //    Never advance `self.completed_frame` past actual GPU completion or evict in-flight tiles.
+        let safe_reclaim_frame = self.completed_frame;
         if self.reclaim_retired(safe_reclaim_frame) > 0 {
             for (idx, page) in self.pages.iter_mut().enumerate() {
                 if let Some(alloc) = page.allocator.allocate(req_size)
@@ -632,9 +629,8 @@ impl AtlasSet {
         if let Some(&cached) = self.cell_cache.get(&key) {
             match cached {
                 CachedCellGlyph::Notdef => {
-                    return self
-                        .cell_cache
-                        .resolve_or_cache(key, |_| CachedCellGlyph::Notdef);
+                    self.cell_cache.record_hit(CachedCellGlyph::Notdef);
+                    return CachedCellGlyph::Notdef;
                 }
                 CachedCellGlyph::Resolved {
                     font_id,
@@ -674,7 +670,8 @@ impl AtlasSet {
                         if refreshed != cached {
                             self.cell_cache.insert(key, refreshed);
                         }
-                        return self.cell_cache.resolve_or_cache(key, |_| refreshed);
+                        self.cell_cache.record_hit(refreshed);
+                        return refreshed;
                     }
                     let _stale = self.cell_cache.remove(&key);
                 }
@@ -686,7 +683,7 @@ impl AtlasSet {
         else {
             return self
                 .cell_cache
-                .resolve_or_cache(key, |_| CachedCellGlyph::Notdef);
+                .record_miss_and_insert(key, CachedCellGlyph::Notdef);
         };
 
         let atlas_key =
@@ -715,7 +712,7 @@ impl AtlasSet {
             polychrome: is_polychrome,
             is_fallback,
         };
-        self.cell_cache.resolve_or_cache(key, |_| entry)
+        self.cell_cache.record_miss_and_insert(key, entry)
     }
 
     /// Reclaims retired tiles across both atlases at `completed_frame`.
@@ -975,6 +972,7 @@ mod tests {
                 .is_ok()
         );
         assert!(mono.inner_mut().get(&1, 18).is_some());
+        assert_eq!(mono.inner_mut().reclaim_retired(17), 0);
         assert!(
             mono.inner_mut()
                 .insert_with_pixels(3, 20, half, &mono_pixels)
@@ -1002,6 +1000,7 @@ mod tests {
                 .is_ok()
         );
         assert!(poly.inner_mut().get(&1, 18).is_some());
+        assert_eq!(poly.inner_mut().reclaim_retired(17), 0);
         assert!(
             poly.inner_mut()
                 .insert_with_pixels(3, 20, half, &poly_pixels)
@@ -1035,11 +1034,12 @@ mod tests {
                 .insert_with_pixels(2, 2, half, &pixels)
                 .is_ok()
         );
-        // At frame 3, both tiles are still in-flight (`1 > 3 - 3 = 0` and `2 > 0`).
+        // At frame 100 without GPU completion (`completed_frame == 0`), both tiles remain in-flight
+        // and must NOT be evicted via a fabricated GPU fence.
         assert!(
             atlas
                 .inner_mut()
-                .insert_with_pixels(3, 3, half, &pixels)
+                .insert_with_pixels(3, 100, half, &pixels)
                 .is_err()
         );
         assert_eq!(atlas.inner().tile_count(), 2);
@@ -1101,7 +1101,9 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(set.cell_cache.primary_hits(), 1);
 
+        // Advance real GPU fence past frame 2 (while keeping frame 18 in-flight).
         // Inserting 'C' at frame 20 must evict 'B' (frame 2) and keep 'A' (refreshed at frame 18).
+        let _ = set.reclaim_retired(17);
         let c1 = set.resolve_cell_glyph(k_c, 20, |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             Some((
@@ -1155,7 +1157,8 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert!(set.cell_cache.get(&k_d).is_none());
 
-        // Later at frame 30, 'D' is NOT poisoned in cell_cache and resolves cleanly!
+        // Later at frame 30 (once GPU fence passes frame 20), 'D' is NOT poisoned in cell_cache and resolves cleanly!
+        let _ = set.reclaim_retired(27);
         let d_ok = set.resolve_cell_glyph(k_d, 30, |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             Some((
@@ -1171,7 +1174,8 @@ mod tests {
         assert!(matches!(d_ok, CachedCellGlyph::Resolved { .. }));
         assert_eq!(calls.load(Ordering::SeqCst), 5);
 
-        // And resolving evicted 'B' at frame 35 invalidates stale cell_cache entry and re-inserts 'B'.
+        // And resolving evicted 'B' at frame 35 (once GPU fence passes frame 30) invalidates stale cell_cache entry and re-inserts 'B'.
+        let _ = set.reclaim_retired(32);
         let b2 = set.resolve_cell_glyph(k_b, 35, |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             Some((
@@ -1215,6 +1219,7 @@ mod tests {
         }
         assert_eq!(atlas.inner().tile_count(), 4);
         assert!(atlas.inner_mut().get(&1, 5).is_some());
+        let _ = atlas.inner_mut().reclaim_retired(3);
 
         assert!(
             atlas
@@ -1243,6 +1248,7 @@ mod tests {
         // Keep tile 1 (shelf 0) and tile 3 (shelf 1) hot/in-flight at frame 5; leave 2 & 4 cold.
         assert!(two_shelf.inner_mut().get(&1, 5).is_some());
         assert!(two_shelf.inner_mut().get(&3, 5).is_some());
+        let _ = two_shelf.inner_mut().reclaim_retired(4);
         assert!(
             two_shelf
                 .inner_mut()

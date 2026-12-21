@@ -46,6 +46,19 @@ static inline float4 path_hsla_to_rgba(float h_in, float s_in, float l_in, float
     return float4(r + m, g + m, b + m, a);
 }
 
+static inline float path_srgb_channel_to_linear(float c) {
+    c = clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline float3 path_srgb_to_linear(float3 color) {
+    return float3(
+        path_srgb_channel_to_linear(color.r),
+        path_srgb_channel_to_linear(color.g),
+        path_srgb_channel_to_linear(color.b)
+    );
+}
+
 struct PathVertexOut {
     float4 position [[position]];
     float4 color [[flat]];
@@ -89,12 +102,13 @@ vertex PathVertexOut path_vertex(
     float2 ndc = (pos / vp) * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f);
 
     out.position = float4(ndc, 0.0f, 1.0f);
-    out.color = path_hsla_to_rgba(
+    float4 rgba = path_hsla_to_rgba(
         uniforms.color_hsla[0],
         uniforms.color_hsla[1],
         uniforms.color_hsla[2],
         uniforms.color_hsla[3]
     );
+    out.color = float4(path_srgb_to_linear(rgba.rgb), rgba.a);
     out.valid = 1u;
     out.clip_distance[0] = pos.x - uniforms.clip[0];
     out.clip_distance[1] = (uniforms.clip[0] + c_size.x) - pos.x;

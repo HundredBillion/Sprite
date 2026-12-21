@@ -1086,9 +1086,6 @@ impl Interactivity {
 
         self.register_key_and_focus_handlers(window);
 
-        if let Some(fh) = &self.focus_handle {
-            window.push_focus_node(fh);
-        }
         let scroll_offset = self
             .scroll_handle
             .as_ref()
@@ -1102,10 +1099,6 @@ impl Interactivity {
                 paint_inner(window, cx);
             }
         });
-
-        if self.focus_handle.is_some() {
-            window.pop_focus_node();
-        }
     }
 
     fn register_pointer_handlers(

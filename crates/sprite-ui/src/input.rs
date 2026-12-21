@@ -1,10 +1,12 @@
 //! Keyboard, mouse, scroll, drag-and-drop, IME input handling, and UTF-16 conversion helpers.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::error::Error as StdError;
 use std::fmt::{self, Display, Formatter, Write};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Deref, Range};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::app::{App, AsyncWindowContext, Context, Window};
@@ -1594,15 +1596,19 @@ impl<V: EntityInputHandler> InputHandler for ElementInputHandler<V> {
 }
 
 /// Platform-facing wrapper binding an [`AsyncWindowContext`] to a boxed [`InputHandler`].
+#[derive(Clone)]
 pub struct PlatformInputHandler {
     cx: AsyncWindowContext,
-    handler: Box<dyn InputHandler>,
+    handler: Rc<RefCell<Box<dyn InputHandler>>>,
 }
 
 impl PlatformInputHandler {
     /// Creates a new [`PlatformInputHandler`].
     pub fn new(cx: AsyncWindowContext, handler: Box<dyn InputHandler>) -> Self {
-        Self { cx, handler }
+        Self {
+            cx,
+            handler: Rc::new(RefCell::new(handler)),
+        }
     }
 
     /// Queries the selected UTF-16 range.
@@ -1610,6 +1616,7 @@ impl PlatformInputHandler {
         self.cx
             .update(|window, cx| {
                 self.handler
+                    .borrow_mut()
                     .selected_text_range(ignore_disabled_input, window, cx)
             })
             .ok()
@@ -1619,7 +1626,7 @@ impl PlatformInputHandler {
     /// Queries the marked UTF-16 range.
     pub fn marked_text_range(&mut self) -> Option<Range<usize>> {
         self.cx
-            .update(|window, cx| self.handler.marked_text_range(window, cx))
+            .update(|window, cx| self.handler.borrow_mut().marked_text_range(window, cx))
             .ok()
             .flatten()
     }
@@ -1633,6 +1640,7 @@ impl PlatformInputHandler {
         self.cx
             .update(|window, cx| {
                 self.handler
+                    .borrow_mut()
                     .text_for_range(range_utf16, adjusted_range, window, cx)
             })
             .ok()
@@ -1645,6 +1653,7 @@ impl PlatformInputHandler {
             .cx
             .update(|window, cx| {
                 self.handler
+                    .borrow_mut()
                     .replace_text_in_range_from_key(None, text, window, cx);
             })
             .is_err()
@@ -1656,8 +1665,12 @@ impl PlatformInputHandler {
         if self
             .cx
             .update(|window, cx| {
-                self.handler
-                    .replace_text_in_range(replacement_range, text, window, cx);
+                self.handler.borrow_mut().replace_text_in_range(
+                    replacement_range,
+                    text,
+                    window,
+                    cx,
+                );
             })
             .is_err()
         {}
@@ -1672,8 +1685,12 @@ impl PlatformInputHandler {
         if self
             .cx
             .update(|window, cx| {
-                self.handler
-                    .replace_text_in_range_from_key(replacement_range, text, window, cx);
+                self.handler.borrow_mut().replace_text_in_range_from_key(
+                    replacement_range,
+                    text,
+                    window,
+                    cx,
+                );
             })
             .is_err()
         {}
@@ -1689,7 +1706,7 @@ impl PlatformInputHandler {
         if self
             .cx
             .update(|window, cx| {
-                self.handler.replace_and_mark_text_in_range(
+                self.handler.borrow_mut().replace_and_mark_text_in_range(
                     range_utf16,
                     new_text,
                     new_selected_range,
@@ -1705,7 +1722,7 @@ impl PlatformInputHandler {
     pub fn unmark_text(&mut self) {
         if self
             .cx
-            .update(|window, cx| self.handler.unmark_text(window, cx))
+            .update(|window, cx| self.handler.borrow_mut().unmark_text(window, cx))
             .is_err()
         {}
     }
@@ -1713,7 +1730,11 @@ impl PlatformInputHandler {
     /// Returns window bounds for `range_utf16`.
     pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
         self.cx
-            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
+            .update(|window, cx| {
+                self.handler
+                    .borrow_mut()
+                    .bounds_for_range(range_utf16, window, cx)
+            })
             .ok()
             .flatten()
     }
@@ -1721,14 +1742,18 @@ impl PlatformInputHandler {
     /// Returns the UTF-16 character index for `point`.
     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
         self.cx
-            .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
+            .update(|window, cx| {
+                self.handler
+                    .borrow_mut()
+                    .character_index_for_point(point, window, cx)
+            })
             .ok()
             .flatten()
     }
 
     /// Returns whether Apple press-and-hold is enabled.
     pub fn apple_press_and_hold_enabled(&mut self) -> bool {
-        self.handler.apple_press_and_hold_enabled()
+        self.handler.borrow_mut().apple_press_and_hold_enabled()
     }
 }
 

@@ -254,6 +254,30 @@ impl CellGlyphCache {
         self.entries.remove(key)
     }
 
+    /// Records a cache hit for `entry` without performing an extra hash lookup.
+    pub(crate) fn record_hit(&mut self, entry: CachedCellGlyph) {
+        match entry {
+            CachedCellGlyph::Resolved {
+                is_fallback: false, ..
+            } => self.primary_hits += 1,
+            CachedCellGlyph::Resolved {
+                is_fallback: true, ..
+            } => self.fallback_hits += 1,
+            CachedCellGlyph::Notdef => self.notdef_hits += 1,
+        }
+    }
+
+    /// Records a cache miss and inserts `entry` for `key` in a single hash operation.
+    pub(crate) fn record_miss_and_insert(
+        &mut self,
+        key: GlyphCacheKey,
+        entry: CachedCellGlyph,
+    ) -> CachedCellGlyph {
+        self.misses += 1;
+        self.entries.insert(key, entry);
+        entry
+    }
+
     /// Returns a cached glyph resolution in O(1), or computes and caches it once via `resolve`.
     pub fn resolve_or_cache(
         &mut self,
@@ -483,6 +507,25 @@ impl RetainedGrid {
         if self.rows == 0 {
             return Vec::new();
         }
+
+        // O(N) stationary fast path: when all rows keep their exact tokens in place,
+        // skip all temporary Vec/FxHashMap allocations and preserve existing row_slots.
+        if new_tokens.len() >= self.rows
+            && self
+                .row_tokens
+                .iter()
+                .zip(new_tokens.iter())
+                .all(|(&existing, &incoming)| existing == Some(incoming))
+        {
+            let mut dirty_indices = Vec::new();
+            for row in 0..self.rows {
+                if self.is_row_dirty(row) {
+                    dirty_indices.push(row);
+                }
+            }
+            return dirty_indices;
+        }
+
         let mut prev_slot_dirty = vec![false; self.rows];
         for (old_row, &slot) in self.row_slots.iter().enumerate() {
             if self.is_row_dirty(old_row)
