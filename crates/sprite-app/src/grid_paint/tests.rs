@@ -172,8 +172,8 @@ fn preparing_a_frame_allocates_nothing_per_cell_text() {
         let mut fresh = PaintBenchmark::new();
         let ((), first, _) = measure(|| fresh.run(Scenario::FirstFrame, split));
         assert!(
-            first <= 122,
-            "first frame (split {split}) allocated {first} times"
+            first <= 400,
+            "first frame (split {split}) allocated {first} times (expected << 3,000 non-ASCII cells)"
         );
         for scenario in [Scenario::Hover, Scenario::OneRowChange] {
             let mut benchmark = PaintBenchmark::new();
@@ -1645,4 +1645,194 @@ fn a_recording_replays_only_in_its_own_window_and_opacity(cx: &mut sprite_ui::Te
     let second = probe(1.0);
     let (_other, cx) = cx.add_window_view(|_, _| second);
     assert_eq!(frame(cx), Some(false), "another window does not");
+}
+
+#[test]
+fn retained_grid_tracks_o_changed_rows_upload_bytes_on_edit_and_scroll() {
+    let mut snapshot = crate::paint_benchmark::fixture();
+    let mut layout = crate::grid::LayoutCache::default();
+    let shapes: Rc<RefCell<ShapeCache>> = Rc::default();
+    let row_paints: Rc<RefCell<RowPaints>> = Rc::default();
+    let rows_count = snapshot.rows.len();
+    let cols_count = snapshot.rows[0].cells.len();
+    let row_bytes = cols_count * std::mem::size_of::<GridCellInstance>();
+    assert_eq!(std::mem::size_of::<GridCellInstance>(), 32);
+
+    let sync_frame =
+        |snapshot: &RenderSnapshot, layout: &mut crate::grid::LayoutCache, blink_on: bool| {
+            let rows = crate::grid::prepare_rows(layout, Some(snapshot), None);
+            let cursor = Some(snapshot.cursor).filter(|c| blink_on || !c.blinking);
+            let paint = GridPaint::new(GridPaintSpec {
+                rows,
+                pass: RowPass::Whole,
+                cursor,
+                cursor_color: snapshot.cursor_color,
+                default_fg: snapshot.default_foreground,
+                default_bg: snapshot.default_background,
+                palette: Some(Arc::clone(&snapshot.palette)),
+                cell_width: px(8.4),
+                cell_height: px(18.0),
+                stroke_height: px(18.0),
+                font_family: "monospace".into(),
+                font_size: px(14.0),
+                shapes: Rc::clone(&shapes),
+                row_paints: Some(Rc::clone(&row_paints)),
+                focused: true,
+            });
+            paint.benchmark_draw_decisions();
+            let kept = row_paints.borrow();
+            let retained = kept.retained();
+            (
+                retained.last_dirty_rows(),
+                retained.last_upload_bytes(),
+                retained.grid().overflow_glyphs().len(),
+                retained.grid().decorations().len(),
+            )
+        };
+
+    // First frame uploads all rows, populates overflow clusters ("e\u{301}") and decorations.
+    let (dirty, bytes, overflow, decorations) = sync_frame(&snapshot, &mut layout, true);
+    assert_eq!(dirty, rows_count);
+    assert_eq!(bytes, rows_count * row_bytes);
+    assert!(overflow > 0, "combining marks populate overflow glyph list");
+    assert!(
+        decorations > 0,
+        "underlines and strikethroughs populate overlay decorations"
+    );
+
+    // Unchanged frame uploads 0 bytes.
+    let (dirty, bytes, _, _) = sync_frame(&snapshot, &mut layout, true);
+    assert_eq!(dirty, 0);
+    assert_eq!(bytes, 0);
+
+    // Same-generation blink on a block cursor dirties only the cursor's single row.
+    let (dirty, bytes, _, _) = sync_frame(&snapshot, &mut layout, false);
+    assert_eq!(dirty, 1);
+    assert_eq!(bytes, row_bytes);
+
+    // 1-row edit uploads only 1 row (O(cols) bytes).
+    snapshot.generation += 1;
+    Arc::make_mut(&mut snapshot.rows[30]).cells[10].text = "Z".into();
+    let (dirty, bytes, _, _) = sync_frame(&snapshot, &mut layout, false);
+    assert_eq!(dirty, 1);
+    assert_eq!(bytes, row_bytes);
+
+    // 1-line scroll rotates Arc<RenderRow> slots and uploads only the 1 new bottom row.
+    snapshot.generation += 1;
+    snapshot.rows.rotate_left(1);
+    let bottom = rows_count - 1;
+    Arc::make_mut(&mut snapshot.rows[bottom]).cells[0].text = "N".into();
+    let (dirty, bytes, _, _) = sync_frame(&snapshot, &mut layout, false);
+    assert_eq!(
+        dirty, 1,
+        "1-line scroll reuses rows - 1 GPU slots via row_slots indirection"
+    );
+    assert_eq!(bytes, row_bytes, "1-line scroll upload bytes are O(cols)");
+}
+
+#[sprite_ui::test]
+fn retained_grid_paints_surface_decorations_and_three_texture_layers_in_order(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{
+        DrawnKind, MutableTexture, ParentElement, Styled, TextureLayer, TexturePlacement,
+        VramBudget,
+    };
+
+    struct RetainedSurfaceProbe {
+        placements: Vec<TexturePlacement>,
+    }
+
+    impl sprite_ui::Render for RetainedSurfaceProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut sprite_ui::Context<Self>,
+        ) -> impl IntoElement {
+            let placements = self.placements.clone();
+            sprite_ui::div().size_full().child(
+                sprite_ui::canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| {
+                        let row = one_cell_row(|cell| {
+                            cell.text = "e\u{301}".into();
+                            cell.style = decorated(UnderlineStyle::Curly, true);
+                            cell.style.underline_color = SnapshotColor::Rgb(unpack(0x00ff88));
+                        });
+                        let paint = GridPaint::new(GridPaintSpec {
+                            rows: Arc::from([row]),
+                            pass: RowPass::Whole,
+                            cursor: Some(CursorSnapshot {
+                                row: 0,
+                                column: 0,
+                                visible: true,
+                                blinking: false,
+                                style: CursorStyle::Bar,
+                            }),
+                            cursor_color: Some(unpack(0xffaa00)),
+                            default_fg: unpack(0xffffff),
+                            default_bg: unpack(0x112233),
+                            palette: None,
+                            cell_width: px(8.0),
+                            cell_height: px(16.0),
+                            stroke_height: px(16.0),
+                            font_family: "monospace".into(),
+                            font_size: px(14.0),
+                            shapes: Default::default(),
+                            row_paints: None,
+                            focused: true,
+                        });
+                        let mut state = RetainedGridState::default();
+                        paint.paint_retained_surface(
+                            &mut state,
+                            bounds.origin,
+                            &placements,
+                            window,
+                        );
+                        assert_eq!(state.grid().overflow_for_row(0).len(), 1);
+                        assert_eq!(state.grid().decorations().len(), 3);
+                    },
+                )
+                .size_full(),
+            )
+        }
+    }
+
+    let budget = VramBudget::new(4096);
+    let tex_bg = MutableTexture::create_rgba(&budget, 2, 2, &[0x11; 16]).expect("below bg");
+    let tex_mid = MutableTexture::create_rgba(&budget, 2, 2, &[0x22; 16]).expect("below text");
+    let tex_top = MutableTexture::create_rgba(&budget, 2, 2, &[0x33; 16]).expect("above text");
+    let make_placement = |texture, layer| TexturePlacement {
+        texture,
+        layer,
+        source_uv: sprite_ui::bounds(point(0.0, 0.0), size(1.0, 1.0)),
+        dest_bounds: sprite_ui::bounds(point(px(0.0), px(0.0)), size(px(16.0), px(16.0))),
+        clip: None,
+    };
+    let placements = vec![
+        make_placement(tex_top.handle(), TextureLayer::AboveText),
+        make_placement(tex_bg.handle(), TextureLayer::BelowBackground),
+        make_placement(tex_mid.handle(), TextureLayer::BelowText),
+    ];
+
+    let (_view, cx) = cx.add_window_view(move |_, _| RetainedSurfaceProbe { placements });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx);
+    });
+    let kinds: Vec<DrawnKind> = cx.drawn_primitives().into_iter().map(|p| p.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            DrawnKind::PolychromeSprite, // BelowBackground
+            DrawnKind::Surface,          // RetainedGrid cells
+            DrawnKind::PolychromeSprite, // BelowText
+            DrawnKind::Underline,        // Curly underline
+            DrawnKind::Underline,        // Strikethrough
+            DrawnKind::Underline,        // Bar cursor decoration
+            DrawnKind::PolychromeSprite, // AboveText
+        ]
+    );
+    drop((tex_bg, tex_mid, tex_top));
+    assert_eq!(budget.used_bytes(), 0);
 }

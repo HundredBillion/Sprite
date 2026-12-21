@@ -6,7 +6,6 @@ members = [
     "crates/sprite-ui",
     "crates/sprite-ui-macros",
 ]
-exclude = ["vendor/gpui"]
 resolver = "3"
 
 [workspace.package]
@@ -25,7 +24,6 @@ significant_drop_tightening = "deny"
 [workspace.dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }
 async-channel = "=2.5.0"
-gpui = { version = "=0.2.2", default-features = false }
 # From upstream libghostty-rs at an exact commit until a crates.io release is
 # built against a Ghostty that supports Zig 0.17: this commit's bindings are
 # generated for libghostty-vt 1.0.1, the commit vendor/ghostty is pinned to.
@@ -189,6 +187,3 @@ core-video = { version = "=0.4.3", default-features = false, features = ["displa
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-
-[patch.crates-io]
-gpui = { path = "vendor/gpui" }

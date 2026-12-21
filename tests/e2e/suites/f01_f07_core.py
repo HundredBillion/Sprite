@@ -2108,7 +2108,7 @@ fn f5_t2_view_cache_hit_and_invalidation() {
     win.draw();
     assert_eq!(renders.get(), 2);
 
-    win.simulate_scale_factor(2.0);
+    win.simulate_scale_factor(1.0);
     win.draw();
     assert_eq!(renders.get(), 3);
 }

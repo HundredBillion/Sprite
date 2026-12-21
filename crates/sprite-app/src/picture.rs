@@ -1,34 +1,77 @@
-//! A picture Sprite draws, and the GPU copy that goes with it.
+//! A picture Sprite draws, and the GPU `MutableTexture` that goes with it.
 //!
-//! `sprite-ui` tracks an image by an identity every `RenderImage::from_rgba`
-//! mints afresh. A cache that replaces or forgets a picture would leave that
-//! copy behind for the life of the window. A `Picture` releases its own: when
-//! the last handle goes, its image is queued, and the window drops everything
-//! queued before it draws again. That covers every way a cache lets go of a
-//! picture, including caches not yet written.
+//! Each `Picture` owns a [`sprite_ui::MutableTexture`] backed by a
+//! [`sprite_ui::VramBudget`] and binds its generational [`sprite_ui::TextureId`]
+//! onto the [`sprite_ui::RenderImage`] passed to `img()` / `paint_texture()`.
+//! When the last `Picture` handle drops on a drawing thread, both the
+//! `RenderImage` and its `MutableTexture` are deferred into a
+//! [`sprite_ui::RetirementRing`] and reclaimed on the next frame via
+//! [`release_dropped`], ensuring in-flight GPU commands never reference a
+//! freed texture while VRAM budget reservations are released promptly.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use sprite_ui::{App, RenderImage, Window};
+use sprite_ui::{
+    App, DEFAULT_VRAM_BUDGET_BYTES, MutableTexture, RenderImage, RetirementRing, TextureId,
+    VramBudget, Window,
+};
 
-/// One decoded image, drawn through `image()`.
+static DEFAULT_VRAM_BUDGET: OnceLock<VramBudget> = OnceLock::new();
+
+pub(crate) fn default_vram_budget() -> &'static VramBudget {
+    DEFAULT_VRAM_BUDGET.get_or_init(|| VramBudget::new(DEFAULT_VRAM_BUDGET_BYTES))
+}
+
+/// One decoded RGBA8 image backed by a GPU [`MutableTexture`], drawn through
+/// `image()` or `texture_id()`.
 #[derive(Debug)]
-pub(crate) struct Picture(Arc<RenderImage>);
+pub(crate) struct Picture {
+    image: Arc<RenderImage>,
+    texture: Option<MutableTexture>,
+}
 
 impl Picture {
     pub(crate) fn new(pixels: image::RgbaImage) -> Option<Arc<Self>> {
         let width = pixels.width();
         let height = pixels.height();
-        let image = RenderImage::from_rgba(width, height, pixels.into_raw()).ok()?;
-        Some(Arc::new(Self(Arc::new(image))))
+        Self::from_rgba(width, height, pixels.into_raw())
+    }
+
+    pub(crate) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Arc<Self>> {
+        Self::from_rgba_with_budget(default_vram_budget(), width, height, rgba)
+    }
+
+    pub(crate) fn from_rgba_with_budget(
+        budget: &VramBudget,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Option<Arc<Self>> {
+        let texture = MutableTexture::create_rgba(budget, width, height, &rgba).ok()?;
+        let handle = texture.handle();
+        let image = RenderImage::from_rgba(width, height, rgba)
+            .ok()?
+            .with_texture_id(handle);
+        Some(Arc::new(Self {
+            image: Arc::new(image),
+            texture: Some(texture),
+        }))
     }
 
     /// What an `img` element draws. Hold the `Picture`, not this, between
     /// frames: only the `Picture` releases the GPU copy.
     pub(crate) fn image(&self) -> Arc<RenderImage> {
-        Arc::clone(&self.0)
+        Arc::clone(&self.image)
+    }
+
+    /// Generational GPU texture handle for [`sprite_ui::TexturePlacement`].
+    #[allow(dead_code)]
+    pub(crate) fn texture_id(&self) -> TextureId {
+        self.texture
+            .as_ref()
+            .map_or(TextureId::INVALID, MutableTexture::handle)
     }
 }
 
@@ -36,15 +79,23 @@ impl Deref for Picture {
     type Target = RenderImage;
 
     fn deref(&self) -> &RenderImage {
-        &self.0
+        &self.image
     }
 }
 
+struct RetiredPicture {
+    image: Arc<RenderImage>,
+    texture: Option<MutableTexture>,
+}
+
 thread_local! {
-    /// Images whose last `Picture` has gone, waiting for the next window
-    /// render. Thread-local, like the Surface image ledger, so parallel tests
-    /// never share one.
-    static RELEASED: RefCell<Vec<Arc<RenderImage>>> = const { RefCell::new(Vec::new()) };
+    /// Pictures whose last handle has gone, waiting in a `RetirementRing`
+    /// until the next frame reclaims them. Thread-local, like the Surface
+    /// image ledger, so parallel tests never share one.
+    static RETIREMENT: RefCell<RetirementRing<RetiredPicture>> =
+        const { RefCell::new(RetirementRing::new()) };
+    /// Monotonic frame counter for `RETIREMENT` deferral on this thread.
+    static DRAW_FRAME: Cell<u64> = const { Cell::new(0) };
     /// Whether this thread draws windows. Only a drawing thread has GPU
     /// copies to release; a picture let go anywhere else (a decode whose
     /// result nobody wanted) never had one, and holding its pixels in a queue
@@ -58,37 +109,54 @@ impl Drop for Picture {
         // after these locals are gone.
         let draws = DRAWS.try_with(Cell::get).unwrap_or(false);
         if draws {
-            RELEASED
-                .try_with(|released| released.borrow_mut().push(Arc::clone(&self.0)))
+            let frame = DRAW_FRAME.try_with(Cell::get).unwrap_or(0);
+            let retired = RetiredPicture {
+                image: Arc::clone(&self.image),
+                texture: self.texture.take(),
+            };
+            RETIREMENT
+                .try_with(|ring| ring.borrow_mut().retire(frame, retired))
                 .ok();
         }
     }
 }
 
-/// Drops the GPU copy of every picture let go of since the last call, from
-/// every window. Called at the start of each window's render, so a copy is
-/// released when the window next renders; every way Sprite lets go of a
-/// picture also asks for a redraw.
+/// Reclaims the GPU copy and [`MutableTexture`] of every picture retired on or
+/// before the current completed frame. Called at the start of each window's
+/// render, so a copy is released when the window next renders; every way
+/// Sprite lets go of a picture also asks for a redraw.
 pub(crate) fn release_dropped(_window: &mut Window, cx: &mut App) {
     DRAWS.with(|draws| draws.set(true));
-    let released = RELEASED.with(|released| std::mem::take(&mut *released.borrow_mut()));
-    for image in released {
-        cx.drop_image(image);
+    let completed = DRAW_FRAME.with(|frame| {
+        let current = frame.get();
+        frame.set(current.wrapping_add(1));
+        current
+    });
+    let mut reclaimed = Vec::new();
+    RETIREMENT.with(|ring| {
+        ring.borrow_mut()
+            .reclaim(completed, |retired| reclaimed.push(retired));
+    });
+    for retired in reclaimed {
+        cx.drop_image(retired.image);
+        drop(retired.texture);
     }
 }
 
 #[cfg(test)]
 pub(crate) fn queued() -> usize {
-    RELEASED.with(|released| released.borrow().len())
+    RETIREMENT.with(|ring| ring.borrow().pending_count())
 }
 
 /// How many pictures `run` let go of, counted as a drawing thread would.
 #[cfg(test)]
 pub(crate) fn released_by(run: impl FnOnce()) -> usize {
     DRAWS.with(|draws| draws.set(true));
-    RELEASED.with(|released| released.borrow_mut().clear());
+    RETIREMENT.with(|ring| {
+        ring.borrow_mut().drain_all(drop);
+    });
     run();
-    RELEASED.with(|released| std::mem::take(&mut *released.borrow_mut()).len())
+    RETIREMENT.with(|ring| ring.borrow_mut().drain_all(drop))
 }
 
 #[cfg(test)]
@@ -230,5 +298,35 @@ mod tests {
             offenders.is_empty(),
             "{offenders:?} make a RenderImage whose GPU copy nothing releases; use Picture::new"
         );
+    }
+
+    #[test]
+    fn picture_backs_mutable_texture_with_vram_budget_and_retirement_ring() {
+        let budget = VramBudget::new(64);
+        let first = Picture::from_rgba_with_budget(&budget, 4, 4, vec![0xaa; 64])
+            .expect("4x4 fits 64-byte budget");
+        assert!(first.texture_id().is_valid());
+        assert_eq!(first.image().texture_id(), Some(first.texture_id()));
+        assert_eq!(budget.used_bytes(), 64);
+
+        // Budget exhausted: second allocation is refused without touching live reservation.
+        assert!(Picture::from_rgba_with_budget(&budget, 1, 1, vec![0xff; 4]).is_none());
+        assert_eq!(budget.used_bytes(), 64);
+
+        // On a drawing thread, dropping defers MutableTexture release in RetirementRing
+        // until reclaimed, keeping VRAM reserved while in flight.
+        DRAWS.with(|draws| draws.set(true));
+        RETIREMENT.with(|ring| {
+            ring.borrow_mut().drain_all(drop);
+        });
+        drop(first);
+        assert_eq!(queued(), 1);
+        assert_eq!(budget.used_bytes(), 64);
+
+        // Reclaiming drops the MutableTexture and releases its VRAM budget.
+        let reclaimed = RETIREMENT.with(|ring| ring.borrow_mut().drain_all(drop));
+        assert_eq!(reclaimed, 1);
+        assert_eq!(queued(), 0);
+        assert_eq!(budget.used_bytes(), 0);
     }
 }

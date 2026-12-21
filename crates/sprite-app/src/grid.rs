@@ -153,13 +153,44 @@ pub(crate) fn prepare_rows(
     {
         return Arc::clone(&cache.rows);
     }
+    let find_reusable =
+        |index: usize, source: &Arc<RenderRow>| -> Option<Arc<Vec<PositionedCell>>> {
+            if unchanged(index, source) {
+                return Some(Arc::clone(&cache.rows[index]));
+            }
+            if row_hover(hovered, index).is_some() {
+                return None;
+            }
+            let matches_at = |prev: usize| -> Option<Arc<Vec<PositionedCell>>> {
+                if cache
+                    .sources
+                    .get(prev)
+                    .is_some_and(|old| Arc::ptr_eq(old, source))
+                    && row_hover(cache.hovered, prev).is_none()
+                {
+                    cache.rows.get(prev).cloned()
+                } else {
+                    None
+                }
+            };
+            // Fast O(1) checks for 1-line scroll up or down before a linear scan.
+            if let Some(reused) = matches_at(index + 1) {
+                return Some(reused);
+            }
+            if let Some(prev) = index.checked_sub(1)
+                && let Some(reused) = matches_at(prev)
+            {
+                return Some(reused);
+            }
+            (0..cache.sources.len()).find_map(matches_at)
+        };
     cache.rows = snapshot
         .rows
         .iter()
         .enumerate()
         .map(|(index, source)| {
-            if unchanged(index, source) {
-                return Arc::clone(&cache.rows[index]);
+            if let Some(reused) = find_reusable(index, source) {
+                return reused;
             }
             let mut row = lay_out_row(source);
             if let Some(columns) = row_hover(hovered, index)

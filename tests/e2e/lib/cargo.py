@@ -312,13 +312,17 @@ class CargoRunner:
 
         return ["cargo"] + cargo_args + tail_args
 
-    def _base_env(self, overrides: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    def _base_env(self, overrides: Optional[Dict[str, Optional[str]]] = None) -> Dict[str, str]:
         env = os.environ.copy()
         channel = self.toolchain_channel()
         if channel and "RUSTUP_TOOLCHAIN" not in env:
             env["RUSTUP_TOOLCHAIN"] = channel
         if overrides:
-            env.update(overrides)
+            for k, v in overrides.items():
+                if v is None:
+                    env.pop(k, None)
+                else:
+                    env[k] = v
         return env
 
     def run(

@@ -966,7 +966,7 @@ def _t1_f13_02_panes_all_ten_verbs(ctx: E2EContext) -> CaseOutcome:
         conn.sendall((json.dumps(ack) + "\n" + json.dumps(ev) + "\n").encode("utf-8"))
 
     with IsolatedEnv(ctx.repo_root) as env:
-        stop_srv, recorded = _start_pane_control_mock(
+        _sock_path, stop_srv, recorded = _start_pane_control_mock(
             env.tmpdir,
             window_id,
             _reply_handler,
@@ -1064,7 +1064,7 @@ def _t1_f13_03_config_print_and_reload(ctx: E2EContext) -> CaseOutcome:
                 detail=f"config print --config failed: rc={res_file.returncode} out={res_file.stdout!r} err={res_file.stderr!r}",
             )
 
-        stop_srv, recorded = _start_pane_control_mock(env.tmpdir, window_id, _cfg_handler)
+        _sock_path, stop_srv, recorded = _start_pane_control_mock(env.tmpdir, window_id, _cfg_handler)
         try:
             res_reload = _run_sprite_cli(env, sprite_bin, ["config", "reload", "--window", window_id])
             if res_reload.returncode != 0 or "configuration reloaded" not in res_reload.stdout:
@@ -1154,7 +1154,7 @@ def _t1_f13_04_exit_codes_and_sprite_log(ctx: E2EContext) -> CaseOutcome:
         }
 
     with IsolatedEnv(ctx.repo_root) as env:
-        stop_srv, _ = _start_pane_control_mock(env.tmpdir, window_id, _refuse_handler)
+        _sock_path, stop_srv, _ = _start_pane_control_mock(env.tmpdir, window_id, _refuse_handler)
         try:
             r5 = _run_sprite_cli(env, sprite_bin, ["panes", "close", "--pane", f"{window_id}:9"])
             if r5.returncode != 5:
@@ -1283,7 +1283,7 @@ def _t1_f13_07_migrated_app_test_suite(ctx: E2EContext) -> CaseOutcome:
         "sprite-app",
         "--no-fail-fast",
         min_passed=223,
-        env={"SPRITE_TEST_WATCHDOG_SECS": "20"},
+        env={"SPRITE_TEST_WATCHDOG_SECS": "20", "SPRITE_PANE": None},
     )
     if not ok:
         return CaseOutcome(status="failed", detail=msg)
@@ -1634,7 +1634,7 @@ def _t2_f13_02_socket_permissions_and_env_strip(ctx: E2EContext) -> CaseOutcome:
         "--lib",
         "workspace::control_tests::",
         min_passed=1,
-        env={"SPRITE_TEST_WATCHDOG_SECS": "20"},
+        env={"SPRITE_TEST_WATCHDOG_SECS": "20", "SPRITE_PANE": None},
     )
     if not ok_ctl:
         return CaseOutcome(status="failed", detail=msg_ctl)
@@ -1668,7 +1668,7 @@ def _t2_f13_03_osc52_clipboard_focus_gate(ctx: E2EContext) -> CaseOutcome:
         "--lib",
         "clipboard",
         min_passed=1,
-        env={"SPRITE_TEST_WATCHDOG_SECS": "20"},
+        env={"SPRITE_TEST_WATCHDOG_SECS": "20", "SPRITE_PANE": None},
     )
     if not ok_tv:
         return CaseOutcome(status="failed", detail=msg_tv)
@@ -2027,7 +2027,7 @@ def _t3_f12_01_surface_and_pane_control_crud(ctx: E2EContext) -> CaseOutcome:
         }
 
     with IsolatedEnv(ctx.repo_root) as env:
-        stop_srv, recorded = _start_pane_control_mock(env.tmpdir, window_id, _pc_handler)
+        _sock_path, stop_srv, recorded = _start_pane_control_mock(env.tmpdir, window_id, _pc_handler)
         try:
             res_read = _run_sprite_cli(
                 env,
@@ -3023,7 +3023,7 @@ def _t4_f13_10_full_workspace_security_boundary_ci_gate(ctx: E2EContext) -> Case
     # 3. cargo test --workspace --no-fail-fast
     ws_test = ctx.cargo.run(
         ["test", "--workspace", "--no-fail-fast"],
-        env={"SPRITE_TEST_WATCHDOG_SECS": "20"},
+        env={"SPRITE_TEST_WATCHDOG_SECS": "20", "SPRITE_PANE": None},
         timeout=max(ctx.timeout, 240.0),
     )
     if ws_test.returncode != 0:

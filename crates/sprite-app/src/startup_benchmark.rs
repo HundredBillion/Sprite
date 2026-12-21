@@ -250,6 +250,11 @@ fn native(root: std::path::PathBuf, args: &[String]) {
             });
             window.activate_window();
         }).expect("activate private probe window and install cleanup");
+        sprite_ui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                window.set_window_active(true, cx);
+            })
+            .expect("mark probe window active");
         cx.activate(true);
         cx.spawn(async move |cx| {
             let actions = [
