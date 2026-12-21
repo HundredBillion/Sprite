@@ -57,7 +57,6 @@ pub struct PaintBenchmark {
     changed: RenderSnapshot,
     cache: crate::grid::LayoutCache,
     shapes: std::rc::Rc<std::cell::RefCell<crate::grid_paint::ShapeCache>>,
-    row_paints: std::rc::Rc<std::cell::RefCell<crate::grid_paint::RowPaints>>,
 }
 
 impl Default for PaintBenchmark {
@@ -78,7 +77,6 @@ impl PaintBenchmark {
             changed,
             cache: Default::default(),
             shapes: Default::default(),
-            row_paints: Default::default(),
         }
     }
 
@@ -86,11 +84,6 @@ impl PaintBenchmark {
         let (background, text) = self.prepare(scenario, split);
         background.benchmark_draw_decisions();
         if let Some(text) = &text {
-            text.sync_retained_grid(
-                self.row_paints.borrow_mut().retained_mut(),
-                sprite_ui::point(px(0.0), px(0.0)),
-                BENCHMARK_SCALE,
-            );
             text.benchmark_draw_decisions();
         }
         std::hint::black_box((background, text));
@@ -138,7 +131,7 @@ impl PaintBenchmark {
                 font_family: "monospace".into(),
                 font_size: px(14.0),
                 shapes: std::rc::Rc::clone(&self.shapes),
-                row_paints: Some(std::rc::Rc::clone(&self.row_paints)),
+                row_paints: None,
                 focused: true,
             },
             split,

@@ -281,6 +281,7 @@ fn native(root: std::path::PathBuf, args: &[String]) {
                 println!("{} action_to_marker_cpu_paint_ms={:.3} constructor_to_marker_cpu_paint_ms={} generation={}", sample.label, sample.elapsed.as_secs_f64() * 1000.0, sample.constructor_elapsed.map(|elapsed| format!("{:.3}", elapsed.as_secs_f64() * 1000.0)).unwrap_or_else(|| "unavailable".into()), sample.generation);
                 if let Some((label, key)) = action {
                     sprite_ui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
+                        window.set_window_active(true, cx);
                         cx.global_mut::<Probe>().arm(label);
                         window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                     }).unwrap();

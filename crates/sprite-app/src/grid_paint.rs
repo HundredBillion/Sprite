@@ -784,10 +784,6 @@ impl RowPaints {
     pub(crate) fn retained(&self) -> &RetainedGridState {
         &self.retained
     }
-
-    pub(crate) fn retained_mut(&mut self) -> &mut RetainedGridState {
-        &mut self.retained
-    }
     /// Starts a frame of `rows` painted under `frame`, dropping every kept
     /// row if anything they were all painted under changed, and deciding
     /// whether rows painted this frame are kept.
@@ -1123,17 +1119,6 @@ impl GridPaint {
                 }
             }
         }
-    }
-
-    /// Synchronises `state` with this grid's rows, decorations, and overflow
-    /// clusters at `origin` and `scale`.
-    pub(crate) fn sync_retained_grid(
-        &self,
-        state: &mut RetainedGridState,
-        origin: Point<Pixels>,
-        scale: f32,
-    ) {
-        state.sync(self, origin, scale);
     }
 
     /// Submits this grid's [`RetainedGrid`] and attached [`TexturePlacement`]s
