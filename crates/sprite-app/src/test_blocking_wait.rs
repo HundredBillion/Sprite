@@ -28,10 +28,10 @@ pub(crate) fn watchdog() -> Duration {
 /// debug build of the terminal on a loaded runner can outlast with nothing
 /// wrong. This one waits for [`watchdog`], so a slow runner gets the same
 /// allowance as every other wait in the suite.
-pub(crate) fn condition<V: gpui::EventEmitter<()> + 'static>(
-    entity: &gpui::Entity<V>,
-    cx: &gpui::TestAppContext,
-    mut predicate: impl FnMut(&V, &gpui::App) -> bool,
+pub(crate) fn condition<V: sprite_ui::EventEmitter<()> + 'static>(
+    entity: &sprite_ui::Entity<V>,
+    cx: &sprite_ui::TestAppContext,
+    mut predicate: impl FnMut(&V, &sprite_ui::App) -> bool,
 ) -> impl std::future::Future<Output = ()> {
     let limit = watchdog();
     let (wake, woken) = async_channel::bounded::<()>(1024);

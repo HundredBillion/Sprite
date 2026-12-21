@@ -1,7 +1,7 @@
 use super::*;
 
 impl Workspace {
-    pub(super) fn divider_overlay(drag: DividerDrag, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn divider_overlay(drag: DividerDrag, cx: &mut Context<Self>) -> sprite_ui::Div {
         // GPUI delivers a move only while the element under the pointer
         // is hovered, and a pointer outruns a seven-pixel strip at
         // once. The overlay is what keeps the moves coming — and it
@@ -17,8 +17,8 @@ impl Workspace {
             .size_full()
             .occlude()
             .cursor(drag.cursor())
-            .on_mouse_move(
-                cx.listener(|workspace, event: &gpui::MouseMoveEvent, _window, cx| {
+            .on_mouse_move(cx.listener(
+                |workspace, event: &sprite_ui::MouseMoveEvent, _window, cx| {
                     // A move with the left button no longer held
                     // means the release happened somewhere this
                     // window never saw.
@@ -27,10 +27,10 @@ impl Workspace {
                     } else {
                         workspace.end_divider_drag(cx);
                     }
-                }),
-            )
+                },
+            ))
             .on_mouse_up(
-                gpui::MouseButton::Left,
+                sprite_ui::MouseButton::Left,
                 cx.listener(|workspace, _event, _window, cx| {
                     workspace.end_divider_drag(cx);
                 }),
@@ -46,7 +46,11 @@ impl Workspace {
         self.mode = Mode::DraggingDivider(DividerDrag::begin(placed, pointer));
         cx.notify();
     }
-    pub(super) fn drag_divider(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn drag_divider(
+        &mut self,
+        position: sprite_ui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let Mode::DraggingDivider(drag) = self.mode else {
             return;
         };
@@ -194,7 +198,7 @@ pub(super) fn strip_leading(boundary: f32) -> f32 {
 /// A left-right boundary follows x and an up-down one follows y. Both the press
 /// and the moves that follow it ask here rather than each re-deriving it: the
 /// swapped pair reads perfectly plausibly and would be wrong everywhere.
-pub(super) fn along_axis(orientation: Orientation, position: gpui::Point<Pixels>) -> f32 {
+pub(super) fn along_axis(orientation: Orientation, position: sprite_ui::Point<Pixels>) -> f32 {
     match orientation {
         Orientation::Horizontal => f32::from(position.x),
         Orientation::Vertical => f32::from(position.y),
@@ -237,7 +241,7 @@ pub(super) struct DividerPlacement {
 }
 
 impl DividerPlacement {
-    pub(super) fn along(&self, position: gpui::Point<Pixels>) -> f32 {
+    pub(super) fn along(&self, position: sprite_ui::Point<Pixels>) -> f32 {
         along_axis(self.orientation, position)
     }
 }
@@ -327,13 +331,17 @@ impl DividerDrag {
     }
 
     /// The pointer's position along the axis this drag moves on.
-    pub(super) fn along(&self, position: gpui::Point<Pixels>) -> f32 {
+    pub(super) fn along(&self, position: sprite_ui::Point<Pixels>) -> f32 {
         along_axis(self.orientation, position)
     }
 }
 
 impl Workspace {
-    pub(super) fn divider_elements(&self, strip: f32, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+    pub(super) fn divider_elements(
+        &self,
+        strip: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<sprite_ui::Div> {
         self.dividers
             .iter()
             .map(|(placed, group)| {
@@ -381,9 +389,9 @@ impl Workspace {
                     .occlude()
                     .cursor(cursor_for(placed.orientation))
                     .on_mouse_down(
-                        gpui::MouseButton::Left,
+                        sprite_ui::MouseButton::Left,
                         cx.listener(
-                            move |workspace, event: &gpui::MouseDownEvent, _window, cx| {
+                            move |workspace, event: &sprite_ui::MouseDownEvent, _window, cx| {
                                 // The second click of a double-click evens the
                                 // split rather than starting a drag, so undoing
                                 // an over-enthusiastic one takes a single
@@ -669,9 +677,9 @@ mod tests {
                 0.0,
             )
         };
-        let pointer = gpui::Point {
-            x: gpui::px(120.0),
-            y: gpui::px(450.0),
+        let pointer = sprite_ui::Point {
+            x: sprite_ui::px(120.0),
+            y: sprite_ui::px(450.0),
         };
 
         let sideways = drag(Orientation::Horizontal, Direction::Right);
@@ -701,9 +709,9 @@ mod tests {
                 0.0,
             )[0]
         };
-        let pointer = gpui::Point {
-            x: gpui::px(120.0),
-            y: gpui::px(450.0),
+        let pointer = sprite_ui::Point {
+            x: sprite_ui::px(120.0),
+            y: sprite_ui::px(450.0),
         };
 
         let sideways = place(Orientation::Horizontal, Direction::Right);

@@ -11,10 +11,10 @@
 
 use std::sync::Arc;
 
-use gpui::{Pixels, Point, Size, px, size};
 use sprite_term::{
     CellStyle, CellWidth, HyperlinkSpan, RenderRow, RenderSnapshot, SnapshotColor, UnderlineStyle,
 };
+use sprite_ui::{Pixels, Point, Size, px, size};
 
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub(crate) struct Snapped(Pixels);
@@ -569,8 +569,8 @@ pub(crate) fn grid_origin(
 /// leaves the window should keep selecting to the edge, which is what every
 /// terminal does.
 pub(crate) fn cell_at(
-    position: gpui::Point<Pixels>,
-    origin: gpui::Point<Pixels>,
+    position: sprite_ui::Point<Pixels>,
+    origin: sprite_ui::Point<Pixels>,
     cell_width: Pixels,
     cell_height: Pixels,
     size: sprite_term::TerminalSize,
@@ -600,7 +600,7 @@ pub(crate) fn cell_at(
 mod padding_tests {
     use super::*;
     use crate::config::Grid;
-    use gpui::size;
+    use sprite_ui::size;
 
     fn grid(cols: u16, rows: u16) -> sprite_term::ValidTerminalSize {
         sprite_term::ValidTerminalSize::new(
@@ -723,7 +723,7 @@ mod padding_tests {
 #[cfg(test)]
 mod hit_tests {
     use super::*;
-    use gpui::point;
+    use sprite_ui::point;
 
     fn size() -> sprite_term::TerminalSize {
         sprite_term::TerminalSize {

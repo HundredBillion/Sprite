@@ -54,15 +54,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{
+use sprite_term::{
+    CellStyle, CellText, CursorSnapshot, CursorStyle, RenderSnapshot, Rgb, SnapshotColor,
+    UnderlineStyle,
+};
+use sprite_ui::{
     App, Bounds, ContentMask, Element, ElementId, Font, FontFeatures, FontStyle, FontWeight,
     GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Position, Rgba, ShapedLine,
     SharedString, StrikethroughStyle, Style, TextRun, Window, fill, outline, point, px, relative,
     rgb,
-};
-use sprite_term::{
-    CellStyle, CellText, CursorSnapshot, CursorStyle, RenderSnapshot, Rgb, SnapshotColor,
-    UnderlineStyle,
 };
 
 use crate::block_elements::{BlockFill, block_fill, fill_rects};
@@ -259,7 +259,7 @@ struct KeptRow {
     cells: Arc<Vec<PositionedCell>>,
     /// The cursor drawn on this row, which colours the cell under a block.
     cursor: Option<CursorSnapshot>,
-    paint: gpui::PaintRecording,
+    paint: sprite_ui::PaintRecording,
     /// What the row adds over the grid: decorations, and the cursor if it is
     /// here.
     overlay: Overlay,
@@ -452,7 +452,10 @@ pub(crate) fn decorations(
     default_fg: Rgb,
     palette: Option<&[Rgb; 256]>,
     cell_height: Pixels,
-) -> (Option<gpui::UnderlineStyle>, Option<StrikethroughStyle>) {
+) -> (
+    Option<sprite_ui::UnderlineStyle>,
+    Option<StrikethroughStyle>,
+) {
     let thickness = px((f32::from(cell_height) * DECORATION_STROKE)
         .round()
         .max(1.0));
@@ -469,7 +472,7 @@ pub(crate) fn decorations(
                     resolve(other, default_fg, palette)
                 }
             };
-            Some(gpui::UnderlineStyle {
+            Some(sprite_ui::UnderlineStyle {
                 thickness,
                 color: Some(color.into()),
                 wavy: kind == UnderlineStyle::Curly,
@@ -732,7 +735,7 @@ struct Drawn {
     cursor: Option<CursorSnapshot>,
     /// The colour that cursor is drawn in.
     cursor_paint: Rgba,
-    underline: Option<gpui::UnderlineStyle>,
+    underline: Option<sprite_ui::UnderlineStyle>,
     strikethrough: Option<StrikethroughStyle>,
 }
 
@@ -936,7 +939,7 @@ impl Element for GridPaint {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) -> (LayoutId, ()) {
         // The grid covers its parent and takes part in no layout of its own.
         // Taffy still rounds this one node's corner to a whole logical pixel,
@@ -944,18 +947,18 @@ impl Element for GridPaint {
         // from, the same one every frame.
         let style = Style {
             position: Position::Absolute,
-            inset: gpui::Edges {
+            inset: sprite_ui::Edges {
                 left: px(0.0).into(),
                 top: px(0.0).into(),
                 ..Default::default()
             },
-            size: gpui::Size {
+            size: sprite_ui::Size {
                 width: relative(1.0).into(),
                 height: relative(1.0).into(),
             },
             ..Default::default()
         };
-        (window.request_layout(style, [], cx), ())
+        (window.request_layout(style, &[]), ())
     }
 
     fn prepaint(
@@ -1453,7 +1456,7 @@ impl GridPaint {
         // left antialiased rather than snapped: snapping a curve to the pixel
         // grid is what makes one look like a staircase.
         box_outlines(&glyph, area, strokes, |outline| {
-            let mut path = gpui::Path::new(point(px(outline.start.0), px(outline.start.1)));
+            let mut path = sprite_ui::Path::new(point(px(outline.start.0), px(outline.start.1)));
             for step in &outline.steps {
                 match *step {
                     box_drawing::Step::Line(to) => path.line_to(point(px(to.0), px(to.1))),
@@ -1518,7 +1521,7 @@ impl GridPaint {
             CursorStyle::BlockHollow => outline(
                 Bounds::from_corners(point(left, top), point(right, bottom)),
                 drawn.cursor_paint,
-                gpui::BorderStyle::Solid,
+                sprite_ui::BorderStyle::Solid,
             ),
         };
         window.paint_quad(quad);

@@ -3,8 +3,11 @@ use super::*;
 
 fn workspace_running<'a>(
     script: &str,
-    cx: &'a mut gpui::TestAppContext,
-) -> (gpui::Entity<Workspace>, &'a mut gpui::VisualTestContext) {
+    cx: &'a mut sprite_ui::TestAppContext,
+) -> (
+    sprite_ui::Entity<Workspace>,
+    &'a mut sprite_ui::VisualTestContext,
+) {
     let script = script.to_owned();
     cx.add_window_view(move |window, cx| {
         let settings = crate::config::Settings::default();
@@ -18,8 +21,8 @@ fn workspace_running<'a>(
     })
 }
 
-#[gpui::test]
-fn a_pane_logs_its_first_output_once(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_pane_logs_its_first_output_once(cx: &mut sprite_ui::TestAppContext) {
     let ((), log) = capture_perf(|| {
         let (workspace, cx) =
             workspace_running("sleep 0.3; echo one; sleep 0.2; echo two; read release", cx);
@@ -66,8 +69,8 @@ fn a_pane_logs_its_first_output_once(cx: &mut gpui::TestAppContext) {
     assert!(elapsed >= 300, "{log}");
 }
 
-#[gpui::test]
-fn closing_a_pane_logs_how_long_its_cleanup_took(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn closing_a_pane_logs_how_long_its_cleanup_took(cx: &mut sprite_ui::TestAppContext) {
     let ((), log) = capture_perf(|| {
         let (workspace, cx) = workspace_running("read release", cx);
         cx.background_executor.allow_parking();
@@ -88,8 +91,8 @@ fn closing_a_pane_logs_how_long_its_cleanup_took(cx: &mut gpui::TestAppContext) 
     assert!(log.contains("pane closed elapsed_ms="), "{log}");
 }
 
-#[gpui::test]
-fn only_an_applied_reload_logs_its_duration(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn only_an_applied_reload_logs_its_duration(cx: &mut sprite_ui::TestAppContext) {
     let path = std::env::temp_dir().join(format!("sprite-perf-reload-{}.toml", std::process::id()));
     let ((), log) = capture_perf(|| {
         let (workspace, cx) = workspace_running("read release", cx);
@@ -108,8 +111,8 @@ fn only_an_applied_reload_logs_its_duration(cx: &mut gpui::TestAppContext) {
     assert!(log.contains("configuration reloaded elapsed_ms="), "{log}");
 }
 
-#[gpui::test]
-fn a_reload_logs_the_time_its_panes_take_to_follow_it(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_reload_logs_the_time_its_panes_take_to_follow_it(cx: &mut sprite_ui::TestAppContext) {
     let path = std::env::temp_dir().join(format!(
         "sprite-perf-reload-panes-{}.toml",
         std::process::id()
@@ -141,7 +144,10 @@ fn a_reload_logs_the_time_its_panes_take_to_follow_it(cx: &mut gpui::TestAppCont
 
 /// Asks the window to reload the way `sprite config reload` does, through
 /// its reload channel, and returns the answer.
-fn ask_to_reload(workspace: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> String {
+fn ask_to_reload(
+    workspace: &sprite_ui::Entity<Workspace>,
+    cx: &mut sprite_ui::VisualTestContext,
+) -> String {
     let sender = workspace.read_with(cx, |workspace, _| workspace.reload_sender.clone());
     let (answer, receive) = async_channel::bounded(1);
     let asker = std::thread::spawn(move || {
@@ -164,13 +170,13 @@ fn ask_to_reload(workspace: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestC
     report
 }
 
-fn beat(cx: &mut gpui::VisualTestContext, duration: std::time::Duration) {
+fn beat(cx: &mut sprite_ui::VisualTestContext, duration: std::time::Duration) {
     cx.executor().advance_clock(duration);
     cx.run_until_parked();
 }
 
-#[gpui::test]
-fn resources_are_sampled_when_panes_change_and_once_a_minute(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn resources_are_sampled_when_panes_change_and_once_a_minute(cx: &mut sprite_ui::TestAppContext) {
     let second = std::time::Duration::from_secs(1);
     let ((), log) = capture_perf(|| {
         let (workspace, cx) = workspace_running("read release", cx);
@@ -212,8 +218,8 @@ fn resources_are_sampled_when_panes_change_and_once_a_minute(cx: &mut gpui::Test
     }
 }
 
-#[gpui::test]
-fn the_default_level_records_no_performance_events(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn the_default_level_records_no_performance_events(cx: &mut sprite_ui::TestAppContext) {
     let ((), log) = capture_logs("sprite_app=warn", || {
         let (workspace, cx) = workspace_running("echo ready; read release", cx);
         beat(cx, std::time::Duration::from_secs(61));
@@ -222,8 +228,8 @@ fn the_default_level_records_no_performance_events(cx: &mut gpui::TestAppContext
     assert!(!log.contains("sprite_app::perf"), "{log}");
 }
 
-#[gpui::test]
-fn only_a_paint_over_the_threshold_is_logged(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn only_a_paint_over_the_threshold_is_logged(cx: &mut sprite_ui::TestAppContext) {
     let ((), log) = capture_perf(|| {
         let (workspace, cx) = workspace_running("echo ready; read release", cx);
         cx.run_until_parked();
@@ -262,8 +268,8 @@ fn only_a_paint_over_the_threshold_is_logged(cx: &mut gpui::TestAppContext) {
 /// A frame redraws only the panes that changed. One pane streaming output
 /// (an agent's status line, a build log) must not repaint every other pane's
 /// grid: before panes were cached, each of its updates redrew the whole window.
-#[gpui::test]
-fn a_change_in_one_pane_redraws_only_that_pane(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_change_in_one_pane_redraws_only_that_pane(cx: &mut sprite_ui::TestAppContext) {
     use super::test_support::{draw_workspace, terminal_view, test_workspace};
     use crate::terminal_view::RENDERED;
     let (workspace, cx) = test_workspace(cx);
@@ -285,11 +291,11 @@ fn a_change_in_one_pane_redraws_only_that_pane(cx: &mut gpui::TestAppContext) {
     draw_workspace(cx);
     // The test window may draw as soon as a view is notified, so the record
     // starts before the change and ends after a frame that is sure to run.
-    let frame_after = |changed: &gpui::Entity<crate::terminal_view::TerminalView>,
-                       cx: &mut gpui::VisualTestContext| {
+    let frame_after = |changed: &sprite_ui::Entity<crate::terminal_view::TerminalView>,
+                       cx: &mut sprite_ui::VisualTestContext| {
         RENDERED.with(|rendered| rendered.borrow_mut().clear());
         changed.update(cx, |_, cx| cx.notify());
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx));
         RENDERED.with(|rendered| rendered.take())
     };
 
@@ -315,38 +321,38 @@ struct CountedRow {
     renders: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
-impl gpui::Render for CountedRow {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+impl sprite_ui::Render for CountedRow {
+    fn render(&mut self, _: &mut Window, _: &mut sprite_ui::Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
-        gpui::div().size_full()
+        sprite_ui::div().size_full()
     }
 }
 
 /// A cached view standing in for a pane, holding one cached child view
 /// standing in for a row of its grid.
 struct CountedPane {
-    row: gpui::Entity<CountedRow>,
+    row: sprite_ui::Entity<CountedRow>,
 }
 
-impl gpui::Render for CountedPane {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        gpui::div().size_full().child(
-            gpui::AnyView::from(self.row.clone())
-                .cached(gpui::StyleRefinement::default().size_full()),
+impl sprite_ui::Render for CountedPane {
+    fn render(&mut self, _: &mut Window, _: &mut sprite_ui::Context<Self>) -> impl IntoElement {
+        sprite_ui::div().size_full().child(
+            sprite_ui::AnyView::from(self.row.clone())
+                .cached(sprite_ui::StyleRefinement::default().size_full()),
         )
     }
 }
 
 /// The window around the pane, as the workspace holds each pane.
 struct CountedWindow {
-    pane: gpui::Entity<CountedPane>,
+    pane: sprite_ui::Entity<CountedPane>,
 }
 
-impl gpui::Render for CountedWindow {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        gpui::div().size_full().child(
-            gpui::AnyView::from(self.pane.clone())
-                .cached(gpui::StyleRefinement::default().size_full()),
+impl sprite_ui::Render for CountedWindow {
+    fn render(&mut self, _: &mut Window, _: &mut sprite_ui::Context<Self>) -> impl IntoElement {
+        sprite_ui::div().size_full().child(
+            sprite_ui::AnyView::from(self.pane.clone())
+                .cached(sprite_ui::StyleRefinement::default().size_full()),
         )
     }
 }
@@ -358,8 +364,10 @@ impl gpui::Render for CountedWindow {
 /// (`AnyView::prepaint` sets `window.refreshing` for its subtree): every
 /// frame in which a pane's output changes would render every row view anyway.
 /// Rows are replayed inside the pane's own paint instead (#159).
-#[gpui::test]
-fn a_cached_view_inside_a_pane_that_renders_again_is_rendered_again(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_cached_view_inside_a_pane_that_renders_again_is_rendered_again(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     let renders = std::rc::Rc::new(std::cell::Cell::new(0));
     let row_renders = std::rc::Rc::clone(&renders);
     let (window, cx) = cx.add_window_view(move |_, cx| {
@@ -376,13 +384,13 @@ fn a_cached_view_inside_a_pane_that_renders_again_is_rendered_again(cx: &mut gpu
     // A refreshed frame renders everything, which is where caching starts.
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx);
     });
-    let frame_after = |notify: &dyn Fn(&mut gpui::VisualTestContext),
-                       cx: &mut gpui::VisualTestContext| {
+    let frame_after = |notify: &dyn Fn(&mut sprite_ui::VisualTestContext),
+                       cx: &mut sprite_ui::VisualTestContext| {
         renders.set(0);
         notify(cx);
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx));
         renders.get()
     };
 

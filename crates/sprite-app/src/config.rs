@@ -45,7 +45,7 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveSettings(pub Settings);
 
-impl gpui::Global for ActiveSettings {}
+impl sprite_ui::Global for ActiveSettings {}
 
 /// The text a terminal is mostly made of.
 #[derive(Clone, Debug, Default, PartialEq)]

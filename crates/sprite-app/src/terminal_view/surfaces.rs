@@ -6,9 +6,9 @@
 use super::input::{Shortcut, application_shortcut};
 use super::*;
 
-use gpui::prelude::*;
+use sprite_ui::prelude::*;
 
-use gpui::{
+use sprite_ui::{
     AnyElement, Bounds, Context, CursorStyle, ElementInputHandler, Entity, FocusHandle,
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     ScrollWheelEvent, SharedString, Size, Window, canvas, div, px, rgb,
@@ -36,12 +36,12 @@ fn panther_paws(color: u32) -> impl IntoElement {
         move |bounds, (), window, _| {
             let scale = f32::from(bounds.size.width) / 24.0;
             let at = |x: f32, y: f32| {
-                gpui::point(
+                sprite_ui::point(
                     bounds.origin.x + px(x * scale),
                     bounds.origin.y + px(y * scale),
                 )
             };
-            let mut path = gpui::PathBuilder::fill();
+            let mut path = sprite_ui::PathBuilder::fill();
             let k = 0.552_284_8;
             for (dx, dy) in [(0.0, 0.0), (10.0, 9.0)] {
                 for (x, y, rx, ry) in [
@@ -303,18 +303,18 @@ pub(super) struct HostedSurface {
     /// For an overlay: who had the keyboard before it opened, to give it back.
     previous_focus: Option<FocusHandle>,
     /// Keeps the focus and blur listeners alive for as long as the Surface.
-    _focus_events: [gpui::Subscription; 2],
+    _focus_events: [sprite_ui::Subscription; 2],
     /// Where this Surface's box landed in window coordinates, learned during
     /// paint: mouse positions arrive in window coordinates, and only the laid
     /// out element knows where it is. `None` until the first paint.
-    origin: Option<gpui::Point<Pixels>>,
+    origin: Option<sprite_ui::Point<Pixels>>,
     /// The button of a press this Surface itself saw, until its release: a
     /// drag or a release is reported only to the Surface the gesture started
     /// on, the way the terminal anchors its own drag on the press it saw.
     /// A selection dragged out of the terminal and across a dock therefore
     /// tells the dock nothing.
     pressed: Option<&'static str>,
-    definition_pointer: Option<(gpui::Point<Pixels>, bool)>,
+    definition_pointer: Option<(sprite_ui::Point<Pixels>, bool)>,
     /// Sub-cell wheel remainders, one per axis, so a trackpad's pixel deltas
     /// become whole cells exactly as they do for the terminal.
     wheel_rows: crate::grid::ScrollAccumulator,
@@ -369,7 +369,7 @@ impl HostedSurface {
         &self,
         rows: usize,
         room: &mut ReadRoom,
-        cx: &gpui::App,
+        cx: &sprite_ui::App,
     ) -> serde_json::Value {
         use serde_json::json;
         let mut value = self.control_info();
@@ -558,7 +558,7 @@ pub(super) struct DockDrag {
 }
 
 /// The pointer's position along the axis a dock on `side` resizes on.
-fn drag_axis(side: Side, position: gpui::Point<Pixels>) -> f32 {
+fn drag_axis(side: Side, position: sprite_ui::Point<Pixels>) -> f32 {
     match side {
         Side::Left | Side::Right => f32::from(position.x),
         Side::Bottom => f32::from(position.y),
@@ -589,7 +589,7 @@ fn footer_columns(
     height: Pixels,
     metrics: &crate::surface::render::GridMetrics,
 ) -> u16 {
-    let (cols, _) = crate::surface::render::cells_that_fit(gpui::size(width, height), metrics);
+    let (cols, _) = crate::surface::render::cells_that_fit(sprite_ui::size(width, height), metrics);
     cols.min(crate::surface::grid::MAX_COLS)
 }
 
@@ -703,7 +703,7 @@ mod fill_rows_tests {
 #[cfg(test)]
 mod dock_drag_tests {
     use super::{Side, drag_axis, dragged_size};
-    use gpui::{point, px};
+    use sprite_ui::{point, px};
 
     #[test]
     fn either_edge_changes_width_in_its_own_direction() {
@@ -816,7 +816,7 @@ impl TerminalView {
         &self,
         only: Option<u64>,
         lines: Option<usize>,
-        cx: &gpui::App,
+        cx: &sprite_ui::App,
     ) -> Option<Vec<serde_json::Value>> {
         let rows = lines.unwrap_or(500).min(crate::control::MAX_READ_ROWS);
         let mut room = ReadRoom {
@@ -914,7 +914,7 @@ impl TerminalView {
 
     fn move_dock_drag(
         &mut self,
-        position: gpui::Point<Pixels>,
+        position: sprite_ui::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1195,7 +1195,7 @@ impl TerminalView {
     fn update_definition_pointer(
         &mut self,
         id: SurfaceId,
-        position: gpui::Point<Pixels>,
+        position: sprite_ui::Point<Pixels>,
         platform: bool,
         cx: &mut Context<Self>,
     ) {
@@ -1214,7 +1214,7 @@ impl TerminalView {
     fn report_grid_mouse(
         &mut self,
         id: SurfaceId,
-        position: gpui::Point<Pixels>,
+        position: sprite_ui::Point<Pixels>,
         button: &str,
         action: &str,
         modifiers: &str,
@@ -1261,10 +1261,10 @@ impl TerminalView {
     fn report_footer_mouse(
         &mut self,
         id: SurfaceId,
-        position: gpui::Point<Pixels>,
+        position: sprite_ui::Point<Pixels>,
         left_width: f32,
         action: &str,
-        modifiers: &gpui::Modifiers,
+        modifiers: &sprite_ui::Modifiers,
     ) {
         let metrics = self.grid_metrics();
         let Some(surface) = self.surfaces.get_mut(|surface| surface.id == id) else {
@@ -1301,10 +1301,10 @@ impl TerminalView {
     fn report_grid_gesture(
         &mut self,
         id: SurfaceId,
-        position: gpui::Point<Pixels>,
+        position: sprite_ui::Point<Pixels>,
         button: &'static str,
         action: &'static str,
-        modifiers: &gpui::Modifiers,
+        modifiers: &sprite_ui::Modifiers,
     ) -> bool {
         let Some(surface) = self.surfaces.get_mut(|surface| surface.id == id) else {
             return false;
@@ -1333,8 +1333,8 @@ impl TerminalView {
         // with the finger in a grid whose rows share out a part-row.
         let metrics = surface.drawn_metrics(&metrics);
         let (dx, dy) = match event.delta {
-            gpui::ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
-            gpui::ScrollDelta::Lines(delta) => (
+            sprite_ui::ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+            sprite_ui::ScrollDelta::Lines(delta) => (
                 delta.x * f32::from(metrics.cells.width()),
                 delta.y * f32::from(metrics.cells.height()),
             ),
@@ -1411,7 +1411,7 @@ impl TerminalView {
     pub(super) fn native_tab_drag_move(
         &mut self,
         id: SurfaceId,
-        event: &gpui::DragMoveEvent<super::native_tabs::TabDrag>,
+        event: &sprite_ui::DragMoveEvent<super::native_tabs::TabDrag>,
         cx: &mut Context<Self>,
     ) {
         let drag = event.drag(cx);
@@ -1762,7 +1762,7 @@ impl TerminalView {
     }
 
     /// Notes which of the terminal and its Surfaces just gave up the keyboard.
-    pub(super) fn remember_keyboard(&mut self, blurred: &gpui::WeakFocusHandle) {
+    pub(super) fn remember_keyboard(&mut self, blurred: &sprite_ui::WeakFocusHandle) {
         self.keyboard_surface = self
             .surfaces
             .iter()
@@ -1855,15 +1855,15 @@ impl TerminalView {
         let dock_bounds = |side| match side {
             Side::Left => Bounds {
                 origin: point(px(0.0), px(0.0)),
-                size: gpui::size(px(docks.left), allocated.height),
+                size: sprite_ui::size(px(docks.left), allocated.height),
             },
             Side::Right => Bounds {
                 origin: point(allocated.width - px(docks.right), px(0.0)),
-                size: gpui::size(px(docks.right), allocated.height),
+                size: sprite_ui::size(px(docks.right), allocated.height),
             },
             Side::Bottom => Bounds {
                 origin: point(fill_shift, footer_swap.unwrap_or(fill_size.height)),
-                size: gpui::size(fill_size.width, px(docks.bottom)),
+                size: sprite_ui::size(fill_size.width, px(docks.bottom)),
             },
         };
         const SIDES: [Side; 3] = [Side::Left, Side::Right, Side::Bottom];
@@ -2023,7 +2023,7 @@ impl TerminalView {
                     .border_color(rgb(0x45484e))
                     .font_family(".SystemUIFont")
                     .text_size(px(12.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(sprite_ui::FontWeight::SEMIBOLD)
                     .text_color(rgb(if state.enabled { 0x73c991 } else { 0x9a9ea6 }))
                     .child(panther_paws(color))
                     .child("FOLLOW")
@@ -2205,8 +2205,8 @@ impl TerminalView {
                 let previews = markdown.render(
                     &grid.markdown,
                     surface.id,
-                    gpui::size(grid.cols(), grid.rows()),
-                    gpui::size(metrics.cells.width(), metrics.cells.height()),
+                    sprite_ui::size(grid.cols(), grid.rows()),
+                    sprite_ui::size(metrics.cells.width(), metrics.cells.height()),
                     px(grid_slack),
                     cx,
                 );
@@ -2218,7 +2218,7 @@ impl TerminalView {
                     Some(minimap.render(
                         &grid.minimap,
                         surface.id,
-                        gpui::size(px(minimap_width), map_height),
+                        sprite_ui::size(px(minimap_width), map_height),
                         metrics.cells.family(),
                         metrics.cells.height(),
                         cx,
@@ -2247,9 +2247,9 @@ impl TerminalView {
                             .text_size(px(14.0))
                             .line_height(metrics.cells.height())
                             .font_weight(if label.style.bold {
-                                gpui::FontWeight::BOLD
+                                sprite_ui::FontWeight::BOLD
                             } else {
-                                gpui::FontWeight::NORMAL
+                                sprite_ui::FontWeight::NORMAL
                             })
                             .text_color(rgb(crate::grid_paint::pack(foreground)))
                             .child(SharedString::from(label.text.clone()))
@@ -2351,7 +2351,7 @@ impl TerminalView {
                 window.handle_input(
                     &focus_for_input,
                     ElementInputHandler::new(
-                        gpui::Bounds {
+                        sprite_ui::Bounds {
                             origin: point(bounds.origin.x, bounds.origin.y + px(grid_top)),
                             size: Size {
                                 width: grid_size.width,
@@ -2784,8 +2784,8 @@ mod tests {
         assert_eq!(plan.dependents, vec![SurfaceId(8)]);
     }
 
-    #[gpui::test]
-    fn closing_a_list_window_releases_host_and_list_entities(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn closing_a_list_window_releases_host_and_list_entities(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -2833,9 +2833,9 @@ mod tests {
         assert!(list.upgrade().is_none());
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn legacy_svg_cache_follows_description_update_and_surface_close(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -2872,9 +2872,9 @@ mod tests {
         });
         let registry = TokenRegistry::new(&settings.colors);
         settle_fill_images(&host, cx, &registry);
-        let first = host.read_with(cx, |view, _| fill_image(view, &svg("blue")).unwrap().id);
+        let first = host.read_with(cx, |view, _| fill_image(view, &svg("blue")).unwrap().id());
         settle_fill_images(&host, cx, &registry);
-        let again = host.read_with(cx, |view, _| fill_image(view, &svg("blue")).unwrap().id);
+        let again = host.read_with(cx, |view, _| fill_image(view, &svg("blue")).unwrap().id());
         assert_eq!(first, again);
         host.update(cx, |view, cx| {
             view.update_surface(SurfaceId(2), document("red"), cx);
@@ -2884,7 +2884,7 @@ mod tests {
             );
         });
         settle_fill_images(&host, cx, &registry);
-        let replacement = host.read_with(cx, |view, _| fill_image(view, &svg("red")).unwrap().id);
+        let replacement = host.read_with(cx, |view, _| fill_image(view, &svg("red")).unwrap().id());
         assert_ne!(first, replacement);
         host.update_in(cx, |view, window, cx| {
             view.close_surface(SurfaceId(2), window, cx)
@@ -2894,9 +2894,9 @@ mod tests {
         drop(host);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn an_update_keeps_the_decode_of_an_unchanged_svg_and_decodes_a_changed_one_once(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -2941,7 +2941,7 @@ mod tests {
         // Draws the Surface as a frame does and lets its decodes finish, then
         // reports how many SVGs its cache has decoded in all and what it holds
         // for each colour.
-        let frame = |cx: &mut gpui::VisualTestContext, colors: &[&str]| {
+        let frame = |cx: &mut sprite_ui::VisualTestContext, colors: &[&str]| {
             settle_fill_images(&host, cx, &registry);
             host.read_with(cx, |view, _| {
                 let Body::Elements(elements) = &view.surfaces.fill.as_ref().unwrap().body else {
@@ -2997,9 +2997,9 @@ mod tests {
         drop(host);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn an_svg_is_decoded_off_the_ui_thread_and_its_view_told_when_it_is_ready(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -3031,7 +3031,7 @@ mod tests {
         let counter = notified.clone();
         let _observer =
             cx.update(|_, cx| cx.observe(&host, move |_, _| counter.set(counter.get() + 1)));
-        let drawn = |cx: &mut gpui::VisualTestContext| {
+        let drawn = |cx: &mut sprite_ui::VisualTestContext| {
             host.read_with(cx, |view, _| {
                 let Body::Elements(elements) = &view.surfaces.fill.as_ref().unwrap().body else {
                     panic!("expected elements")
@@ -3061,7 +3061,7 @@ mod tests {
 
     fn dispatch(
         host: &Entity<TerminalView>,
-        cx: &mut gpui::VisualTestContext,
+        cx: &mut sprite_ui::VisualTestContext,
         request: SurfaceRequest,
     ) {
         let handle: &dyn sprite_pane::PaneHandle<Request = SurfaceRequest> = host;
@@ -3079,7 +3079,7 @@ mod tests {
 
     fn open_request(
         host: &Entity<TerminalView>,
-        cx: &mut gpui::VisualTestContext,
+        cx: &mut sprite_ui::VisualTestContext,
         id: SurfaceId,
         open: Open,
     ) -> (Result<(), Refusal>, Peer) {
@@ -3124,10 +3124,10 @@ mod tests {
         }
     }
 
-    fn draw_test_window(cx: &mut gpui::VisualTestContext) {
+    fn draw_test_window(cx: &mut sprite_ui::VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
     }
 
@@ -3135,7 +3135,7 @@ mod tests {
     /// decodes that frame asked for, and lets them all finish.
     fn settle_fill_images(
         host: &Entity<TerminalView>,
-        cx: &mut gpui::VisualTestContext,
+        cx: &mut sprite_ui::VisualTestContext,
         registry: &TokenRegistry,
     ) {
         host.update(cx, |view, cx| {
@@ -3174,9 +3174,9 @@ mod tests {
             .collect()
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn clock_reconciles_dead_surface_without_closed_message_or_render(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -3207,7 +3207,7 @@ mod tests {
             },
         );
         assert_eq!(answer.try_recv().unwrap(), Ok(()));
-        let allocated = gpui::size(px(800.0), px(600.0));
+        let allocated = sprite_ui::size(px(800.0), px(600.0));
         host.update_in(cx, |host, window, _| {
             assert!(
                 host.surfaces
@@ -3242,9 +3242,9 @@ mod tests {
     /// so the per-render owner check never runs for it. The window's clock
     /// checks too: a Surface whose owner no longer holds the terminal closes
     /// on the next beat even while the pane stays silent.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn clock_closes_an_owned_surface_whose_owner_is_gone_without_a_render(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -3355,9 +3355,9 @@ mod tests {
     }
 
     fn drag_native_tab(
-        cx: &mut gpui::VisualTestContext,
-        start: gpui::Point<Pixels>,
-        end: gpui::Point<Pixels>,
+        cx: &mut sprite_ui::VisualTestContext,
+        start: sprite_ui::Point<Pixels>,
+        end: sprite_ui::Point<Pixels>,
     ) {
         cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
         cx.simulate_mouse_move(
@@ -3370,9 +3370,9 @@ mod tests {
         cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_tabs_drag_reorders_without_selecting_closing_or_grid_input(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -3380,6 +3380,7 @@ mod tests {
         let (host, cx) = cx.add_window_view(|window, cx| {
             TerminalView::failed("test".into(), ".SystemUIFont".into(), window, cx)
         });
+        cx.deactivate_window();
         let id = SurfaceId(996);
         let pane = crate::pane_tree::PaneId(1);
         let (answer, mut peer) = open_request(
@@ -3518,8 +3519,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn native_tabs_reserve_space_route_clicks_and_hide(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn native_tabs_reserve_space_route_clicks_and_hide(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -3679,7 +3680,7 @@ mod tests {
         events(&mut peer);
         cx.simulate_event(ScrollWheelEvent {
             position: point(viewport.left() + px(40.0), viewport.top() + px(15.0)),
-            delta: gpui::ScrollDelta::Pixels(point(px(100.0), px(0.0))),
+            delta: sprite_ui::ScrollDelta::Pixels(point(px(100.0), px(0.0))),
             ..Default::default()
         });
         draw_test_window(cx);
@@ -3721,24 +3722,26 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn native_commits_and_key_fallback_follow_surface_focus(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn native_commits_and_key_fallback_follow_surface_focus(cx: &mut sprite_ui::TestAppContext) {
         native_surface_trace(
             cx,
             serde_json::json!({"version":1,"root":{"kind":"grid","cols":20,"rows":10}}),
         );
     }
 
-    #[gpui::test]
-    fn element_surface_native_commits_and_fallback_follow_focus(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn element_surface_native_commits_and_fallback_follow_focus(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         native_surface_trace(
             cx,
             serde_json::json!({"version":1,"root":{"kind":"text","text":"probe"}}),
         );
     }
 
-    #[gpui::test]
-    fn grid_surface_receives_copy_shortcut(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn grid_surface_receives_copy_shortcut(cx: &mut sprite_ui::TestAppContext) {
         surface_copy_trace(
             cx,
             serde_json::json!({"version": 1, "root": {"kind": "grid", "cols": 20, "rows": 10}}),
@@ -3746,8 +3749,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn element_surface_keeps_copy_shortcut_consumed(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn element_surface_keeps_copy_shortcut_consumed(cx: &mut sprite_ui::TestAppContext) {
         surface_copy_trace(
             cx,
             serde_json::json!({"version": 1, "root": {"kind": "text", "text": "probe"}}),
@@ -3756,7 +3759,7 @@ mod tests {
     }
 
     fn surface_copy_trace(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
         description: serde_json::Value,
         expected_inputs: usize,
     ) {
@@ -3777,10 +3780,10 @@ mod tests {
         events(&mut peer);
         cx.update(|window, cx| {
             window.dispatch_keystroke(
-                gpui::Keystroke {
+                sprite_ui::Keystroke {
                     key: "c".into(),
                     key_char: None,
-                    modifiers: gpui::Modifiers {
+                    modifiers: sprite_ui::Modifiers {
                         platform: true,
                         ..Default::default()
                     },
@@ -3807,8 +3810,8 @@ mod tests {
         }
     }
 
-    fn native_surface_trace(cx: &mut gpui::TestAppContext, description: serde_json::Value) {
-        use gpui::{ElementInputHandler, InputHandler, Keystroke};
+    fn native_surface_trace(cx: &mut sprite_ui::TestAppContext, description: serde_json::Value) {
+        use sprite_ui::{ElementInputHandler, InputHandler, Keystroke};
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -3834,7 +3837,7 @@ mod tests {
                 cx,
             );
         });
-        let mut handler = ElementInputHandler::new(gpui::Bounds::default(), host.clone());
+        let mut handler = ElementInputHandler::new(sprite_ui::Bounds::default(), host.clone());
         cx.update(|window, cx| {
             handler.replace_text_in_range(None, "a", window, cx);
             handler.replace_text_in_range(None, "日本", window, cx);
@@ -3856,7 +3859,7 @@ mod tests {
         assert!(inputs[1].get("key").is_none());
         assert_eq!(inputs[2]["text"], "日本");
         assert_eq!(inputs[3]["text"], "😀");
-        cx.simulate_event(gpui::KeyDownEvent {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
             keystroke: Keystroke {
                 key: "b".into(),
                 key_char: Some("b".into()),
@@ -3906,9 +3909,9 @@ mod tests {
         drop(host);
     }
 
-    #[gpui::test]
-    fn surface_font_geometry_drives_resize_click_wheel_and_ime(cx: &mut gpui::TestAppContext) {
-        use gpui::{Bounds, EntityInputHandler};
+    #[sprite_ui::test]
+    fn surface_font_geometry_drives_resize_click_wheel_and_ime(cx: &mut sprite_ui::TestAppContext) {
+        use sprite_ui::{Bounds, EntityInputHandler};
         let mut settings = crate::config::Settings::parse_candidate(
             "[font]\nsize = 12\n[surface_font]\nsize = 24\nline_height = 1.5\n",
         )
@@ -3980,14 +3983,14 @@ mod tests {
             assert_eq!(origin.y, px(35.0), "the grid starts under the tabs");
             let expected = Bounds {
                 origin: origin + point(cells.width() * 3.0, cells.height() * 2.0),
-                size: gpui::size(cells.width(), cells.height()),
+                size: sprite_ui::size(cells.width(), cells.height()),
             };
             let bounds = host
                 .bounds_for_range(
                     0..0,
                     Bounds {
                         origin,
-                        size: gpui::size(px(1000.0), px(1000.0)),
+                        size: sprite_ui::size(px(1000.0), px(1000.0)),
                     },
                     window,
                     cx,
@@ -4014,7 +4017,7 @@ mod tests {
         // One drawn row of a trackpad's travel is one row of scrolling.
         cx.simulate_event(ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.0), row)),
+            delta: sprite_ui::ScrollDelta::Pixels(point(px(0.0), row)),
             ..Default::default()
         });
         let mouse: Vec<_> = events(&mut peer)
@@ -4048,9 +4051,9 @@ mod tests {
     /// the height they were drawn at, but only for the font they were drawn
     /// in: after the font changes, rows are drawn at the new font's height,
     /// not stretched to the old one's.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_new_font_draws_rows_at_its_own_height_before_the_resize_is_answered(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let mut settings = crate::config::Settings::parse_candidate(
             "[surface_font]\nsize = 24\nline_height = 1.5\n",
@@ -4079,7 +4082,7 @@ mod tests {
                 {"type":"tabs","revision":1,"active":"a","items":[{"id":"a","label":"alpha.rs"}]}
             )).unwrap(), cx);
         });
-        cx.simulate_resize(gpui::size(px(800.0), px(613.0)));
+        cx.simulate_resize(sprite_ui::size(px(800.0), px(613.0)));
         draw_test_window(cx);
         let (cols, rows) = host.read_with(cx, |host, _| {
             host.surfaces
@@ -4128,9 +4131,11 @@ mod tests {
     /// among the rows instead of shown as a band above the first one. What
     /// the rows are drawn at is what a click, the cursor, and an input
     /// method's panel are measured against.
-    #[gpui::test]
-    fn a_native_editor_grid_fills_its_box_at_any_font_and_height(cx: &mut gpui::TestAppContext) {
-        use gpui::{Bounds, EntityInputHandler};
+    #[sprite_ui::test]
+    fn a_native_editor_grid_fills_its_box_at_any_font_and_height(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
+        use sprite_ui::{Bounds, EntityInputHandler};
         const TABS: f32 = 35.0;
         let parsed = |size: f32, line_height: f32| {
             crate::config::Settings::parse_candidate(&format!(
@@ -4178,7 +4183,7 @@ mod tests {
             });
             for height in [600.0, 613.0, 701.0] {
                 let case = format!("{size}px at {line_height} in a {height}px pane");
-                cx.simulate_resize(gpui::size(px(800.0), px(height)));
+                cx.simulate_resize(sprite_ui::size(px(800.0), px(height)));
                 draw_test_window(cx);
                 // The program answers the size it was told, as Neovim does.
                 let (cols, rows) = host.read_with(cx, |host, _| {
@@ -4217,7 +4222,7 @@ mod tests {
                 // The cursor's cell, which an input method's panel is put
                 // beside, is the row as drawn: the first touches the tabs and
                 // the last touches the bottom edge.
-                let cursor_cell = |row: u16, cx: &mut gpui::VisualTestContext| {
+                let cursor_cell = |row: u16, cx: &mut sprite_ui::VisualTestContext| {
                     host.update_in(cx, |host, window, cx| {
                         host.grid_operations(
                             id,
@@ -4231,7 +4236,7 @@ mod tests {
                             0..0,
                             Bounds {
                                 origin,
-                                size: gpui::size(px(800.0), px(bottom)),
+                                size: sprite_ui::size(px(800.0), px(bottom)),
                             },
                             window,
                             cx,
@@ -4283,9 +4288,9 @@ mod tests {
         cx.update(|window, _| window.remove_window());
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn definition_pointer_tracks_stationary_modifiers_outside_grid_focus(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -4329,13 +4334,14 @@ mod tests {
         });
         draw_test_window(cx);
         let position = host.read_with(cx, |host, _| {
-            host.surfaces.fill.as_ref().unwrap().origin.unwrap() + gpui::point(px(1.0), px(1.0))
+            host.surfaces.fill.as_ref().unwrap().origin.unwrap()
+                + sprite_ui::point(px(1.0), px(1.0))
         });
         cx.simulate_event(MouseMoveEvent {
             position,
             ..Default::default()
         });
-        cx.simulate_modifiers_change(gpui::Modifiers {
+        cx.simulate_modifiers_change(sprite_ui::Modifiers {
             platform: true,
             ..Default::default()
         });
@@ -4346,7 +4352,7 @@ mod tests {
                 .unwrap()
                 .definition_pointer_active(&host.grid_metrics())
         }));
-        cx.simulate_modifiers_change(gpui::Modifiers::default());
+        cx.simulate_modifiers_change(sprite_ui::Modifiers::default());
         assert!(!host.read_with(cx, |host, _| {
             host.surfaces
                 .fill
@@ -4358,7 +4364,7 @@ mod tests {
             let metrics = host.grid_metrics();
             let surface = host.surfaces.fill.as_mut().unwrap();
             let origin = surface.origin.unwrap();
-            surface.definition_pointer = Some((origin - gpui::point(px(0.0), px(1.0)), true));
+            surface.definition_pointer = Some((origin - sprite_ui::point(px(0.0), px(1.0)), true));
             assert!(
                 !surface.definition_pointer_active(&metrics),
                 "top slack is not a symbol"
@@ -4367,8 +4373,8 @@ mod tests {
         cx.update(|window, _| window.remove_window());
     }
 
-    #[gpui::test]
-    fn surface_wheel_syscall_probe(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn surface_wheel_syscall_probe(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -4385,13 +4391,13 @@ mod tests {
         );
         assert_eq!(answer, Ok(()));
         host.update(cx, |host, _| {
-            host.surfaces.fill.as_mut().unwrap().origin = Some(gpui::point(px(0.0), px(0.0)));
+            host.surfaces.fill.as_mut().unwrap().origin = Some(sprite_ui::point(px(0.0), px(0.0)));
             eprintln!("SURFACE_GESTURE_BEGIN");
             host.report_grid_wheel(
                 SurfaceId(987),
                 &ScrollWheelEvent {
-                    position: gpui::point(px(1.0), px(1.0)),
-                    delta: gpui::ScrollDelta::Lines(gpui::point(2.0, 3.0)),
+                    position: sprite_ui::point(px(1.0), px(1.0)),
+                    delta: sprite_ui::ScrollDelta::Lines(sprite_ui::point(2.0, 3.0)),
                     ..Default::default()
                 },
             );
@@ -4406,9 +4412,9 @@ mod tests {
         drop(host);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn surface_resize_events_dedupe_pixels_and_track_cell_metric_changes(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -4435,7 +4441,7 @@ mod tests {
                 let surface = host.surfaces.fill.as_mut().unwrap();
                 let _ = TerminalView::surface_element(
                     surface,
-                    gpui::size(px(width), px(160.0)),
+                    sprite_ui::size(px(width), px(160.0)),
                     px(width),
                     &registry,
                     &metrics,
@@ -4460,9 +4466,9 @@ mod tests {
         drop(host);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_huge_finite_grid_wheel_stops_at_backpressure_with_bounded_storage(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -4480,13 +4486,13 @@ mod tests {
         );
         assert_eq!(answer, Ok(()));
         host.update(cx, |host, _| {
-            host.surfaces.fill.as_mut().unwrap().origin = Some(gpui::point(px(0.0), px(0.0)));
+            host.surfaces.fill.as_mut().unwrap().origin = Some(sprite_ui::point(px(0.0), px(0.0)));
             let started = std::time::Instant::now();
             host.report_grid_wheel(
                 SurfaceId(989),
                 &ScrollWheelEvent {
-                    position: gpui::point(px(1.0), px(1.0)),
-                    delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 1_000_000_000.0)),
+                    position: sprite_ui::point(px(1.0), px(1.0)),
+                    delta: sprite_ui::ScrollDelta::Lines(sprite_ui::point(0.0, 1_000_000_000.0)),
                     ..Default::default()
                 },
             );
@@ -4502,8 +4508,8 @@ mod tests {
         drop(host);
     }
 
-    #[gpui::test]
-    fn surface_list_100k_virtualization_probe(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn surface_list_100k_virtualization_probe(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -4574,9 +4580,9 @@ mod tests {
         drop(host);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_row_inserted_above_between_press_and_release_does_not_take_the_click(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         fn list_clicks(peer: &mut Peer) -> Vec<serde_json::Value> {
             events(peer)
@@ -4639,7 +4645,7 @@ mod tests {
         let row_height = fixture["description"]["root"]["row_height"]
             .as_f64()
             .unwrap() as f32;
-        let on_b = gpui::point(
+        let on_b = sprite_ui::point(
             viewport.origin.x + px(40.0),
             viewport.origin.y + px(row_height * 1.5),
         );
@@ -4647,8 +4653,8 @@ mod tests {
 
         // With nothing in between, a press and release on b is a click on
         // b: the harness does deliver row clicks.
-        cx.simulate_mouse_down(on_b, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(on_b, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(on_b, MouseButton::Left, sprite_ui::Modifiers::default());
+        cx.simulate_mouse_up(on_b, MouseButton::Left, sprite_ui::Modifiers::default());
         let control = list_clicks(&mut peer);
         assert_eq!(control.len(), 1, "{control:?}");
         assert_eq!(control[0]["id"], "b");
@@ -4656,7 +4662,7 @@ mod tests {
         // A row arrives above b between press and release, so the pointer
         // now rests on the newcomer. The press belonged to b; the release
         // must not become a click on another row.
-        cx.simulate_mouse_down(on_b, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(on_b, MouseButton::Left, sprite_ui::Modifiers::default());
         dispatch(
             &host,
             cx,
@@ -4667,7 +4673,7 @@ mod tests {
             },
         );
         draw_test_window(cx);
-        cx.simulate_mouse_up(on_b, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(on_b, MouseButton::Left, sprite_ui::Modifiers::default());
         let moved = list_clicks(&mut peer);
         assert!(
             moved.iter().all(|click| click["id"] == "b"),
@@ -4680,9 +4686,9 @@ mod tests {
     /// A source-control list: a commit box and button taller than the rows
     /// beneath them, rows with status letters and hover actions, and headers
     /// with icon buttons. Each control reports itself and nothing else.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn decorated_rows_of_mixed_height_draw_and_report_their_own_clicks(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         fn list_events(peer: &mut Peer) -> Vec<serde_json::Value> {
             events(peer)
@@ -4749,9 +4755,10 @@ mod tests {
         let left = viewport.origin.x;
         let right = viewport.origin.x + viewport.size.width;
         let top = viewport.origin.y;
-        let none = gpui::Modifiers::default();
+        let none = sprite_ui::Modifiers::default();
         list_events(&mut peer);
-        let mut press = |cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+        let mut press = |cx: &mut sprite_ui::VisualTestContext,
+                         at: sprite_ui::Point<sprite_ui::Pixels>| {
             cx.simulate_mouse_move(at, None, none);
             draw_test_window(cx);
             cx.simulate_mouse_down(at, MouseButton::Left, none);
@@ -4761,23 +4768,23 @@ mod tests {
         };
 
         // Rows: message 0..36, commit 36..72, then 22-pixel rows from 72.
-        let commit = press(cx, gpui::point(left + px(60.0), top + px(54.0)));
+        let commit = press(cx, sprite_ui::point(left + px(60.0), top + px(54.0)));
         assert_eq!(commit.len(), 1, "{commit:?}");
         assert_eq!(commit[0]["type"], "list_click");
         assert_eq!(commit[0]["id"], "commit");
 
-        let menu = press(cx, gpui::point(right - px(24.0), top + px(54.0)));
+        let menu = press(cx, sprite_ui::point(right - px(24.0), top + px(54.0)));
         assert_eq!(menu.len(), 1, "{menu:?}");
         assert_eq!(menu[0]["type"], "list_action");
         assert_eq!(menu[0]["action"], "commit-menu");
         assert_eq!(menu[0]["row"], "commit");
 
-        let file = press(cx, gpui::point(left + px(60.0), top + px(149.0)));
+        let file = press(cx, sprite_ui::point(left + px(60.0), top + px(149.0)));
         assert_eq!(file.len(), 1, "{file:?}");
         assert_eq!(file[0]["id"], "changes/old.json");
 
         // The row's last action sits just left of its status letter.
-        let stage = press(cx, gpui::point(right - px(47.0), top + px(149.0)));
+        let stage = press(cx, sprite_ui::point(right - px(47.0), top + px(149.0)));
         assert_eq!(stage.len(), 1, "{stage:?}");
         assert_eq!(stage[0]["type"], "list_action");
         assert_eq!(stage[0]["action"], "stage");
@@ -4785,12 +4792,12 @@ mod tests {
 
         // The section header is the 22 pixels above the rows; its last icon
         // button acts without also toggling the section.
-        let refresh = press(cx, gpui::point(right - px(18.0), top - px(11.0)));
+        let refresh = press(cx, sprite_ui::point(right - px(18.0), top - px(11.0)));
         assert_eq!(refresh.len(), 1, "{refresh:?}");
         assert_eq!(refresh[0]["action"], "refresh");
         assert!(refresh[0].get("row").is_none());
 
-        let toggle = press(cx, gpui::point(left + px(60.0), top - px(11.0)));
+        let toggle = press(cx, sprite_ui::point(left + px(60.0), top - px(11.0)));
         assert_eq!(toggle.len(), 1, "{toggle:?}");
         assert_eq!(toggle[0]["action"], "section-toggle");
 
@@ -4801,9 +4808,9 @@ mod tests {
     /// The same guarantee for an element Surface's clickable elements: a
     /// press on one is never released as a click on whatever the update put
     /// under the pointer in its place.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn an_element_inserted_between_press_and_release_does_not_take_the_click(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         fn clicks(peer: &mut Peer) -> Vec<serde_json::Value> {
             events(peer)
@@ -4837,16 +4844,16 @@ mod tests {
         // Three fifths across: on b while there are two, and on the newcomer
         // once a third arrives between them.
         let viewport = cx.update(|window, _| window.viewport_size());
-        let on_b = gpui::point(viewport.width * 0.6, viewport.height * 0.5);
+        let on_b = sprite_ui::point(viewport.width * 0.6, viewport.height * 0.5);
         clicks(&mut peer);
 
-        cx.simulate_mouse_down(on_b, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(on_b, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(on_b, MouseButton::Left, sprite_ui::Modifiers::default());
+        cx.simulate_mouse_up(on_b, MouseButton::Left, sprite_ui::Modifiers::default());
         let control = clicks(&mut peer);
         assert_eq!(control.len(), 1, "{control:?}");
         assert_eq!(control[0]["name"], "b");
 
-        cx.simulate_mouse_down(on_b, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(on_b, MouseButton::Left, sprite_ui::Modifiers::default());
         dispatch(
             &host,
             cx,
@@ -4857,7 +4864,7 @@ mod tests {
             },
         );
         draw_test_window(cx);
-        cx.simulate_mouse_up(on_b, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(on_b, MouseButton::Left, sprite_ui::Modifiers::default());
         let moved = clicks(&mut peer);
         assert!(
             moved.iter().all(|click| click["name"] == "b"),
@@ -4867,8 +4874,8 @@ mod tests {
         drop(host);
     }
 
-    #[gpui::test]
-    fn element_update_refuses_grid_and_preserves_text(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn element_update_refuses_grid_and_preserves_text(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -4914,8 +4921,10 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn pane_handle_routes_terminal_surface_verbs_and_ordered_events(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn pane_handle_routes_terminal_surface_verbs_and_ordered_events(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -4932,7 +4941,7 @@ mod tests {
         cx.update(|window, cx| {
             window.focus(&host.read(cx).focus);
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         let pane = crate::pane_tree::PaneId(1);
         let (reply, receiver) = std::sync::mpsc::sync_channel(1);
@@ -5126,8 +5135,10 @@ mod tests {
         assert!(list.upgrade().is_none());
     }
 
-    #[gpui::test]
-    fn pane_handle_preserves_live_owner_checks_and_ended_refusals(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn pane_handle_preserves_live_owner_checks_and_ended_refusals(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -5266,15 +5277,15 @@ mod tests {
         cx.update(|window, _| window.remove_window());
         drop(host);
     }
-    #[gpui::test]
-    fn native_footer_spans_minimap_and_keeps_editor_width(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn native_footer_spans_minimap_and_keeps_editor_width(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
         let (host, cx) = cx.add_window_view(|window, cx| {
             TerminalView::failed("test".into(), ".SystemUIFont".into(), window, cx)
         });
-        cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
+        cx.simulate_resize(sprite_ui::size(px(640.0), px(480.0)));
         let id = SurfaceId(992);
         let pane = crate::pane_tree::PaneId(1);
         let (answer, mut peer) = open_request(
@@ -5447,9 +5458,9 @@ mod tests {
     /// told fewer rows, everything the fill places from its own height ends
     /// above the dock, the mouse still finds the cell it is over, and closing
     /// the dock gives the rows back.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_bottom_dock_shortens_the_fill_and_closing_it_returns_the_rows(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -5457,7 +5468,7 @@ mod tests {
         let (host, cx) = cx.add_window_view(|window, cx| {
             TerminalView::failed("test".into(), ".SystemUIFont".into(), window, cx)
         });
-        cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
+        cx.simulate_resize(sprite_ui::size(px(640.0), px(480.0)));
         let id = SurfaceId(970);
         let dock_id = SurfaceId(971);
         let pane = crate::pane_tree::PaneId(1);
@@ -5570,7 +5581,7 @@ mod tests {
             .debug_bounds("dock-bottom-971")
             .expect("the dock is painted");
         assert_eq!(dock.left(), px(0.0));
-        assert_eq!(dock.size, gpui::size(px(640.0), px(120.0)));
+        assert_eq!(dock.size, sprite_ui::size(px(640.0), px(120.0)));
         let footer = cx
             .debug_bounds("grid-footer-970")
             .expect("footer is painted");
@@ -5587,7 +5598,7 @@ mod tests {
             let origin = surface.origin.unwrap();
             // The rows are as tall as the fill drew them.
             let cell = surface.drawn_metrics(&host.grid_metrics()).cells;
-            let cell = gpui::size(cell.width(), cell.height());
+            let cell = sprite_ui::size(cell.width(), cell.height());
             // Laid out on whole device pixels, so within half of one.
             let row_top = origin.y + cell.height * f32::from(rows - 1);
             assert!(
@@ -5638,7 +5649,7 @@ mod tests {
         host.read_with(cx, |host, _| {
             assert!(host.surfaces.bottom.is_none());
             assert_eq!(
-                host.dock_strips(gpui::size(px(640.0), px(480.0))),
+                host.dock_strips(sprite_ui::size(px(640.0), px(480.0))),
                 DockStrips::default()
             );
         });
@@ -5650,9 +5661,9 @@ mod tests {
     /// dock. The trade also outlasts the moment between the client's resize
     /// and the footer it sends for the new size, so the dock does not drop a
     /// row and come back up while the grid changes height.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_resizable_bottom_dock_keeps_its_handle_and_row_beside_a_footer(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -5697,7 +5708,7 @@ mod tests {
                 .and_then(|title| title.parse::<u32>().ok())
                 .expect("the owner's pid is the title")
         });
-        cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
+        cx.simulate_resize(sprite_ui::size(px(640.0), px(480.0)));
         let id = SurfaceId(980);
         let dock_id = SurfaceId(981);
         let pane = crate::pane_tree::PaneId(1);
@@ -5859,8 +5870,8 @@ mod tests {
     /// The limit a side dock has on width, a bottom dock has on height: what
     /// it asked for, at most half the pane, and the request survives a pane
     /// that was briefly too short for it.
-    #[gpui::test]
-    fn a_bottom_dock_is_given_at_most_half_the_panes_height(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_bottom_dock_is_given_at_most_half_the_panes_height(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -5878,7 +5889,7 @@ mod tests {
         let (answer, _peer) = open_request(&host, cx, SurfaceId(973), open);
         assert_eq!(answer, Ok(()));
         host.read_with(cx, |host, _| {
-            let strips = |height: f32| host.dock_strips(gpui::size(px(800.0), px(height)));
+            let strips = |height: f32| host.dock_strips(sprite_ui::size(px(800.0), px(height)));
             assert_eq!(strips(600.0).bottom, 200.0);
             assert_eq!(strips(300.0).bottom, 150.0);
             assert_eq!(strips(600.0).bottom, 200.0);
@@ -5888,14 +5899,14 @@ mod tests {
 
     /// With no fill, the terminal's own grid is what the bottom dock shortens:
     /// its session is resized to fewer rows, and gets them back on close.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_bottom_dock_takes_rows_from_the_terminal_grid_and_returns_them(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
-        let allocated = gpui::size(px(800.0), px(600.0));
+        let allocated = sprite_ui::size(px(800.0), px(600.0));
         let (host, cx) = cx.add_window_view(|window, cx| {
             let (sender, _receiver) = async_channel::unbounded();
             TerminalView::new_allocated(
@@ -5957,8 +5968,10 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn native_minimap_reserves_columns_and_routes_one_hunk_click(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn native_minimap_reserves_columns_and_routes_one_hunk_click(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -6045,7 +6058,7 @@ mod tests {
             ] {
                 let _ = TerminalView::surface_element(
                     surface,
-                    gpui::size(px(width), px(355.0)),
+                    sprite_ui::size(px(width), px(355.0)),
                     px(width),
                     &registry,
                     &metrics,
@@ -6077,9 +6090,9 @@ mod tests {
         assert_eq!(hidden.1, before.1 - 35);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_minimap_drag_survives_state_and_stops_for_source_staging(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -6097,7 +6110,7 @@ mod tests {
                 serde_json::json!({"version":1,"root":{"kind":"grid","cols":80,"rows":24}}),
             ),
         );
-        let send = |value: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+        let send = |value: serde_json::Value, cx: &mut sprite_ui::VisualTestContext| {
             dispatch(
                 &host,
                 cx,
@@ -6152,8 +6165,8 @@ mod tests {
         assert_eq!(scroll.last().unwrap()["topline"], 971);
         assert_eq!(scroll.last().unwrap()["revision"], 8);
         assert!(!actions.iter().any(|e| e["type"] == "mouse"), "{actions:?}");
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
+            keystroke: sprite_ui::Keystroke {
                 key: "up".into(),
                 key_char: None,
                 modifiers: Default::default(),
@@ -6166,7 +6179,7 @@ mod tests {
         for _ in 0..3 {
             cx.simulate_event(ScrollWheelEvent {
                 position: start,
-                delta: gpui::ScrollDelta::Pixels(point(px(0.0), wheel_height * -2.0)),
+                delta: sprite_ui::ScrollDelta::Pixels(point(px(0.0), wheel_height * -2.0)),
                 ..Default::default()
             });
         }
@@ -6187,10 +6200,10 @@ mod tests {
             .unwrap();
         assert_eq!(last["topline"], 16);
         let ack16 = last["action_id"].as_u64().unwrap();
-        let wheel_step = |cx: &mut gpui::VisualTestContext| {
+        let wheel_step = |cx: &mut sprite_ui::VisualTestContext| {
             cx.simulate_event(ScrollWheelEvent {
                 position: start,
-                delta: gpui::ScrollDelta::Pixels(point(px(0.0), wheel_height * -2.0)),
+                delta: sprite_ui::ScrollDelta::Pixels(point(px(0.0), wheel_height * -2.0)),
                 ..Default::default()
             })
         };
@@ -6260,8 +6273,8 @@ mod tests {
                 .any(|e| e["type"] == "minimap_action")
         );
     }
-    #[gpui::test]
-    fn native_minimap_press_focuses_editor_and_routes_next_key(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn native_minimap_press_focuses_editor_and_routes_next_key(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
@@ -6322,11 +6335,11 @@ mod tests {
         let wheel_height = host.read_with(cx, |h, _| h.grid_metrics().cells.height());
         cx.simulate_event(ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.0), wheel_height * -2.0)),
+            delta: sprite_ui::ScrollDelta::Pixels(point(px(0.0), wheel_height * -2.0)),
             ..Default::default()
         });
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
+            keystroke: sprite_ui::Keystroke {
                 key: "a".into(),
                 key_char: Some("a".into()),
                 modifiers: Default::default(),
@@ -6367,15 +6380,15 @@ mod tests {
         assert!(!dock.iter().any(|e| e["type"] == "input"), "{dock:?}");
     }
 
-    #[gpui::test]
-    fn native_minimap_tall_warm_frame_reuses_visible_shapes(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn native_minimap_tall_warm_frame_reuses_visible_shapes(cx: &mut sprite_ui::TestAppContext) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
         cx.set_global(TokenRegistry::new(&settings.colors));
         let (host, cx) = cx.add_window_view(|w, c| {
             TerminalView::failed("test".into(), ".SystemUIFont".into(), w, c)
         });
-        cx.simulate_resize(gpui::size(px(900.0), px(4200.0)));
+        cx.simulate_resize(sprite_ui::size(px(900.0), px(4200.0)));
         let id = SurfaceId(997);
         let pane = crate::pane_tree::PaneId(1);
         let (_, _peer) = open_request(
@@ -6386,7 +6399,7 @@ mod tests {
                 serde_json::json!({"version":1,"root":{"kind":"grid","cols":80,"rows":24}}),
             ),
         );
-        let send = |value: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+        let send = |value: serde_json::Value, cx: &mut sprite_ui::VisualTestContext| {
             dispatch(
                 &host,
                 cx,
@@ -6412,7 +6425,7 @@ mod tests {
             cx,
         );
         draw_test_window(cx);
-        let shaped = |cx: &mut gpui::VisualTestContext| {
+        let shaped = |cx: &mut sprite_ui::VisualTestContext| {
             host.read_with(cx, |h, _| {
                 let Body::Grid { minimap, .. } = &h.surfaces.fill.as_ref().unwrap().body else {
                     panic!("grid")
@@ -6429,9 +6442,9 @@ mod tests {
             "an unchanged visible window must not reshape cached rows"
         );
     }
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_grid_mouse_preserves_multiple_clicks_and_keyboard_modifiers(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -6462,7 +6475,7 @@ mod tests {
                 (4, false, "4"),
                 (2, true, "C-S-A-D-2"),
             ] {
-                let modifiers = gpui::Modifiers {
+                let modifiers = sprite_ui::Modifiers {
                     control: modified,
                     shift: modified,
                     alt: modified,
@@ -6505,14 +6518,16 @@ mod tests {
             }
         }
     }
-    #[gpui::test]
-    fn native_markdown_hides_source_when_focus_moves_between_panes(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn native_markdown_hides_source_when_focus_moves_between_panes(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         use crate::workspace::test_support::{draw_workspace, terminal_view, test_workspace};
         use serde_json::json;
 
-        gpui::ink_test_glyphs(true);
+        sprite_ui::ink_test_glyphs(true);
         let (workspace, cx) = test_workspace(cx);
-        cx.simulate_resize(gpui::size(px(1400.0), px(800.0)));
+        cx.simulate_resize(sprite_ui::size(px(1400.0), px(800.0)));
         cx.update(|window, _| window.activate_window());
         draw_workspace(cx);
         cx.simulate_keystrokes("ctrl-shift-d");
@@ -6561,11 +6576,13 @@ mod tests {
             let drawn = cx.drawn_primitives();
             let mask = drawn
                 .iter()
-                .position(|p| p.kind == gpui::DrawnKind::Quad && p.bounds == preview.scale(scale))
+                .position(|p| {
+                    p.kind == sprite_ui::DrawnKind::Quad && p.bounds == preview.scale(scale)
+                })
                 .expect("the preview paints a background over the source grid");
             assert!(
                 drawn[..mask].iter().any(|p| {
-                    p.kind == gpui::DrawnKind::MonochromeSprite
+                    p.kind == sprite_ui::DrawnKind::MonochromeSprite
                         && p.bounds.intersects(&preview.scale(scale))
                 }),
                 "source glyphs are painted underneath the preview"
@@ -6582,7 +6599,8 @@ mod tests {
             let host_bounds = cx.debug_bounds("workspace-pane-1").unwrap().scale(scale);
             let tint = drawn.iter().rposition(|p| {
                 p.bounds == host_bounds
-                    && p.background == Some(gpui::Hsla::from(rgb(0x101014)).opacity(0.08).into())
+                    && p.background
+                        == Some(sprite_ui::Hsla::from(rgb(0x101014)).opacity(0.08).into())
             });
             if target == "workspace-pane-0" {
                 let tint = tint.expect("the unfocused pane is dimmed");
@@ -6597,12 +6615,12 @@ mod tests {
                 assert!(tint.is_none(), "the focused pane has no dimming tint");
             }
         }
-        gpui::ink_test_glyphs(false);
+        sprite_ui::ink_test_glyphs(false);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_markdown_toolbar_pointer_copy_links_and_source_transition(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         use serde_json::json;
         let settings = crate::config::Settings::default();
@@ -6620,7 +6638,7 @@ mod tests {
             open_description(json!({"version":1,"root":{"kind":"grid","cols":80,"rows":24}})),
         );
         assert_eq!(answer, Ok(()));
-        let send = |value: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+        let send = |value: serde_json::Value, cx: &mut sprite_ui::VisualTestContext| {
             dispatch(
                 &host,
                 cx,
@@ -6681,12 +6699,12 @@ mod tests {
             "{emitted:?}"
         );
         assert!(!emitted.iter().any(|e| e["type"] == "mouse"), "{emitted:?}");
-        let key = |key: &str, cx: &mut gpui::VisualTestContext| {
+        let key = |key: &str, cx: &mut sprite_ui::VisualTestContext| {
             cx.simulate_event(KeyDownEvent {
-                keystroke: gpui::Keystroke {
+                keystroke: sprite_ui::Keystroke {
                     key: key.into(),
                     key_char: None,
-                    modifiers: gpui::Modifiers {
+                    modifiers: sprite_ui::Modifiers {
                         platform: true,
                         ..Default::default()
                     },
@@ -6758,7 +6776,7 @@ mod tests {
         );
         cx.simulate_event(ScrollWheelEvent {
             position: bounds.center(),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-150.0))),
+            delta: sprite_ui::ScrollDelta::Pixels(point(px(0.0), px(-150.0))),
             ..Default::default()
         });
         draw_test_window(cx);
@@ -6977,9 +6995,9 @@ mod tests {
             assert_eq!(markdown.offset(1001, 2).unwrap().y, px(0.0));
         });
     }
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_markdown_linked_images_decode_urls_stay_inside_table_cells_and_open_links(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         use serde_json::json;
         let settings = crate::config::Settings::default();
@@ -7082,9 +7100,9 @@ mod tests {
             assert!(!emitted.iter().any(|e| e["type"] == "mouse"));
         }
     }
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_markdown_front_matter_wraps_values_in_contiguous_table_rows(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         use serde_json::json;
         let settings = crate::config::Settings::default();
@@ -7144,9 +7162,9 @@ mod tests {
         assert_eq!(description.size.height, value.size.height);
         assert!(value.size.height > name.size.height * 2.0);
     }
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_markdown_reading_layout_centers_wraps_lists_and_scrolls_tables(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         use serde_json::json;
         let settings = crate::config::Settings::default();
@@ -7155,7 +7173,7 @@ mod tests {
         let (host, cx) = cx.add_window_view(|window, cx| {
             TerminalView::failed("test".into(), ".SystemUIFont".into(), window, cx)
         });
-        cx.simulate_resize(gpui::size(px(1600.0), px(1200.0)));
+        cx.simulate_resize(sprite_ui::size(px(1600.0), px(1200.0)));
         let id = SurfaceId(1001);
         let pane = crate::pane_tree::PaneId(1);
         let (answer, mut peer) = open_request(
@@ -7166,7 +7184,7 @@ mod tests {
         );
         assert_eq!(answer, Ok(()));
         let source = "A comfortable reading column.\n\n- Parent item\n  - A nested item with enough text to wrap over several lines in a narrow pane, keeping its marker beside the first line.\n\n| Item | Description | Count |\n|:---|:---:|---:|\n| One | A longer description needs more room | 12 |\n\n# Last {#last}\n\nA final paragraph.";
-        let send = |value: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+        let send = |value: serde_json::Value, cx: &mut sprite_ui::VisualTestContext| {
             dispatch(
                 &host,
                 cx,
@@ -7216,7 +7234,7 @@ mod tests {
                 events(&mut peer);
                 cx.simulate_event(ScrollWheelEvent {
                     position: table.center(),
-                    delta: gpui::ScrollDelta::Pixels(point(px(-80.0), px(0.0))),
+                    delta: sprite_ui::ScrollDelta::Pixels(point(px(-80.0), px(0.0))),
                     ..Default::default()
                 });
                 draw_test_window(cx);
@@ -7233,9 +7251,9 @@ mod tests {
             }
         }
     }
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_markdown_duplicate_heading_link_scrolls_past_a_grouped_table(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         use serde_json::json;
         let settings = crate::config::Settings::default();

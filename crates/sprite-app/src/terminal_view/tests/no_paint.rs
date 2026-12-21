@@ -1,7 +1,7 @@
 use super::*;
 
-#[gpui::test]
-fn first_quiet_and_final_output_install_without_paint(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn first_quiet_and_final_output_install_without_paint(cx: &mut sprite_ui::TestAppContext) {
     if std::env::var_os("SPRITE_NO_PAINT_CHILD").is_none() {
         crate::test_child::run_child_test(
             "terminal_view::tests::no_paint::first_quiet_and_final_output_install_without_paint",
@@ -23,7 +23,9 @@ fn first_quiet_and_final_output_install_without_paint(cx: &mut gpui::TestAppCont
         ));
     // Keep the pane alive outside the drawn tree, as an inactive tab does.
     cx.update(|window, cx| {
-        window.replace_root(cx, |_, _| gpui::Empty);
+        use sprite_ui::AppContext as _;
+        let empty = cx.new(|_| sprite_ui::EmptyView);
+        window.replace_root(empty.into());
     });
     let executor = cx.executor();
     executor.allow_parking();

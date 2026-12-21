@@ -15,7 +15,7 @@ const RESOURCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60
 
 impl Workspace {
     /// Starts the clock. It stops by itself once the window is gone.
-    pub(super) fn spawn_clock(cx: &mut Context<Self>) -> gpui::Task<()> {
+    pub(super) fn spawn_clock(cx: &mut Context<Self>) -> sprite_ui::Task<()> {
         cx.spawn(async move |workspace, cx| {
             loop {
                 cx.background_executor().timer(BLINK_INTERVAL).await;
@@ -77,7 +77,7 @@ mod tests {
     }
 
     impl Focusable for TickingPane {
-        fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        fn focus_handle(&self, _: &sprite_ui::App) -> FocusHandle {
             self.focus.clone()
         }
     }
@@ -88,7 +88,7 @@ mod tests {
         }
     }
 
-    impl gpui::EventEmitter<sprite_pane::TitleChanged> for TickingPane {}
+    impl sprite_ui::EventEmitter<sprite_pane::TitleChanged> for TickingPane {}
 
     impl sprite_pane::Pane for TickingPane {
         type Request = SurfaceRequest;
@@ -107,8 +107,8 @@ mod tests {
     /// One timer for the window, and every pane hears each beat once —
     /// including a pane in a background tab, whose tab label still needs its
     /// title.
-    #[gpui::test]
-    fn one_window_clock_beats_every_pane_once_per_interval(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn one_window_clock_beats_every_pane_once_per_interval(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         let ticks: Vec<Rc<std::cell::Cell<usize>>> = (0..3).map(|_| Rc::default()).collect();
         workspace.update(cx, |workspace, cx| {

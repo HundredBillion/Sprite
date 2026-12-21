@@ -3,8 +3,8 @@ use crate::surface::{
     SurfaceId,
     minimap::{ChangeKind, Document, Line, Minimap},
 };
-use gpui::prelude::*;
-use gpui::{
+use sprite_ui::prelude::*;
+use sprite_ui::{
     AnyElement, Bounds, ContentMask, Context, DispatchPhase, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Rgba, ScrollWheelEvent, ShapedLine, SharedString, Size,
     TextRun, Window, canvas, div, fill, outline, point, px, rgb,
@@ -351,7 +351,7 @@ impl NativeMinimap {
                 });
                 let rect = |y: f32, height: f32| Bounds {
                     origin: point(bounds.origin.x, bounds.origin.y + px(y)),
-                    size: gpui::size(bounds.size.width, px(height)),
+                    size: sprite_ui::size(bounds.size.width, px(height)),
                 };
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     window.paint_quad(fill(bounds, background));
@@ -429,7 +429,7 @@ impl NativeMinimap {
                     window.paint_quad(outline(
                         thumb,
                         alpha(color("#c5d5ef"), 0.55),
-                        gpui::BorderStyle::Solid,
+                        sprite_ui::BorderStyle::Solid,
                     ));
                 });
                 #[cfg(feature = "minimap-benchmark")]
@@ -765,8 +765,8 @@ impl TerminalView {
         };
         let mut input = input.borrow_mut();
         let delta = match event.delta {
-            gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
-            gpui::ScrollDelta::Lines(delta) => delta.y * f32::from(height),
+            sprite_ui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
+            sprite_ui::ScrollDelta::Lines(delta) => delta.y * f32::from(height),
         };
         let rows = input.wheel.accumulate(delta, height);
         let Some(g) = input.geometry else {

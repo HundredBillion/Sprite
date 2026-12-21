@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::RenderImage;
 use sprite_term::ImagePixels;
+use sprite_ui::RenderImage;
 
 use crate::picture::Picture;
 
@@ -85,7 +85,7 @@ impl GraphicsCache {
 
         let bgra = to_bgra(pixels)?;
         let buffer = image::RgbaImage::from_raw(pixels.width, pixels.height, bgra)?;
-        let texture = Picture::new(buffer);
+        let texture = Picture::new(buffer)?;
 
         // Replacing an entry lets go of the old picture, whose GPU copy is then
         // released before the next frame: a generation change reclaims rather

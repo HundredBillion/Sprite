@@ -9,13 +9,13 @@ use std::process::ExitCode;
 
 mod reference_fonts;
 
-use gpui::{
-    App, AppContext, Application, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions,
-    px, size,
-};
 use sprite_app::{
     Invocation, Settings, USAGE, WindowArgs, Workspace, parse_arguments, run_config_print,
     run_config_reload, run_surface_focus, run_surface_open, run_token_register,
+};
+use sprite_ui::{
+    App, AppContext, Application, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions,
+    px, size,
 };
 
 fn main() -> ExitCode {

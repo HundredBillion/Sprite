@@ -6,9 +6,9 @@ use super::*;
 /// an error that names neither of them. Each request carries a ticket, so the
 /// error reaches only the status line and each observer receives the answer
 /// to its own question, neither failed by the error nor given the other's.
-#[gpui::test]
+#[sprite_ui::test]
 fn an_unrelated_error_neither_fails_nor_shifts_waiting_history_requests(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     use crate::observation::broker::{PaneSource, Pending};
     use crate::observation::panes::{PaneLink, WindowPanes};
@@ -19,7 +19,7 @@ fn an_unrelated_error_neither_fails_nor_shifts_waiting_history_requests(
     /// worker takes.
     fn answer_to(
         pending: &Pending,
-        cx: &mut gpui::VisualTestContext,
+        cx: &mut sprite_ui::VisualTestContext,
     ) -> Result<Arc<sprite_term::HistorySnapshot>, String> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
@@ -108,8 +108,8 @@ fn an_unrelated_error_neither_fails_nor_shifts_waiting_history_requests(
 /// A capture waiting on a session that has ended fails at once, with the
 /// reason, instead of sitting out the observation deadline: an ended session
 /// answers nothing more.
-#[gpui::test]
-fn a_capture_waiting_on_a_session_that_ends_fails_at_once(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_capture_waiting_on_a_session_that_ends_fails_at_once(cx: &mut sprite_ui::TestAppContext) {
     use crate::observation::broker::PaneSource;
     use crate::observation::panes::{PaneLink, WindowPanes};
     use crate::pane_tree::PaneId;
@@ -172,8 +172,8 @@ fn a_capture_waiting_on_a_session_that_ends_fails_at_once(cx: &mut gpui::TestApp
 
 /// Answering an observer, or telling it the capture failed, changes nothing
 /// on screen, so neither asks for a frame.
-#[gpui::test]
-fn answering_an_observer_asks_for_no_repaint(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn answering_an_observer_asks_for_no_repaint(cx: &mut sprite_ui::TestAppContext) {
     use crate::terminal_events::Effect;
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));

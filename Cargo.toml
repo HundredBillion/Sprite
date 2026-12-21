@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/sprite-app", "crates/sprite-pane", "crates/sprite-term"]
+members = [
+    "crates/sprite-app",
+    "crates/sprite-pane",
+    "crates/sprite-term",
+    "crates/sprite-ui",
+    "crates/sprite-ui-macros",
+]
 exclude = ["vendor/gpui"]
 resolver = "3"
 
@@ -42,6 +48,137 @@ nix = { version = "=0.28.0", default-features = false, features = ["fs", "poll",
 portable-pty = { version = "=0.9.0", default-features = false }
 sprite-pane = { path = "crates/sprite-pane" }
 sprite-term = { path = "crates/sprite-term" }
+sprite-ui = { path = "crates/sprite-ui" }
+sprite-ui-macros = { path = "crates/sprite-ui-macros" }
+
+# Core UI runtime & layout
+async-task = "=4.7.1"
+bytemuck = { version = "=1.25.2", features = ["derive"] }
+etagere = "=0.2.15"
+parking_lot = "=0.12.5"
+rustc-hash = "=2.1.3"
+taffy = "=0.9.0"
+unicode-segmentation = "=1.13.3"
+unicode-width = "=0.2.2"
+
+# Proc-macro crate deps
+proc-macro2 = "=1.0.107"
+quote = "=1.0.47"
+syn = { version = "=2.0.119", features = ["full"] }
+
+# Testing
+proptest = { version = "=1.10.0", default-features = false, features = ["std"] }
+
+# macOS Metal & AppKit / CoreText
+# Note: default-features = false on objc2-* prevents pulling uncached crates
+# (objc2-cloud-kit, objc2-core-data, objc2-core-graphics, objc2-core-image,
+# objc2-core-text, objc2-core-video, objc2-io-surface).
+block2 = { version = "=0.6.2", default-features = false, features = ["alloc"] }
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std", "block2", "objc2"] }
+objc2 = "=0.6.4"
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "CFCGTypes",
+    "CFString",
+    "CFArray",
+    "CFDictionary",
+    "CFData",
+    "CFURL",
+    "CFRunLoop",
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "objc2-core-foundation",
+    "NSArray",
+    "NSAttributedString",
+    "NSBundle",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSError",
+    "NSException",
+    "NSGeometry",
+    "NSNotification",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSProcessInfo",
+    "NSRange",
+    "NSRunLoop",
+    "NSString",
+    "NSThread",
+    "NSTimer",
+    "NSURL",
+    "NSValue",
+] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-metal",
+    "CALayer",
+    "CAMetalLayer",
+] }
+objc2-metal = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "dispatch2",
+    "MTLArgument",
+    "MTLBlitCommandEncoder",
+    "MTLBlitPass",
+    "MTLBuffer",
+    "MTLCaptureManager",
+    "MTLCaptureScope",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDepthStencil",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLLibrary",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
+    "MTLResource",
+    "MTLSampler",
+    "MTLStageInputOutputDescriptor",
+    "MTLTexture",
+    "MTLTypes",
+    "MTLVertexDescriptor",
+] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSAppearance",
+    "NSApplication",
+    "NSAttributedString",
+    "NSColor",
+    "NSCursor",
+    "NSDirection",
+    "NSDragging",
+    "NSEvent",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPasteboard",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSTextInputClient",
+    "NSTextInputContext",
+    "NSTrackingArea",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+    "NSWorkspace",
+] }
+core-foundation = "=0.10.0"
+core-graphics = "=0.24.0"
+core-text = "=21.0.0"
+core-video = { version = "=0.4.3", default-features = false, features = ["display-link", "link"] }
 
 # Link-time optimization across every crate and one codegen unit let the
 # compiler drop and inline across crate boundaries; stripping removes the

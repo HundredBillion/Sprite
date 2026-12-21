@@ -13,10 +13,10 @@ Missing markers abort the test. Unused imports for the omitted parser and
 resolver are removed explicitly. Each dependency candidate must compile with
 the active Rust compiler before selection; paired cases reuse the same externs.
 
-The settings fixture also requires coherent dependency identities: GPUI's
+The settings fixture also requires coherent dependency identities: `sprite_ui`'s
 `Render` trait must accept the built application's `Workspace`, its pinned
-fallback callback must exist, and `RenderImage::new` must accept the selected
-image crate's `Frame`. Independent crate loading, identical versions/features,
+fallback callback must exist, and `RenderImage::from_rgba` must accept the
+selected `image` crate's `RgbaImage` dimensions and raw pixels. Independent crate loading, identical versions/features,
 and file timestamps cannot prove that shared types come from the same artifact.
 The existing Serde/TOML probe similarly validates a real cross-crate consumer.
 
@@ -60,7 +60,7 @@ let image = Element::Image { style: ElementStyle::default() };
 
 ```rust
 use crate::{box_drawing::Cell, grid::{column_edge, row_edge, Col, Row}};
-use gpui::px;
+use sprite_ui::px;
 let left = column_edge(px(0.3), px(8.4), Col(0), 1.25);
 let right = column_edge(px(0.3), px(8.4), Col(2), 1.25);
 let top = row_edge(px(0.2), px(16.8), Row(0), 1.25);
@@ -70,12 +70,12 @@ let cell = Cell::new(left, top, right, bottom);
 
 ```compile_fail,E0308,Snapped
 use crate::{box_drawing::Cell, grid::{column_edge, row_edge, Col, Row}};
-use gpui::px;
+use sprite_ui::px;
 let cell = Cell::new(px(0.3), px(0.2), px(17.1), px(17.0));
 ```
 
 ```compile_fail,E0308,Col
 use crate::{box_drawing::Cell, grid::{column_edge, row_edge, Col, Row}};
-use gpui::px;
+use sprite_ui::px;
 let edge = column_edge(px(0.3), px(8.4), Row(0), 1.25);
 ```

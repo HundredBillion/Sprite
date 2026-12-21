@@ -15,8 +15,8 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
-use gpui::{Context, RenderImage};
 use resvg::usvg;
+use sprite_ui::{Context, RenderImage};
 
 use crate::picture::Picture;
 
@@ -543,7 +543,7 @@ fn rasterise(
     let width = pixmap.width();
     let height = pixmap.height();
     let mut pixels = pixmap.take();
-    // tiny-skia holds premultiplied RGBA; GPUI draws straight BGRA.
+    // tiny-skia holds premultiplied RGBA; sprite-ui draws straight RGBA.
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u16;
         if alpha > 0 && alpha < 255 {
@@ -551,16 +551,15 @@ fn rasterise(
                 *channel = ((*channel as u16 * 255 + alpha / 2) / alpha).min(255) as u8;
             }
         }
-        pixel.swap(0, 2);
     }
     let buffer =
         image::RgbaImage::from_raw(width, height, pixels).ok_or(RefusalKind::Unrasterisable)?;
-    Ok(Picture::new(buffer))
+    Picture::new(buffer).ok_or(RefusalKind::Unrasterisable)
 }
 
 /// What a decoded picture holds against the image budget.
 fn raster_bytes(picture: &RenderImage) -> usize {
-    picture.as_bytes(0).map_or(0, <[u8]>::len)
+    picture.pixels().len()
 }
 
 /// `decode` with a whole image's budget, for tests that only care whether
@@ -609,7 +608,7 @@ pub(crate) fn merged_floods(results: usize, side: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::AppContext as _;
+    use sprite_ui::AppContext as _;
 
     #[test]
     fn svg_data_does_not_load_external_files() {
@@ -737,8 +736,8 @@ mod tests {
 
     /// Asks `cache` for `svgs`, as a frame does, and starts their decodes.
     fn want_all(
-        cx: &mut gpui::TestAppContext,
-        owner: &gpui::Entity<Owner>,
+        cx: &mut sprite_ui::TestAppContext,
+        owner: &sprite_ui::Entity<Owner>,
         cache: &SvgDecodes<Arc<str>>,
         svgs: &[Arc<str>],
     ) {
@@ -750,8 +749,10 @@ mod tests {
 
     const RASTER: usize = 1024 * 1024 * 4;
 
-    #[gpui::test]
-    fn surfaces_together_retain_no_more_than_the_process_budget(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn surfaces_together_retain_no_more_than_the_process_budget(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let _limit = limit_process_images(2 * RASTER);
         let owner = cx.new(|_| Owner);
         let surfaces: Vec<SvgDecodes<Arc<str>>> = (0..3).map(|_| SvgDecodes::new(None)).collect();
@@ -786,22 +787,23 @@ mod tests {
         assert_eq!(process_retained_bytes(), 2 * RASTER);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn every_way_a_cache_lets_go_of_pictures_returns_them_to_the_process_budget(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let owner = cx.new(|_| Owner);
         let before = process_retained_bytes();
-        let fill = |cx: &mut gpui::TestAppContext, cache: &SvgDecodes<Arc<str>>, first: usize| {
-            want_all(
-                cx,
-                &owner,
-                cache,
-                &[square(1024, first), square(1024, first + 1)],
-            );
-            cx.run_until_parked();
-            assert_eq!(cache.retained_bytes(), 2 * RASTER);
-        };
+        let fill =
+            |cx: &mut sprite_ui::TestAppContext, cache: &SvgDecodes<Arc<str>>, first: usize| {
+                want_all(
+                    cx,
+                    &owner,
+                    cache,
+                    &[square(1024, first), square(1024, first + 1)],
+                );
+                cx.run_until_parked();
+                assert_eq!(cache.retained_bytes(), 2 * RASTER);
+            };
         let dropped = SvgDecodes::new(None);
         let retained = SvgDecodes::new(None);
         let reset = SvgDecodes::new(None);
@@ -833,8 +835,10 @@ mod tests {
         assert_eq!(process_retained_bytes(), before);
     }
 
-    #[gpui::test]
-    fn every_way_a_cache_lets_go_of_a_picture_releases_its_gpu_copy(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn every_way_a_cache_lets_go_of_a_picture_releases_its_gpu_copy(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         use crate::picture::released_by;
         let owner = cx.new(|_| Owner);
         let cache = SvgDecodes::new(None);
@@ -853,9 +857,9 @@ mod tests {
         assert_eq!(released_by(|| drop(cache)), 1, "dropped with its Surface");
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_decode_refused_for_the_process_budget_is_tried_again_once_it_frees(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let _limit = limit_process_images(RASTER);
         let owner = cx.new(|_| Owner);
@@ -890,8 +894,8 @@ mod tests {
         assert_eq!(late.started().len(), 2, "refused once, then tried again");
     }
 
-    #[gpui::test]
-    fn a_window_of_icon_surfaces_fits_the_process_budget(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_window_of_icon_surfaces_fits_the_process_budget(cx: &mut sprite_ui::TestAppContext) {
         let owner = cx.new(|_| Owner);
         // The most Surfaces one window hosts, each drawing eight distinct
         // icons at 64 px, a 32 pt icon on a Retina display.

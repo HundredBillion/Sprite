@@ -414,7 +414,7 @@ pub fn event_focused() -> String {
 /// for a press that typed nothing, such as `ctrl-a` or `escape`. A program
 /// that wants what the person typed reads `text`; one that wants the key
 /// reads `key`. A committed composition arrives through `event_text`.
-pub fn event_input(keystroke: &gpui::Keystroke) -> String {
+pub fn event_input(keystroke: &sprite_ui::Keystroke) -> String {
     match keystroke
         .key_char
         .as_deref()
@@ -458,7 +458,7 @@ pub fn event_follow_toggle() -> String {
 /// Modifiers as Neovim's `nvim_input_mouse` spells them: one letter each,
 /// joined by dashes, in Neovim's own order. `D` is the platform key, which
 /// Neovim calls "command" on a Mac and "super" elsewhere.
-pub fn neovim_modifiers(modifiers: &gpui::Modifiers) -> String {
+pub fn neovim_modifiers(modifiers: &sprite_ui::Modifiers) -> String {
     let mut letters = Vec::with_capacity(4);
     if modifiers.control {
         letters.push("C");
@@ -936,9 +936,9 @@ mod tests {
 
     #[test]
     fn a_key_that_produced_text_carries_it() {
-        let shift = gpui::Modifiers {
+        let shift = sprite_ui::Modifiers {
             shift: true,
-            ..gpui::Modifiers::default()
+            ..sprite_ui::Modifiers::default()
         };
         assert_eq!(
             serde_json::from_str::<Value>(&event_input(&keystroke("1", Some("!"), shift)))
@@ -949,9 +949,9 @@ mod tests {
 
     #[test]
     fn a_key_that_produced_no_text_carries_none() {
-        let control = gpui::Modifiers {
+        let control = sprite_ui::Modifiers {
             control: true,
-            ..gpui::Modifiers::default()
+            ..sprite_ui::Modifiers::default()
         };
         assert_eq!(
             serde_json::from_str::<Value>(&event_input(&keystroke("a", None, control)))
@@ -962,7 +962,7 @@ mod tests {
             serde_json::from_str::<Value>(&event_input(&keystroke(
                 "escape",
                 Some(""),
-                gpui::Modifiers::default()
+                sprite_ui::Modifiers::default()
             )))
             .expect("json"),
             json!({"type":"input","key":"escape"})
@@ -998,23 +998,27 @@ mod tests {
 
     #[test]
     fn modifiers_are_spelled_as_neovim_spells_them() {
-        let all = gpui::Modifiers {
+        let all = sprite_ui::Modifiers {
             control: true,
             alt: true,
             shift: true,
             platform: true,
-            ..gpui::Modifiers::default()
+            ..sprite_ui::Modifiers::default()
         };
         assert_eq!(neovim_modifiers(&all), "C-S-A-D");
-        assert_eq!(neovim_modifiers(&gpui::Modifiers::default()), "");
-        let shift = gpui::Modifiers {
+        assert_eq!(neovim_modifiers(&sprite_ui::Modifiers::default()), "");
+        let shift = sprite_ui::Modifiers {
             shift: true,
-            ..gpui::Modifiers::default()
+            ..sprite_ui::Modifiers::default()
         };
         assert_eq!(neovim_modifiers(&shift), "S");
     }
-    fn keystroke(key: &str, key_char: Option<&str>, modifiers: gpui::Modifiers) -> gpui::Keystroke {
-        gpui::Keystroke {
+    fn keystroke(
+        key: &str,
+        key_char: Option<&str>,
+        modifiers: sprite_ui::Modifiers,
+    ) -> sprite_ui::Keystroke {
+        sprite_ui::Keystroke {
             modifiers,
             key: key.to_owned(),
             key_char: key_char.map(str::to_owned),

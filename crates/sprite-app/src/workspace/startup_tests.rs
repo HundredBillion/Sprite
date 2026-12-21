@@ -1,6 +1,9 @@
 use super::*;
 
-fn assert_child_size(workspace: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext) {
+fn assert_child_size(
+    workspace: &sprite_ui::Entity<Workspace>,
+    cx: &mut sprite_ui::VisualTestContext,
+) {
     let view = workspace.read_with(cx, |workspace, _| {
         workspace
             .tabs
@@ -53,18 +56,20 @@ fn assert_child_size(workspace: &gpui::Entity<Workspace>, cx: &mut gpui::VisualT
     );
 }
 
-#[gpui::test]
-fn startup_tab_and_nested_splits_spawn_at_their_allocated_size(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn startup_tab_and_nested_splits_spawn_at_their_allocated_size(cx: &mut sprite_ui::TestAppContext) {
     exercise_launch_sizes(cx, 18.0, 17.0);
 }
 
-#[gpui::test]
-fn default_startup_tab_and_splits_spawn_at_their_allocated_size(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn default_startup_tab_and_splits_spawn_at_their_allocated_size(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     let settings = crate::config::Settings::default();
     exercise_launch_sizes(cx, settings.font.size.get(), settings.grid.padding.get());
 }
 
-fn exercise_launch_sizes(cx: &mut gpui::TestAppContext, font_size: f32, padding: f32) {
+fn exercise_launch_sizes(cx: &mut sprite_ui::TestAppContext, font_size: f32, padding: f32) {
     let (workspace, cx) = cx.add_window_view(|window, cx| {
         let mut settings = crate::config::Settings::default();
         settings.font.size = crate::config::FontSize::new(font_size);
@@ -105,7 +110,7 @@ fn exercise_launch_sizes(cx: &mut gpui::TestAppContext, font_size: f32, padding:
         workspace.adjust_font(2.0, cx);
     });
     cx.run_until_parked();
-    cx.simulate_resize(gpui::size(px(1300.0), px(900.0)));
+    cx.simulate_resize(sprite_ui::size(px(1300.0), px(900.0)));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.split(Orientation::Vertical, window, cx)
     });

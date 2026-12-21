@@ -13,11 +13,11 @@ const LIST: &str = r#"{"version":1,"root":{"kind":"virtual_list","row_height":22
 
 /// Opens a Surface in pane 0 and returns the program's end of its connection.
 fn open(
-    workspace: &gpui::Entity<Workspace>,
+    workspace: &sprite_ui::Entity<Workspace>,
     id: u64,
     placement: Placement,
     description: Value,
-    cx: &mut gpui::VisualTestContext,
+    cx: &mut sprite_ui::VisualTestContext,
 ) -> UnixStream {
     let (stream, peer) = UnixStream::pair().unwrap();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -43,10 +43,10 @@ fn open(
 }
 
 fn grid(
-    workspace: &gpui::Entity<Workspace>,
+    workspace: &sprite_ui::Entity<Workspace>,
     id: u64,
     message: Value,
-    cx: &mut gpui::VisualTestContext,
+    cx: &mut sprite_ui::VisualTestContext,
 ) {
     let ops = crate::surface::grid::parse_ops(&message).unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
@@ -63,10 +63,10 @@ fn grid(
 }
 
 fn list(
-    workspace: &gpui::Entity<Workspace>,
+    workspace: &sprite_ui::Entity<Workspace>,
     id: u64,
     message: Value,
-    cx: &mut gpui::VisualTestContext,
+    cx: &mut sprite_ui::VisualTestContext,
 ) {
     let op = crate::surface::list::parse_op(&message).unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
@@ -82,7 +82,7 @@ fn list(
     });
 }
 
-fn read(target: &Target, surface: Option<u64>, cx: &mut gpui::VisualTestContext) -> Value {
+fn read(target: &Target, surface: Option<u64>, cx: &mut sprite_ui::VisualTestContext) -> Value {
     ask(
         target,
         Operation::Read {
@@ -107,8 +107,8 @@ fn surface(answer: &Value, id: u64) -> &Value {
 /// A read returns what each kind of Surface shows, and shows it again after
 /// the program changes it: a grid's rows and cursor, a list's rows, and an
 /// element tree's text, buttons and pictures.
-#[gpui::test]
-fn a_read_returns_what_each_kind_of_surface_shows(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_read_returns_what_each_kind_of_surface_shows(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -327,7 +327,7 @@ impl Line {
 
     /// The next line within `limit`: `Some(Null)` when the window closed the
     /// connection instead, `None` when nothing came.
-    fn within(&mut self, limit: Duration, cx: &mut gpui::VisualTestContext) -> Option<Value> {
+    fn within(&mut self, limit: Duration, cx: &mut sprite_ui::VisualTestContext) -> Option<Value> {
         let started = Instant::now();
         loop {
             cx.run_until_parked();
@@ -352,7 +352,7 @@ impl Line {
         }
     }
 
-    fn next(&mut self, cx: &mut gpui::VisualTestContext) -> Value {
+    fn next(&mut self, cx: &mut sprite_ui::VisualTestContext) -> Value {
         self.within(crate::test_blocking_wait::watchdog(), cx)
             .expect("the window answered")
     }
@@ -360,7 +360,7 @@ impl Line {
 
 /// Reads notices until one says `what` changed in `pane`. Every notice on
 /// the way must be about `pane`.
-fn told(watch: &mut Line, pane: &str, what: &str, cx: &mut gpui::VisualTestContext) {
+fn told(watch: &mut Line, pane: &str, what: &str, cx: &mut sprite_ui::VisualTestContext) {
     loop {
         let notice = watch.next(cx);
         assert_eq!(notice["pane"], pane, "{notice}");
@@ -374,7 +374,7 @@ fn told(watch: &mut Line, pane: &str, what: &str, cx: &mut gpui::VisualTestConte
 }
 
 /// Runs the window until `done`, failing at the watchdog.
-fn until(cx: &mut gpui::VisualTestContext, what: &str, mut done: impl FnMut() -> bool) {
+fn until(cx: &mut sprite_ui::VisualTestContext, what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
         cx.run_until_parked();
@@ -389,8 +389,10 @@ fn until(cx: &mut gpui::VisualTestContext, what: &str, mut done: impl FnMut() ->
 /// A watcher is told when a pane it watches changes, with what changed, and
 /// hears nothing about a pane it does not watch. Closing the connection ends
 /// the watch.
-#[gpui::test]
-fn a_watch_tells_of_changes_in_the_panes_it_watches_and_no_others(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_watch_tells_of_changes_in_the_panes_it_watches_and_no_others(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -520,8 +522,8 @@ fn a_watch_tells_of_changes_in_the_panes_it_watches_and_no_others(cx: &mut gpui:
 
 /// One connection answers a hundred reads, and closes after the request
 /// that no longer asks it to stay open.
-#[gpui::test]
-fn one_connection_answers_a_hundred_reads(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn one_connection_answers_a_hundred_reads(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -563,8 +565,8 @@ fn one_connection_answers_a_hundred_reads(cx: &mut gpui::TestAppContext) {
 /// program holding every one of them cannot keep a one-request client out.
 /// A place comes back when its connection goes, however it goes: closed,
 /// half-closed, or stalled in the middle of a request.
-#[gpui::test]
-fn kept_connections_are_limited_and_their_places_come_back(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn kept_connections_are_limited_and_their_places_come_back(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -640,8 +642,8 @@ fn kept_connections_are_limited_and_their_places_come_back(cx: &mut gpui::TestAp
 
 /// `sprite panes watch` prints the window's answer, then each change, and
 /// exits when the window closes.
-#[gpui::test]
-fn the_cli_watch_prints_changes_until_the_window_closes(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn the_cli_watch_prints_changes_until_the_window_closes(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -705,8 +707,8 @@ fn the_cli_watch_prints_changes_until_the_window_closes(cx: &mut gpui::TestAppCo
 /// However many Surfaces a pane hosts and however long their rows' texts,
 /// a read's Surfaces stay inside one bound, counted as the bytes are sent,
 /// and each Surface that was cut says so.
-#[gpui::test]
-fn a_read_of_large_surfaces_stays_inside_its_bound(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_read_of_large_surfaces_stays_inside_its_bound(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -769,8 +771,8 @@ fn a_read_of_large_surfaces_stays_inside_its_bound(cx: &mut gpui::TestAppContext
 /// What `list` says of a pane, and no content, is told too: a label, a tab's
 /// name, which tab is showing. A pane that is not a terminal is told of
 /// like any other, and a pane that isn't there can't be watched.
-#[gpui::test]
-fn a_watch_tells_of_every_listed_pane_and_of_what_list_reports(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_watch_tells_of_every_listed_pane_and_of_what_list_reports(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -878,8 +880,8 @@ fn a_watch_tells_of_every_listed_pane_and_of_what_list_reports(cx: &mut gpui::Te
 
 /// An operation the window refuses changes nothing, so a watcher is not
 /// told to read the Surface again.
-#[gpui::test]
-fn a_refused_surface_operation_tells_a_watcher_nothing(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_refused_surface_operation_tells_a_watcher_nothing(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -945,8 +947,8 @@ fn a_refused_surface_operation_tells_a_watcher_nothing(cx: &mut gpui::TestAppCon
 }
 
 /// `sprite panes list` passes on what the window supports.
-#[gpui::test]
-fn the_cli_list_reports_what_the_window_supports(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn the_cli_list_reports_what_the_window_supports(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }

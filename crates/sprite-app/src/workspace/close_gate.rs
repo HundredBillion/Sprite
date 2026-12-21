@@ -7,7 +7,7 @@ thread_local! {
 
 /// Ends Sprite once pane cleanup has finished: by allowing the platform's
 /// Quit Request when one is waiting, otherwise by asking the platform to quit.
-fn quit_app(reply: Option<gpui::TerminateReply>, cx: &mut gpui::App) {
+fn quit_app(reply: Option<sprite_ui::TerminateReply>, cx: &mut sprite_ui::App) {
     #[cfg(test)]
     QUIT_REQUESTS.with(|requests| requests.set(requests.get() + 1));
     match reply {
@@ -22,7 +22,7 @@ const CLEANUP_THREAD: &str = "sprite-pane-cleanup";
 
 impl Workspace {
     /// Starts current pane cleanup and hands over any cleanup still running from removed panes.
-    pub fn begin_shutdown(&mut self, cx: &mut Context<Self>) -> Vec<gpui::Task<()>> {
+    pub fn begin_shutdown(&mut self, cx: &mut Context<Self>) -> Vec<sprite_ui::Task<()>> {
         if self.stopping {
             return Vec::new();
         }
@@ -238,7 +238,10 @@ impl Workspace {
     ///
     /// Public because start-up lives in the `sprite` binary rather than in
     /// this library.
-    pub fn answer_platform_quit_requests(workspace: &gpui::Entity<Self>, cx: &mut gpui::App) {
+    pub fn answer_platform_quit_requests(
+        workspace: &sprite_ui::Entity<Self>,
+        cx: &mut sprite_ui::App,
+    ) {
         let workspace = workspace.downgrade();
         cx.on_should_terminate(move |reply, cx| {
             // A window already gone has no panes left to clean up. Its reply
@@ -254,7 +257,7 @@ impl Workspace {
     /// The first request is refused immediately, even with idle panes.
     /// A second timely request permits quitting after every pane cleanup finishes.
     /// Refusing promptly keeps logout from waiting on an unseen question.
-    fn answer_quit_request(&mut self, reply: gpui::TerminateReply, cx: &mut Context<Self>) {
+    fn answer_quit_request(&mut self, reply: sprite_ui::TerminateReply, cx: &mut Context<Self>) {
         if self.stopping {
             // Cleanup is already under way and ends in a quit, which answers
             // this request. GPUI refuses further requests itself while a
@@ -341,7 +344,7 @@ impl Workspace {
 
     pub(super) fn quit_key_up(
         &mut self,
-        event: &gpui::KeyUpEvent,
+        event: &sprite_ui::KeyUpEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -360,7 +363,7 @@ impl Workspace {
 
     pub(super) fn quit_modifiers_changed(
         &mut self,
-        event: &gpui::ModifiersChangedEvent,
+        event: &sprite_ui::ModifiersChangedEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -401,7 +404,7 @@ impl Workspace {
     }
 }
 pub(super) struct PendingCleanup {
-    task: gpui::Task<()>,
+    task: sprite_ui::Task<()>,
     pub(super) completed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -419,8 +422,8 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
 
-    #[gpui::test]
-    fn an_idle_window_requires_two_timely_close_requests(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn an_idle_window_requires_two_timely_close_requests(cx: &mut sprite_ui::TestAppContext) {
         QUIT_REQUESTS.with(|requests| requests.set(0));
         let (workspace, cx) = test_workspace(cx);
         workspace.update(cx, |workspace, cx| {
@@ -438,8 +441,10 @@ mod tests {
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
-    #[gpui::test]
-    fn a_native_quit_hold_requires_a_repeat_then_releases_to_quit(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_native_quit_hold_requires_a_repeat_then_releases_to_quit(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         QUIT_REQUESTS.with(|requests| requests.set(0));
         let (workspace, cx) = test_workspace(cx);
         draw_workspace(cx);
@@ -447,7 +452,7 @@ mod tests {
             if cfg!(target_os = "macos") { "q" } else { "w" },
             platform(),
         );
-        cx.simulate_event(gpui::KeyDownEvent {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
             keystroke: quit.clone(),
             is_held: false,
         });
@@ -455,18 +460,20 @@ mod tests {
             .advance_clock(std::time::Duration::from_millis(1200));
         cx.run_until_parked();
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 0);
-        cx.simulate_event(gpui::KeyDownEvent {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
             keystroke: quit.clone(),
             is_held: true,
         });
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 0);
-        cx.simulate_event(gpui::KeyUpEvent { keystroke: quit });
+        cx.simulate_event(sprite_ui::KeyUpEvent { keystroke: quit });
         finish_cleanup(&workspace, cx);
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
-    #[gpui::test]
-    fn a_native_quit_hold_waits_for_quiet_when_key_up_is_missing(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_native_quit_hold_waits_for_quiet_when_key_up_is_missing(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         QUIT_REQUESTS.with(|requests| requests.set(0));
         let (workspace, cx) = test_workspace(cx);
         draw_workspace(cx);
@@ -474,14 +481,14 @@ mod tests {
             if cfg!(target_os = "macos") { "q" } else { "w" },
             platform(),
         );
-        cx.simulate_event(gpui::KeyDownEvent {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
             keystroke: quit.clone(),
             is_held: false,
         });
         for _ in 0..12 {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(100));
-            cx.simulate_event(gpui::KeyDownEvent {
+            cx.simulate_event(sprite_ui::KeyDownEvent {
                 keystroke: quit.clone(),
                 is_held: true,
             });
@@ -503,8 +510,8 @@ mod tests {
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
-    #[gpui::test]
-    fn a_slow_second_window_close_starts_a_new_confirmation(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_slow_second_window_close_starts_a_new_confirmation(cx: &mut sprite_ui::TestAppContext) {
         QUIT_REQUESTS.with(|requests| requests.set(0));
         let (workspace, cx) = test_workspace(cx);
         workspace.update(cx, |workspace, cx| assert!(!workspace.confirm_close(cx)));
@@ -519,12 +526,12 @@ mod tests {
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
-    #[gpui::test]
-    fn a_quit_tap_with_no_release_expires_without_quitting(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_quit_tap_with_no_release_expires_without_quitting(cx: &mut sprite_ui::TestAppContext) {
         QUIT_REQUESTS.with(|requests| requests.set(0));
         let (workspace, cx) = test_workspace(cx);
         draw_workspace(cx);
-        cx.simulate_event(gpui::KeyDownEvent {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
             keystroke: press(
                 if cfg!(target_os = "macos") { "q" } else { "w" },
                 platform(),
@@ -541,9 +548,11 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn deliberate_input_and_deactivation_cancel_quit_and_its_timer(cx: &mut gpui::TestAppContext) {
-        use gpui::{ElementInputHandler, InputHandler};
+    #[sprite_ui::test]
+    fn deliberate_input_and_deactivation_cancel_quit_and_its_timer(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
+        use sprite_ui::{ElementInputHandler, InputHandler};
         QUIT_REQUESTS.with(|requests| requests.set(0));
         for cancellation in [
             "escape",
@@ -563,28 +572,28 @@ mod tests {
                 if cfg!(target_os = "macos") { "q" } else { "w" },
                 platform(),
             );
-            cx.simulate_event(gpui::KeyDownEvent {
+            cx.simulate_event(sprite_ui::KeyDownEvent {
                 keystroke: quit.clone(),
                 is_held: false,
             });
             match cancellation {
-                "scroll" => cx.simulate_event(gpui::ScrollWheelEvent {
-                    position: gpui::point(px(20.0), px(250.0)),
-                    delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
+                "scroll" => cx.simulate_event(sprite_ui::ScrollWheelEvent {
+                    position: sprite_ui::point(px(20.0), px(250.0)),
+                    delta: sprite_ui::ScrollDelta::Lines(sprite_ui::point(0.0, 3.0)),
                     ..Default::default()
                 }),
-                "repeat" => cx.simulate_event(gpui::KeyDownEvent {
+                "repeat" => cx.simulate_event(sprite_ui::KeyDownEvent {
                     keystroke: plain("a", Some("a")),
                     is_held: true,
                 }),
-                "mouse" => cx.simulate_event(gpui::MouseDownEvent {
-                    position: gpui::point(px(20.0), px(250.0)),
-                    button: gpui::MouseButton::Left,
+                "mouse" => cx.simulate_event(sprite_ui::MouseDownEvent {
+                    position: sprite_ui::point(px(20.0), px(250.0)),
+                    button: sprite_ui::MouseButton::Left,
                     ..Default::default()
                 }),
                 "deactivate" => cx.deactivate_window(),
                 "native-text" => {
-                    let mut handler = ElementInputHandler::new(gpui::Bounds::default(), view);
+                    let mut handler = ElementInputHandler::new(sprite_ui::Bounds::default(), view);
                     cx.update(|window, cx| handler.replace_text_in_range(None, "é", window, cx));
                 }
                 key => cx.simulate_keystrokes(key),
@@ -606,9 +615,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn native_text_commit_without_key_cancels_a_pending_quit(cx: &mut gpui::TestAppContext) {
-        use gpui::{AppContext, ElementInputHandler, InputHandler};
+    #[sprite_ui::test]
+    fn native_text_commit_without_key_cancels_a_pending_quit(cx: &mut sprite_ui::TestAppContext) {
+        use sprite_ui::{AppContext, ElementInputHandler, InputHandler};
         let (workspace, cx) = test_workspace(cx);
         let view = terminal_view(&workspace, PaneId(0), cx);
         workspace.update(cx, |workspace, cx| {
@@ -621,7 +630,7 @@ mod tests {
             workspace.focus_pane(PaneId(0), cx);
         });
         draw_workspace(cx);
-        let mut handler = ElementInputHandler::new(gpui::Bounds::default(), view);
+        let mut handler = ElementInputHandler::new(sprite_ui::Bounds::default(), view);
         for scope in [CloseScope::Window, CloseScope::Quit] {
             workspace.update(cx, |workspace, cx| {
                 assert!(!workspace.may_close(scope, false, cx));
@@ -650,37 +659,37 @@ mod tests {
     }
 
     struct ShutdownPane {
-        focus: gpui::FocusHandle,
+        focus: sprite_ui::FocusHandle,
         id: PaneId,
         started: std::rc::Rc<std::cell::RefCell<Vec<PaneId>>>,
         completed: std::sync::Arc<std::sync::Mutex<Vec<PaneId>>>,
         shutting_down: bool,
     }
 
-    impl gpui::Focusable for ShutdownPane {
-        fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+    impl sprite_ui::Focusable for ShutdownPane {
+        fn focus_handle(&self, _: &sprite_ui::App) -> sprite_ui::FocusHandle {
             self.focus.clone()
         }
     }
 
-    impl gpui::Render for ShutdownPane {
+    impl sprite_ui::Render for ShutdownPane {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            gpui::div()
+            _: &mut sprite_ui::Window,
+            _: &mut sprite_ui::Context<Self>,
+        ) -> impl sprite_ui::IntoElement {
+            sprite_ui::div()
         }
     }
 
-    impl gpui::EventEmitter<sprite_pane::TitleChanged> for ShutdownPane {}
+    impl sprite_ui::EventEmitter<sprite_pane::TitleChanged> for ShutdownPane {}
 
     impl sprite_pane::Pane for ShutdownPane {
         type Request = crate::surface::channel::SurfaceRequest;
-        fn title(&self) -> Option<gpui::SharedString> {
+        fn title(&self) -> Option<sprite_ui::SharedString> {
             None
         }
-        fn set_allocated(&mut self, _: gpui::Size<gpui::Pixels>) {}
+        fn set_allocated(&mut self, _: sprite_ui::Size<sprite_ui::Pixels>) {}
         fn begin_shutdown(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
             if std::mem::replace(&mut self.shutting_down, true) {
                 return None;
@@ -694,9 +703,9 @@ mod tests {
 
     /// The quit shortcut asks like any close, and holding it down cannot
     /// answer its own question.
-    #[gpui::test]
-    fn a_held_quit_shortcut_cannot_answer_its_own_question(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[sprite_ui::test]
+    fn a_held_quit_shortcut_cannot_answer_its_own_question(cx: &mut sprite_ui::TestAppContext) {
+        use sprite_ui::AppContext;
         QUIT_REQUESTS.with(|requests| requests.set(0));
         let (workspace, cx) = test_workspace(cx);
         workspace.update(cx, |workspace, cx| {
@@ -713,13 +722,13 @@ mod tests {
         } else {
             press("w", platform())
         };
-        cx.simulate_event(gpui::KeyDownEvent {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
             keystroke: quit.clone(),
             is_held: false,
         });
         workspace.read_with(cx, |workspace, _| assert!(workspace.quit_gesture.visible()));
         for _ in 0..3 {
-            cx.simulate_event(gpui::KeyDownEvent {
+            cx.simulate_event(sprite_ui::KeyDownEvent {
                 keystroke: quit.clone(),
                 is_held: true,
             });
@@ -730,7 +739,7 @@ mod tests {
             "a held repeat answered the quit question"
         );
         workspace.read_with(cx, |workspace, _| assert!(workspace.quit_gesture.visible()));
-        cx.simulate_event(gpui::KeyDownEvent {
+        cx.simulate_event(sprite_ui::KeyDownEvent {
             keystroke: quit,
             is_held: false,
         });
@@ -738,13 +747,13 @@ mod tests {
     }
 
     fn gated_panes(
-        workspace: &gpui::Entity<Workspace>,
-        cx: &mut gpui::VisualTestContext,
+        workspace: &sprite_ui::Entity<Workspace>,
+        cx: &mut sprite_ui::VisualTestContext,
     ) -> (
         std::sync::Arc<std::sync::Mutex<Vec<PaneId>>>,
         Vec<async_channel::Sender<()>>,
     ) {
-        use gpui::AppContext;
+        use sprite_ui::AppContext;
         QUIT_REQUESTS.with(|requests| requests.set(0));
         let completed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (gates, receivers): (Vec<_>, Vec<_>) =
@@ -773,8 +782,8 @@ mod tests {
     /// Opens one cleanup's gate and waits until its thread has reported, so
     /// the executor then has the report to run rather than racing the thread.
     fn release(
-        workspace: &gpui::Entity<Workspace>,
-        cx: &mut gpui::VisualTestContext,
+        workspace: &sprite_ui::Entity<Workspace>,
+        cx: &mut sprite_ui::VisualTestContext,
         gates: &[async_channel::Sender<()>],
         index: usize,
     ) {
@@ -786,8 +795,8 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[gpui::test]
-    fn last_pane_waits_for_prior_and_final_cleanup_before_quit(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn last_pane_waits_for_prior_and_final_cleanup_before_quit(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         let (completed, gates) = gated_panes(&workspace, cx);
         workspace.update(cx, |workspace, cx| workspace.close_focused_pane(false, cx));
@@ -812,9 +821,9 @@ mod tests {
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn native_close_keeps_window_until_prior_and_current_cleanup_finish(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (workspace, cx) = test_workspace(cx);
         let (completed, gates) = gated_panes(&workspace, cx);
@@ -835,9 +844,9 @@ mod tests {
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn shortcut_quit_keeps_window_until_prior_and_current_cleanup_finish(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (workspace, cx) = test_workspace(cx);
         let (completed, gates) = gated_panes(&workspace, cx);
@@ -865,29 +874,31 @@ mod tests {
 
     /// A Quit from the Dock, the menu bar or logout, with nothing running,
     /// lets the platform end Sprite only once every pane cleanup has finished.
-    #[gpui::test]
-    fn a_platform_quit_request_is_allowed_only_after_pane_cleanup(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_platform_quit_request_is_allowed_only_after_pane_cleanup(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let (workspace, cx) = test_workspace(cx);
         let (completed, gates) = gated_panes(&workspace, cx);
         cx.update(|_, cx| Workspace::answer_platform_quit_requests(&workspace, cx));
         let first = cx.simulate_should_terminate();
-        assert_eq!(first.answer(), gpui::TerminateAnswer::Cancelled);
+        assert_eq!(first.answer(), sprite_ui::TerminateAnswer::Cancelled);
         let request = cx.simulate_should_terminate();
         cx.run_until_parked();
         assert_eq!(
             request.answer(),
-            gpui::TerminateAnswer::Pending,
+            sprite_ui::TerminateAnswer::Pending,
             "allowed before cleanup"
         );
         release(&workspace, cx, &gates, 0);
         assert_eq!(
             request.answer(),
-            gpui::TerminateAnswer::Pending,
+            sprite_ui::TerminateAnswer::Pending,
             "allowed with a cleanup still running"
         );
         release(&workspace, cx, &gates, 1);
         assert_eq!(completed.lock().unwrap().len(), 2);
-        assert_eq!(request.answer(), gpui::TerminateAnswer::Allowed);
+        assert_eq!(request.answer(), sprite_ui::TerminateAnswer::Allowed);
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
@@ -895,11 +906,11 @@ mod tests {
     /// question on screen and is refused at once, so a logout never waits on
     /// a question nobody has seen. The next request answers the question and
     /// is allowed once pane cleanup has finished.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_platform_quit_request_with_a_busy_pane_asks_then_the_next_one_quits(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
-        use gpui::AppContext;
+        use sprite_ui::AppContext;
         let (workspace, cx) = test_workspace(cx);
         let (completed, gates) = gated_panes(&workspace, cx);
         workspace.update(cx, |workspace, cx| {
@@ -915,7 +926,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             first.answer(),
-            gpui::TerminateAnswer::Cancelled,
+            sprite_ui::TerminateAnswer::Cancelled,
             "a busy pane must refuse the first request"
         );
         workspace.read_with(cx, |workspace, _| {
@@ -929,21 +940,21 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             second.answer(),
-            gpui::TerminateAnswer::Pending,
+            sprite_ui::TerminateAnswer::Pending,
             "allowed before cleanup"
         );
         release(&workspace, cx, &gates, 0);
         release(&workspace, cx, &gates, 1);
         assert_eq!(completed.lock().unwrap().len(), 2);
-        assert_eq!(second.answer(), gpui::TerminateAnswer::Allowed);
+        assert_eq!(second.answer(), sprite_ui::TerminateAnswer::Allowed);
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
     /// A Quit Request that arrives while the quit key's shutdown is already
     /// running is answered by that shutdown's quit, never sooner.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_platform_quit_request_during_an_in_flight_shutdown_waits_for_its_cleanup(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (workspace, cx) = test_workspace(cx);
         let (completed, gates) = gated_panes(&workspace, cx);
@@ -956,19 +967,19 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             request.answer(),
-            gpui::TerminateAnswer::Pending,
+            sprite_ui::TerminateAnswer::Pending,
             "allowed while cleanup was still running"
         );
         release(&workspace, cx, &gates, 0);
         release(&workspace, cx, &gates, 1);
         cx.run_until_parked();
         assert_eq!(completed.lock().unwrap().len(), 2);
-        assert_eq!(request.answer(), gpui::TerminateAnswer::Allowed);
+        assert_eq!(request.answer(), sprite_ui::TerminateAnswer::Allowed);
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
-    #[gpui::test]
-    fn waiting_for_shutdown_refuses_new_tabs_and_splits(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn waiting_for_shutdown_refuses_new_tabs_and_splits(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         let (_completed, gates) = gated_panes(&workspace, cx);
         workspace.update(cx, |workspace, cx| workspace.close_focused_pane(false, cx));
@@ -989,8 +1000,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn a_queued_reload_is_not_applied_during_shutdown(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_queued_reload_is_not_applied_during_shutdown(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         let (_completed, gates) = gated_panes(&workspace, cx);
         let path =
@@ -1023,8 +1034,8 @@ mod tests {
         assert_eq!(QUIT_REQUESTS.with(|requests| requests.get()), 1);
     }
 
-    #[gpui::test]
-    fn completed_removed_cleanup_is_pruned_before_shutdown(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn completed_removed_cleanup_is_pruned_before_shutdown(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         let (completed, gates) = gated_panes(&workspace, cx);
         workspace.update(cx, |workspace, cx| workspace.close_focused_pane(false, cx));
@@ -1046,11 +1057,11 @@ mod tests {
         assert_eq!(completed.lock().unwrap().len(), 2);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn window_shutdown_includes_background_panes_in_identity_order_once(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
-        use gpui::AppContext;
+        use sprite_ui::AppContext;
         let (workspace, cx) = test_workspace(cx);
         cx.background_executor.allow_parking();
         let started = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1140,35 +1151,35 @@ mod tests {
     }
 
     struct RendezvousPane {
-        focus: gpui::FocusHandle,
+        focus: sprite_ui::FocusHandle,
         rendezvous: std::sync::Arc<Rendezvous>,
         shutting_down: bool,
     }
 
-    impl gpui::Focusable for RendezvousPane {
-        fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+    impl sprite_ui::Focusable for RendezvousPane {
+        fn focus_handle(&self, _: &sprite_ui::App) -> sprite_ui::FocusHandle {
             self.focus.clone()
         }
     }
 
-    impl gpui::Render for RendezvousPane {
+    impl sprite_ui::Render for RendezvousPane {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            gpui::div()
+            _: &mut sprite_ui::Window,
+            _: &mut sprite_ui::Context<Self>,
+        ) -> impl sprite_ui::IntoElement {
+            sprite_ui::div()
         }
     }
 
-    impl gpui::EventEmitter<sprite_pane::TitleChanged> for RendezvousPane {}
+    impl sprite_ui::EventEmitter<sprite_pane::TitleChanged> for RendezvousPane {}
 
     impl sprite_pane::Pane for RendezvousPane {
         type Request = crate::surface::channel::SurfaceRequest;
-        fn title(&self) -> Option<gpui::SharedString> {
+        fn title(&self) -> Option<sprite_ui::SharedString> {
             None
         }
-        fn set_allocated(&mut self, _: gpui::Size<gpui::Pixels>) {}
+        fn set_allocated(&mut self, _: sprite_ui::Size<sprite_ui::Pixels>) {}
         fn begin_shutdown(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
             if std::mem::replace(&mut self.shutting_down, true) {
                 return None;
@@ -1182,9 +1193,9 @@ mod tests {
     /// executor, whose fixed pool enough closing panes would otherwise fill.
     /// Each cleanup has a named thread of its own, and all of them block at
     /// once, so quitting takes as long as the slowest pane, not the sum.
-    #[gpui::test]
-    fn pane_cleanups_run_together_on_their_own_named_threads(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[sprite_ui::test]
+    fn pane_cleanups_run_together_on_their_own_named_threads(cx: &mut sprite_ui::TestAppContext) {
+        use sprite_ui::AppContext;
         const PANES: usize = 3;
         let (workspace, cx) = test_workspace(cx);
         cx.background_executor.allow_parking();

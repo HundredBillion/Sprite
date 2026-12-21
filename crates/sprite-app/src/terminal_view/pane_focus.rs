@@ -1,7 +1,7 @@
 //! Pane Focus has one owner: what the window computed, what the worker was
 //! told, and what it is still owed.
 
-use gpui::{App, FocusHandle, Window};
+use sprite_ui::{App, FocusHandle, Window};
 
 #[derive(Default)]
 pub(super) struct PaneFocus {

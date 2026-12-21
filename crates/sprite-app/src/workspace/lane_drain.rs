@@ -4,7 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
-use gpui::{Context, Task, Window};
+use sprite_ui::{Context, Task, Window};
 
 /// Serves `lane` with `serve` until the lane closes or the view is gone,
 /// yielding to the window's other work after every request.
@@ -53,7 +53,7 @@ impl Future for YieldOnce {
 #[cfg(test)]
 mod tests {
     use super::drain_lane;
-    use gpui::{Context, IntoElement, Render, Task, Window};
+    use sprite_ui::{Context, IntoElement, Render, Task, Window};
 
     /// How many stream requests the test serves before it lets its stream
     /// lane run dry, so a drain that never yields ends rather than hangs.
@@ -71,14 +71,16 @@ mod tests {
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            gpui::div()
+            sprite_ui::div()
         }
     }
 
     /// A lane some other connection keeps full must not starve the other
     /// lane's task, which shares the one window thread with it.
-    #[gpui::test]
-    fn a_lane_that_never_runs_dry_does_not_starve_the_other_lane(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_lane_that_never_runs_dry_does_not_starve_the_other_lane(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let (stream_tx, stream_rx) = async_channel::bounded(4);
         let (one_shot_tx, one_shot_rx) = async_channel::bounded(1);
         for _ in 0..4 {

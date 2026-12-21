@@ -31,8 +31,8 @@ fn settings_callback_recovers_latest_values_after_real_event_pressure() {
     );
 }
 
-#[gpui::test]
-fn settings_callback_pressure_child(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn settings_callback_pressure_child(cx: &mut sprite_ui::TestAppContext) {
     if std::env::var_os("SPRITE_SETTINGS_PRESSURE_CHILD").is_none() {
         return;
     }
@@ -120,7 +120,7 @@ fn settings_callback_pressure_child(cx: &mut gpui::TestAppContext) {
             view.pending.settings.is_none(),
             "reverting to what is applied owes nothing"
         );
-        let allocated = gpui::size(px(400.0), px(200.0));
+        let allocated = sprite_ui::size(px(400.0), px(200.0));
         view.set_allocated(allocated);
         let desired_size = super::geometry::grid_size(
             crate::grid::content_area(allocated, view.padding),
@@ -140,7 +140,7 @@ fn settings_callback_pressure_child(cx: &mut gpui::TestAppContext) {
     });
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx);
     });
     assert!(
         cx.debug_bounds("terminal-status").is_some(),
@@ -207,8 +207,8 @@ fn focus_refused_under_a_full_queue_is_delivered_once_admission_recovers() {
 /// Pane Focus is gained while the lane is full; the refused `Focus(true)`
 /// must still reach the child — as CSI I — once the UI resumes and admission
 /// recovers.
-#[gpui::test]
-fn focus_admission_pressure_child(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn focus_admission_pressure_child(cx: &mut sprite_ui::TestAppContext) {
     if std::env::var_os("SPRITE_FOCUS_PRESSURE_CHILD").is_none() {
         return;
     }
@@ -340,8 +340,8 @@ fn focus_admission_pressure_child(cx: &mut gpui::TestAppContext) {
     std::fs::remove_file(gate).unwrap();
 }
 
-#[gpui::test]
-fn natural_completion_retires_idle_admission_recovery(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn natural_completion_retires_idle_admission_recovery(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     let (sender, _exits) = async_channel::unbounded();
@@ -386,8 +386,8 @@ fn natural_completion_retires_idle_admission_recovery(cx: &mut gpui::TestAppCont
     }
 }
 
-#[gpui::test]
-fn disconnected_worker_refuses_reload_and_retires_recovery(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn disconnected_worker_refuses_reload_and_retires_recovery(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     let (sender, _exits) = async_channel::unbounded();
@@ -459,9 +459,9 @@ fn a_refused_selection_press_cannot_extend_the_previous_gesture() {
     );
 }
 
-#[gpui::test]
-fn selection_admission_pressure_child(cx: &mut gpui::TestAppContext) {
-    use gpui::{Modifiers, MouseButton};
+#[sprite_ui::test]
+fn selection_admission_pressure_child(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::{Modifiers, MouseButton};
     if std::env::var_os("SPRITE_SELECTION_PRESSURE_CHILD").is_none() {
         return;
     }
@@ -630,8 +630,8 @@ fn selection_admission_pressure_child(cx: &mut gpui::TestAppContext) {
 /// the pass before the flood's first frame, and on Linux a single 16 KiB read
 /// does. Thirty-two-byte lines make five hundred. The worker still parses far
 /// slower than `yes` writes, so the output permits stay outstanding.
-#[gpui::test]
-fn no_keystroke_is_refused_under_a_sustained_output_flood(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn no_keystroke_is_refused_under_a_sustained_output_flood(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));
@@ -671,7 +671,7 @@ fn no_keystroke_is_refused_under_a_sustained_output_flood(cx: &mut gpui::TestApp
     }
     // `yes` never reads, so stay under the kernel's 1 KiB input queue: the
     // pump would otherwise report a write refusal, which is a different fact.
-    let shown = |cx: &mut gpui::VisualTestContext| {
+    let shown = |cx: &mut sprite_ui::VisualTestContext| {
         view.read_with(cx, |view, _| {
             view.bundle.as_ref().map(|bundle| bundle.generation)
         })

@@ -1,28 +1,28 @@
 //! A picture Sprite draws, and the GPU copy that goes with it.
 //!
-//! GPUI uploads an image to the window's texture atlas the first time it is
-//! drawn and keeps it there until told to drop it, keyed by an identity every
-//! `RenderImage::new` mints afresh. A cache that replaces or forgets a picture
-//! would leave that copy behind for the life of the window. A `Picture`
-//! releases its own: when the last handle goes, its image is queued, and the
-//! window drops everything queued before it draws again. That covers every way
-//! a cache lets go of a picture, including caches not yet written.
+//! `sprite-ui` tracks an image by an identity every `RenderImage::from_rgba`
+//! mints afresh. A cache that replaces or forgets a picture would leave that
+//! copy behind for the life of the window. A `Picture` releases its own: when
+//! the last handle goes, its image is queued, and the window drops everything
+//! queued before it draws again. That covers every way a cache lets go of a
+//! picture, including caches not yet written.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::sync::Arc;
 
-use gpui::{App, RenderImage, Window};
+use sprite_ui::{App, RenderImage, Window};
 
 /// One decoded image, drawn through `image()`.
 #[derive(Debug)]
 pub(crate) struct Picture(Arc<RenderImage>);
 
 impl Picture {
-    pub(crate) fn new(pixels: image::RgbaImage) -> Arc<Self> {
-        Arc::new(Self(Arc::new(RenderImage::new(vec![image::Frame::new(
-            pixels,
-        )]))))
+    pub(crate) fn new(pixels: image::RgbaImage) -> Option<Arc<Self>> {
+        let width = pixels.width();
+        let height = pixels.height();
+        let image = RenderImage::from_rgba(width, height, pixels.into_raw()).ok()?;
+        Some(Arc::new(Self(Arc::new(image))))
     }
 
     /// What an `img` element draws. Hold the `Picture`, not this, between
@@ -69,11 +69,11 @@ impl Drop for Picture {
 /// every window. Called at the start of each window's render, so a copy is
 /// released when the window next renders; every way Sprite lets go of a
 /// picture also asks for a redraw.
-pub(crate) fn release_dropped(window: &mut Window, cx: &mut App) {
+pub(crate) fn release_dropped(_window: &mut Window, cx: &mut App) {
     DRAWS.with(|draws| draws.set(true));
     let released = RELEASED.with(|released| std::mem::take(&mut *released.borrow_mut()));
     for image in released {
-        cx.drop_image(image, Some(window));
+        cx.drop_image(image);
     }
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn released_by(run: impl FnOnce()) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, IntoElement, ParentElement, Render, Styled, div, img, px};
+    use sprite_ui::{Context, DrawnKind, IntoElement, ParentElement, Render, Styled, div, img, px};
 
     /// A window that draws at most one picture, releasing as Sprite's does.
     struct Shows(Option<Arc<Picture>>);
@@ -111,28 +111,42 @@ mod tests {
     }
 
     fn square() -> Arc<Picture> {
-        Picture::new(image::RgbaImage::new(4, 4))
+        Picture::new(image::RgbaImage::new(4, 4)).unwrap()
     }
 
-    fn draw(cx: &mut gpui::VisualTestContext) {
+    fn draw(cx: &mut sprite_ui::VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
     }
 
-    #[gpui::test]
-    fn a_picture_let_go_leaves_the_atlas_before_the_next_frame(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_picture_let_go_leaves_the_atlas_before_the_next_frame(cx: &mut sprite_ui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| Shows(Some(square())));
         draw(cx);
-        assert_eq!(cx.atlas_tile_count(), 1, "drawing uploads the picture");
+        assert_eq!(
+            cx.drawn_primitives()
+                .iter()
+                .filter(|p| p.kind == DrawnKind::PolychromeSprite)
+                .count(),
+            1,
+            "drawing paints the picture"
+        );
         view.update(cx, |view, _| view.0 = None);
         draw(cx);
-        assert_eq!(cx.atlas_tile_count(), 0);
+        assert_eq!(
+            cx.drawn_primitives()
+                .iter()
+                .filter(|p| p.kind == DrawnKind::PolychromeSprite)
+                .count(),
+            0
+        );
+        assert_eq!(queued(), 0, "release_dropped drained the released image");
     }
 
-    #[gpui::test]
-    fn a_picture_still_held_keeps_its_gpu_copy(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_picture_still_held_keeps_its_gpu_copy(cx: &mut sprite_ui::TestAppContext) {
         let held = square();
         let (view, cx) = cx.add_window_view({
             let held = Arc::clone(&held);
@@ -141,25 +155,44 @@ mod tests {
         draw(cx);
         view.update(cx, |view, _| view.0 = None);
         draw(cx);
-        assert_eq!(cx.atlas_tile_count(), 1, "another holder still has it");
+        assert_eq!(queued(), 0, "another holder still has it");
+        assert_eq!(
+            cx.drawn_primitives()
+                .iter()
+                .filter(|p| p.kind == DrawnKind::PolychromeSprite)
+                .count(),
+            0
+        );
         drop(held);
+        assert_eq!(
+            queued(),
+            1,
+            "dropping the last holder queues it for release"
+        );
         draw(cx);
-        assert_eq!(cx.atlas_tile_count(), 0);
+        assert_eq!(queued(), 0, "drawing releases the queued image");
     }
 
-    #[gpui::test]
-    fn dropping_an_image_already_dropped_is_harmless(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn dropping_an_image_already_dropped_is_harmless(cx: &mut sprite_ui::TestAppContext) {
         let first = square();
         let image = first.image();
         let (view, cx) = cx.add_window_view(move |_, _| Shows(Some(first)));
         draw(cx);
-        cx.update(|window, cx| {
-            cx.drop_image(image.clone(), Some(window));
-            cx.drop_image(image, Some(window));
+        cx.update(|_, cx| {
+            cx.drop_image(image.clone());
+            cx.drop_image(image);
         });
         view.update(cx, |view, _| view.0 = Some(square()));
         draw(cx);
-        assert_eq!(cx.atlas_tile_count(), 1, "only the new picture");
+        assert_eq!(
+            cx.drawn_primitives()
+                .iter()
+                .filter(|p| p.kind == DrawnKind::PolychromeSprite)
+                .count(),
+            1,
+            "only the new picture"
+        );
     }
 
     #[test]
@@ -188,7 +221,7 @@ mod tests {
                 && !path.ends_with("picture.rs")
                 && std::fs::read_to_string(&path)
                     .unwrap()
-                    .contains("RenderImage::new(")
+                    .contains("RenderImage::from_rgba(")
             {
                 offenders.push(path);
             }

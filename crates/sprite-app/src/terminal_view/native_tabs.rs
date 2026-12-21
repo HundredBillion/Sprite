@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::prelude::*;
-use gpui::{
+use sprite_ui::prelude::*;
+use sprite_ui::{
     AnyElement, Context, EntityId, MouseButton, Pixels, Point, Render, ScrollHandle, SharedString,
     Window, div, img, px, rgb,
 };
@@ -45,7 +45,7 @@ impl Render for TabDrag {
     }
 }
 
-fn color(value: &str) -> gpui::Rgba {
+fn color(value: &str) -> sprite_ui::Rgba {
     rgb(u32::from_str_radix(&value[1..], 16).unwrap_or(0))
 }
 
@@ -63,17 +63,17 @@ impl Default for NativeTabs {
 
 impl NativeTabs {
     #[cfg(test)]
-    pub(super) fn viewport(&self) -> gpui::Bounds<gpui::Pixels> {
+    pub(super) fn viewport(&self) -> sprite_ui::Bounds<sprite_ui::Pixels> {
         self.scroll.bounds()
     }
 
     #[cfg(test)]
-    pub(super) fn offset(&self) -> gpui::Point<gpui::Pixels> {
+    pub(super) fn offset(&self) -> sprite_ui::Point<sprite_ui::Pixels> {
         self.scroll.offset()
     }
 
     #[cfg(test)]
-    pub(super) fn item_bounds(&self, index: usize) -> gpui::Bounds<gpui::Pixels> {
+    pub(super) fn item_bounds(&self, index: usize) -> sprite_ui::Bounds<sprite_ui::Pixels> {
         let mut bounds = self.scroll.bounds_for_item(index).unwrap();
         bounds.origin += self.scroll.offset();
         bounds
@@ -278,11 +278,11 @@ impl NativeTabs {
                     .downcast_ref::<TabDrag>()
                     .is_some_and(|drag| drag.owner == owner && drag.surface == surface)
             })
-            .on_drag_move(
-                cx.listener(move |view, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
+            .on_drag_move(cx.listener(
+                move |view, event: &sprite_ui::DragMoveEvent<TabDrag>, _, cx| {
                     view.native_tab_drag_move(surface, event, cx);
-                }),
-            )
+                },
+            ))
             .on_drop(cx.listener(move |view, drag: &TabDrag, window, cx| {
                 view.native_tab_drop(drag, window, cx);
             }))

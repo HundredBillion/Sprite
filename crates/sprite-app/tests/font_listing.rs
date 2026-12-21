@@ -12,7 +12,7 @@ fn main() {
     const LISTINGS: usize = 30;
     const LIMIT_BYTES: u64 = 8 * 1024 * 1024;
 
-    gpui::Application::headless().run(|cx| {
+    sprite_ui::Application::headless().run(|cx| {
         let resident = || {
             let Some(bytes) = sprite_app::diagnostics::ResourceSample::read().resident_bytes else {
                 eprintln!("font listing: macOS did not report resident memory");

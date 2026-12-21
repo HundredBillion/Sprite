@@ -11,11 +11,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{
+use sprite_term::Rgb;
+use sprite_ui::{
     AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, Size, StatefulInteractiveElement, Styled, div, img, px, rgb,
 };
-use sprite_term::Rgb;
 
 use crate::config::Highlights;
 use crate::grid_paint::{GridPaint, GridPaintSpec, RowPass, ShapeCache, pack};
@@ -289,7 +289,7 @@ struct Walk<'a> {
 /// themselves; mistaking one for another sends the same event either way.
 fn click_ids(root: &Element, surface: SurfaceId) -> Vec<ElementId> {
     let mut ids = Vec::new();
-    let mut sent: HashMap<&str, u64> = HashMap::new();
+    let mut sent: HashMap<&str, usize> = HashMap::new();
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
         let (on_click, children) = match node {
@@ -376,8 +376,8 @@ pub(crate) fn cells_that_fit(size: Size<Pixels>, metrics: &GridMetrics) -> (u16,
 /// release that ends a drag outside the box reports. `None` only when the
 /// metric has no cell to measure with.
 pub(crate) fn grid_cell_under(
-    position: gpui::Point<Pixels>,
-    origin: gpui::Point<Pixels>,
+    position: sprite_ui::Point<Pixels>,
+    origin: sprite_ui::Point<Pixels>,
     metrics: &GridMetrics,
     cols: u16,
     rows: u16,
@@ -598,7 +598,7 @@ mod tests {
         self, MAX_CONCURRENT_SVG_DECODES, MAX_FILTER_PRIMITIVE_USES, RefusalKind, SvgState,
         merged_floods, render_svg,
     };
-    use gpui::AppContext as _;
+    use sprite_ui::AppContext as _;
 
     /// Stands in for the view that draws a Surface: a finished decode tells
     /// this entity to draw again.
@@ -607,7 +607,7 @@ mod tests {
     /// One frame of `description`, as a view draws it: builds the elements,
     /// then starts the decodes that frame asked for.
     fn draw_frame(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
         owner: &Entity<Owner>,
         cache: &mut ElementImageCache,
         description: &Description,
@@ -652,11 +652,11 @@ mod tests {
             assert!(render_svg(svg, Some(target)).is_none());
         }
         let image = render_svg(svg, Some(3.0)).unwrap();
-        assert_eq!(image.as_bytes(0).unwrap().len(), 3 * 5 * 4);
+        assert_eq!(image.pixels().len(), 3 * 5 * 4);
     }
 
-    #[gpui::test]
-    fn element_image_cache_bounds_retained_pixels_and_resets(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn element_image_cache_bounds_retained_pixels_and_resets(cx: &mut sprite_ui::TestAppContext) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
         let registry = TokenRegistry::new(&Colors::default());
@@ -681,7 +681,7 @@ mod tests {
         cx.run_until_parked();
         let retained: usize = (0..5)
             .filter_map(|n| cache.image_for(&svg(n)))
-            .map(|image| image.as_bytes(0).unwrap().len())
+            .map(|image| image.pixels().len())
             .sum();
         assert_eq!(retained, 64 * 1024 * 1024);
         assert_eq!(cache.retained_bytes(), 64 * 1024 * 1024);
@@ -697,10 +697,10 @@ mod tests {
             .collect();
         assert_eq!(refused.len(), 1, "exactly one image is over the budget");
         let kept = (0..5).find(|n| !refused.contains(n)).unwrap();
-        let first = cache.image_for(&svg(kept)).unwrap().id;
+        let first = cache.image_for(&svg(kept)).unwrap().id();
         draw_frame(cx, &owner, &mut cache, &document, &registry, &connection);
         cx.run_until_parked();
-        assert_eq!(cache.image_for(&svg(kept)).unwrap().id, first);
+        assert_eq!(cache.image_for(&svg(kept)).unwrap().id(), first);
         assert!(
             cache.image_for(&svg(refused[0])).is_none(),
             "redrawing the same description does not retry it"
@@ -717,9 +717,9 @@ mod tests {
         assert!(cache.image_for(&svg(4)).is_some());
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn retaining_a_new_description_releases_what_it_does_not_draw_and_retries_what_did_not_fit(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
@@ -790,8 +790,10 @@ mod tests {
     /// once more after a decode finishes; every other frame finds each image
     /// by its place in the tree, so a repaint never hashes or compares the
     /// text.
-    #[gpui::test]
-    fn an_unchanged_description_never_looks_its_svg_text_up_again(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn an_unchanged_description_never_looks_its_svg_text_up_again(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
         let registry = TokenRegistry::new(&Colors::default());
@@ -939,8 +941,7 @@ mod tests {
         let image = render_svg(svg, None).expect("SVG decodes");
         assert!(
             image
-                .as_bytes(0)
-                .unwrap()
+                .pixels()
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -948,9 +949,9 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn legacy_image_redraw_reuses_decode_and_new_cache_decodes_changed_svg(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (ours, _theirs) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
@@ -977,15 +978,15 @@ mod tests {
         draw_frame(cx, &owner, &mut cache, &blue, &registry, &connection);
         cx.run_until_parked();
         assert!(Arc::ptr_eq(&first, &cache.image_for(&svg("blue")).unwrap()));
-        let first_id = first.id;
+        let first_id = first.id();
         drop(first);
         let red = document("red");
         cache = ElementImageCache::default();
         draw_frame(cx, &owner, &mut cache, &red, &registry, &connection);
         cx.run_until_parked();
         let second = cache.image_for(&svg("red")).unwrap();
-        assert_eq!(&second.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
-        assert_ne!(second.id, first_id);
+        assert_eq!(&second.pixels()[..4], &[255, 0, 0, 255]);
+        assert_ne!(second.id(), first_id);
     }
 
     #[test]
@@ -1061,7 +1062,7 @@ mod tests {
 
     #[test]
     fn a_box_holds_the_whole_cells_that_fit_it_and_no_part_of_one() {
-        use gpui::size;
+        use sprite_ui::size;
 
         let metrics = GridMetrics {
             cells: crate::terminal_view::CellMetrics::fixture(8.0, 16.0),
@@ -1157,8 +1158,8 @@ mod tests {
 
     #[test]
     fn a_pointer_inside_the_grid_lands_in_its_cell() {
-        let origin = gpui::point(px(100.0), px(50.0));
-        let position = gpui::point(px(100.0 + 8.0 * 5.0 + 3.0), px(50.0 + 16.0 * 2.0 + 1.0));
+        let origin = sprite_ui::point(px(100.0), px(50.0));
+        let position = sprite_ui::point(px(100.0 + 8.0 * 5.0 + 3.0), px(50.0 + 16.0 * 2.0 + 1.0));
         assert_eq!(
             grid_cell_under(position, origin, &metrics(8.0, 16.0), 80, 24),
             Some((2, 5))
@@ -1167,8 +1168,8 @@ mod tests {
 
     #[test]
     fn a_pointer_outside_the_grid_is_clamped_to_its_edge() {
-        let origin = gpui::point(px(0.0), px(0.0));
-        let far = gpui::point(px(10_000.0), px(-40.0));
+        let origin = sprite_ui::point(px(0.0), px(0.0));
+        let far = sprite_ui::point(px(10_000.0), px(-40.0));
         assert_eq!(
             grid_cell_under(far, origin, &metrics(8.0, 16.0), 80, 24),
             Some((0, 79))
@@ -1177,7 +1178,7 @@ mod tests {
 
     #[test]
     fn a_grid_with_no_cell_size_has_no_cell_under_the_pointer() {
-        let origin = gpui::point(px(0.0), px(0.0));
+        let origin = sprite_ui::point(px(0.0), px(0.0));
         assert_eq!(
             grid_cell_under(origin, origin, &metrics(0.0, 16.0), 80, 24),
             None
@@ -1191,9 +1192,9 @@ mod tests {
         assert_eq!(wheel_turns(0, "up", "down"), None);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_pending_image_draws_nothing_and_nothing_is_rasterised_until_the_executor_runs(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
@@ -1235,9 +1236,9 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_document_over_the_filter_cap_is_refused_never_rasterised_and_not_tried_again(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
@@ -1278,9 +1279,9 @@ mod tests {
         assert_eq!(cache.decodes(), 1, "a refused document is decoded once");
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_cache_decodes_at_most_two_images_at_a_time_in_the_order_they_were_drawn(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
@@ -1326,9 +1327,9 @@ mod tests {
         assert!((0..5).all(|n| cache.image_for(&svg(n)).is_some()));
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_decode_that_finishes_after_its_image_left_the_description_is_discarded(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
@@ -1366,9 +1367,9 @@ mod tests {
         assert_eq!(cache.retained_bytes(), 4 * 4 * 4);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_decode_refused_for_a_budget_an_update_has_since_freed_is_tried_again(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();
@@ -1414,9 +1415,9 @@ mod tests {
         assert_eq!(cache.retained_bytes(), 16 * 1024 * 1024);
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_decode_for_an_image_dropped_and_drawn_again_is_installed_once(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (ours, _peer) = UnixStream::pair().unwrap();
         let connection = SurfaceConnection::new(&ours).unwrap();

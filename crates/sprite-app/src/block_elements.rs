@@ -123,7 +123,7 @@ fn between(start: f32, end: f32, fraction: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::grid_paint::snap;
-    use gpui::px;
+    use sprite_ui::px;
 
     /// The character from the bug report: the Claude Code mascot is a run of
     /// full blocks, and it showed a vertical seam every fifth column.

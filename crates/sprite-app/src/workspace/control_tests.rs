@@ -10,7 +10,7 @@ impl Drop for PrivateRuntime {
     }
 }
 
-fn private_runtime(module: &str, cx: &gpui::TestAppContext) -> bool {
+fn private_runtime(module: &str, cx: &sprite_ui::TestAppContext) -> bool {
     use std::os::unix::fs::DirBuilderExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -52,7 +52,10 @@ struct Target {
     socket: std::path::PathBuf,
 }
 
-fn target(workspace: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Target {
+fn target(
+    workspace: &sprite_ui::Entity<Workspace>,
+    cx: &mut sprite_ui::VisualTestContext,
+) -> Target {
     workspace.read_with(cx, |workspace, _| Target {
         window: workspace.control.window().to_owned(),
         socket: workspace
@@ -64,7 +67,7 @@ fn target(workspace: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext)
 }
 
 /// Sends one raw line to a window socket, running the window until it answers.
-fn send(socket: &std::path::Path, line: String, cx: &mut gpui::VisualTestContext) -> Value {
+fn send(socket: &std::path::Path, line: String, cx: &mut sprite_ui::VisualTestContext) -> Value {
     let socket = socket.to_path_buf();
     let thread = std::thread::spawn(move || {
         control::client::exchange(&socket, &line, std::time::Duration::from_secs(3))
@@ -78,7 +81,7 @@ fn send(socket: &std::path::Path, line: String, cx: &mut gpui::VisualTestContext
     thread.join().unwrap().unwrap()
 }
 
-fn ask(target: &Target, operation: Operation, cx: &mut gpui::VisualTestContext) -> Value {
+fn ask(target: &Target, operation: Operation, cx: &mut sprite_ui::VisualTestContext) -> Value {
     let request = Request {
         protocol: PROTOCOL.into(),
         id: "test".into(),
@@ -91,8 +94,8 @@ fn ask(target: &Target, operation: Operation, cx: &mut gpui::VisualTestContext) 
 
 /// Any process of the window's user can drive it: the socket is the window's
 /// own file in a private directory, and a request carries no key.
-#[gpui::test]
-fn any_process_of_the_user_can_drive_a_window_without_a_key(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn any_process_of_the_user_can_drive_a_window_without_a_key(cx: &mut sprite_ui::TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
     if !private_runtime(module_path!(), cx) {
         return;
@@ -147,8 +150,10 @@ fn any_process_of_the_user_can_drive_a_window_without_a_key(cx: &mut gpui::TestA
     assert!(!target.socket.exists(), "a closed window leaves no socket");
 }
 
-#[gpui::test]
-fn public_control_manages_background_panes_and_preserves_resize(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn public_control_manages_background_panes_and_preserves_resize(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -232,8 +237,8 @@ fn public_control_manages_background_panes_and_preserves_resize(cx: &mut gpui::T
     );
 }
 
-#[gpui::test]
-fn public_control_input_is_sent_unchecked(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn public_control_input_is_sent_unchecked(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -301,7 +306,7 @@ fn public_control_input_is_sent_unchecked(cx: &mut gpui::TestAppContext) {
 
 /// Runs a `sprite panes` command line in this process, running the window
 /// until it returns.
-fn public_cli(arguments: &[&str], cx: &mut gpui::VisualTestContext) -> (u8, Value, String) {
+fn public_cli(arguments: &[&str], cx: &mut sprite_ui::VisualTestContext) -> (u8, Value, String) {
     let arguments: Vec<String> = arguments.iter().map(|s| (*s).to_owned()).collect();
     let thread = std::thread::spawn(move || {
         let crate::Invocation::PaneControl(args) = crate::parse_arguments(arguments).unwrap()
@@ -328,8 +333,8 @@ fn public_cli(arguments: &[&str], cx: &mut gpui::VisualTestContext) -> (u8, Valu
 
 /// The command line finds the window from the pane address alone: no access
 /// file, no prompt.
-#[gpui::test]
-fn the_cli_lists_renames_and_types_with_no_access_file(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn the_cli_lists_renames_and_types_with_no_access_file(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -386,8 +391,8 @@ fn the_cli_lists_renames_and_types_with_no_access_file(cx: &mut gpui::TestAppCon
     );
 }
 
-#[gpui::test]
-fn public_close_of_a_busy_pane_removes_it_at_once(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn public_close_of_a_busy_pane_removes_it_at_once(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -428,9 +433,9 @@ fn public_close_of_a_busy_pane_removes_it_at_once(cx: &mut gpui::TestAppContext)
     );
 }
 
-#[gpui::test]
+#[sprite_ui::test]
 fn public_move_resolves_natural_exit_in_current_tab_and_rejects_foreign_window(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     if !private_runtime(module_path!(), cx) {
         return;
@@ -476,8 +481,8 @@ fn public_move_resolves_natural_exit_in_current_tab_and_rejects_foreign_window(
     assert_eq!(listing["result"]["panes"][0]["id"], destination);
 }
 
-#[gpui::test]
-fn public_final_pane_close_replies_before_endpoint_teardown(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn public_final_pane_close_replies_before_endpoint_teardown(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -490,8 +495,8 @@ fn public_final_pane_close_replies_before_endpoint_teardown(cx: &mut gpui::TestA
     assert!(!descriptor.socket.exists());
 }
 
-#[gpui::test]
-fn public_pane_creation_admission_is_bounded(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn public_pane_creation_admission_is_bounded(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -527,8 +532,8 @@ fn public_pane_creation_admission_is_bounded(cx: &mut gpui::TestAppContext) {
     );
 }
 
-#[gpui::test]
-fn public_control_preserves_surfaces_when_moving_their_pane(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn public_control_preserves_surfaces_when_moving_their_pane(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -606,8 +611,8 @@ fn public_control_preserves_surfaces_when_moving_their_pane(cx: &mut gpui::TestA
 
 /// Two windows have their own sockets and their own pane addresses, so an
 /// address only ever reaches the window it names.
-#[gpui::test]
-fn each_window_answers_only_for_its_own_panes(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn each_window_answers_only_for_its_own_panes(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -665,10 +670,10 @@ fn created_pane(response: &Value) -> u64 {
 
 /// Closes a pane through Pane Control and checks it is gone afterwards.
 fn close_by_control(
-    workspace: &gpui::Entity<Workspace>,
+    workspace: &sprite_ui::Entity<Workspace>,
     descriptor: &Target,
     pane: u64,
-    cx: &mut gpui::VisualTestContext,
+    cx: &mut sprite_ui::VisualTestContext,
 ) {
     let request = || Operation::Close {
         pane: format!("{}:{pane}", descriptor.window),
@@ -683,8 +688,8 @@ fn close_by_control(
     });
 }
 
-#[gpui::test]
-fn every_way_of_closing_a_pane_forgets_its_label(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn every_way_of_closing_a_pane_forgets_its_label(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -717,7 +722,7 @@ fn every_way_of_closing_a_pane_forgets_its_label(cx: &mut gpui::TestAppContext) 
         );
         assert_eq!(renamed["outcome"], "ok");
     }
-    let labelled = |cx: &mut gpui::VisualTestContext| {
+    let labelled = |cx: &mut sprite_ui::VisualTestContext| {
         workspace.read_with(cx, |workspace, _| workspace.labelled_panes())
     };
     assert_eq!(
@@ -754,8 +759,8 @@ fn every_way_of_closing_a_pane_forgets_its_label(cx: &mut gpui::TestAppContext) 
     assert_eq!(labelled(cx), [0].into_iter().collect());
 }
 
-#[gpui::test]
-fn only_open_panes_count_toward_the_cap(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn only_open_panes_count_toward_the_cap(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
@@ -789,8 +794,8 @@ fn only_open_panes_count_toward_the_cap(cx: &mut gpui::TestAppContext) {
 
 /// A full control lane refuses at once, and a request a caller already gave
 /// up on is never applied later.
-#[gpui::test]
-fn a_full_control_lane_refuses_without_late_mutation(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_full_control_lane_refuses_without_late_mutation(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }

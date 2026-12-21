@@ -1,0 +1,43 @@
+[package]
+name = "sprite-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+async-channel = { workspace = true }
+async-task = { workspace = true }
+bytemuck = { workspace = true }
+etagere = { workspace = true }
+parking_lot = { workspace = true }
+rustc-hash = { workspace = true }
+sprite-ui-macros = { workspace = true }
+taffy = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
+core-foundation = { workspace = true }
+core-graphics = { workspace = true }
+core-text = { workspace = true }
+core-video = { workspace = true }
+dispatch2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-metal = { workspace = true }
+objc2-quartz-core = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+toml = { workspace = true }

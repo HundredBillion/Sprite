@@ -33,6 +33,7 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 sprite-pane = { workspace = true }
 sprite-term = { workspace = true }
+sprite-ui = { workspace = true }
 libc = "=0.2.189"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.20", default-features = false, features = ["fmt", "env-filter", "registry", "std"] }
@@ -40,19 +41,8 @@ tracing-subscriber = { version = "=0.3.20", default-features = false, features =
 [dev-dependencies]
 proptest = { version = "=1.10.0", default-features = false, features = ["std"] }
 serde_json = { workspace = true }
-gpui = { workspace = true, features = ["test-support"] }
+sprite-ui = { workspace = true, features = ["test-support"] }
 sprite-term = { workspace = true, features = ["test-support"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gpui = { workspace = true, features = ["wayland", "x11"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-# `font-kit` is off in the workspace default (`default-features = false`), but on
-# macOS gpui uses it to select its real text system: without the feature it
-# installs a `NoopTextSystem` that draws quads (the block cursor) and no glyphs,
-# so the terminal shows a cursor over blank rows. On Linux the `wayland`/`x11`
-# features already pull `font-kit` in, which is why only macOS needed this.
-gpui = { workspace = true, features = ["font-kit"] }
 
 [features]
 startup-benchmark = []

@@ -101,7 +101,7 @@ impl Workspace {
     /// rename and must go no further.
     pub(super) fn rename_key(
         &mut self,
-        keystroke: &gpui::Keystroke,
+        keystroke: &sprite_ui::Keystroke,
         cx: &mut Context<Self>,
     ) -> bool {
         let Mode::Renaming(renaming) = &mut self.mode else {
@@ -160,7 +160,7 @@ pub(super) enum RenameStep {
 /// the last one, keep, or abandon. GPUI has no text field, and a tab name needs
 /// none of what one would add — no cursor movement, no selection, no IME
 /// composition. Pure, so every key can be asserted without a window.
-pub(super) fn rename_step(text: &str, keystroke: &gpui::Keystroke) -> RenameStep {
+pub(super) fn rename_step(text: &str, keystroke: &sprite_ui::Keystroke) -> RenameStep {
     match keystroke.key.as_str() {
         "enter" => RenameStep::Commit(text.to_owned()),
         "escape" => RenameStep::Cancel,
@@ -186,7 +186,7 @@ pub(super) fn window_title(title: Option<&str>) -> &str {
 }
 
 impl Workspace {
-    pub(super) fn tab_elements(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+    pub(super) fn tab_elements(&self, cx: &mut Context<Self>) -> Vec<sprite_ui::Div> {
         let active_tab = self.tabs.active_tab();
         self.labels
             .iter()
@@ -219,7 +219,7 @@ impl Workspace {
                         TAB_INACTIVE_FG
                     }))
                     .on_mouse_down(
-                        gpui::MouseButton::Left,
+                        sprite_ui::MouseButton::Left,
                         cx.listener(move |workspace, _event, _window, cx| {
                             workspace.focus_tab(tab, cx);
                         }),
@@ -233,11 +233,11 @@ impl Workspace {
 mod tests {
     use super::super::test_support::*;
     use super::*;
-    #[gpui::test]
+    #[sprite_ui::test]
     fn pushed_titles_update_labels_and_closed_panes_release_subscriptions(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
-        use gpui::AppContext;
+        use sprite_ui::AppContext;
         let (workspace, cx) = test_workspace(cx);
         let pane = workspace.update(cx, |workspace, cx| {
             let pane = cx.new(|cx| BusyPane {

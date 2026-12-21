@@ -3,11 +3,11 @@
 //! excluded. Shaping is counted through the live shape cache but not timed:
 //! GPUI shapes text only through a window, and none can be opened headless.
 
-use gpui::px;
 use sprite_term::{
     CellStyle, CellWidth, CursorSnapshot, CursorStyle, HyperlinkSpan, RenderCell, RenderRow,
     RenderSnapshot, Rgb, SnapshotColor, TerminalSize, UnderlineStyle, Viewport,
 };
+use sprite_ui::px;
 
 use crate::grid::prepare_rows;
 use crate::grid_paint::{GridPaint, GridPaintSpec, RowPass};

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use gpui::SharedString;
 use sprite_term::{HistorySnapshot, SessionError, TerminalEvent, Ticket};
+use sprite_ui::SharedString;
 
 /// One thing an event asks the view to do.
 #[derive(Debug, PartialEq, Eq)]
