@@ -406,6 +406,7 @@ pub struct Window {
     glyph_atlas_poly: BoundedAtlas<WindowGlyphKey>,
     glyph_raster_bounds: FxHashMap<WindowGlyphKey, Bounds<DevicePixels>>,
     glyph_frame_index: u64,
+    render_image_textures: FxHashMap<u64, TextureId>,
 }
 
 impl Window {
@@ -479,6 +480,7 @@ impl Window {
             glyph_atlas_poly: BoundedAtlas::new(AtlasTextureKind::Polychrome),
             glyph_raster_bounds: FxHashMap::default(),
             glyph_frame_index: 1,
+            render_image_textures: FxHashMap::default(),
         }
     }
 
@@ -1988,6 +1990,15 @@ impl Window {
         });
     }
 
+    /// Retires any GPU texture lazily uploaded for `image_id`.
+    pub(crate) fn retire_render_image(&mut self, image_id: u64) {
+        if let Some(tex_id) = self.render_image_textures.remove(&image_id)
+            && let Some(gpu) = self.platform_window.gpu_backend_mut()
+        {
+            gpu.retire_texture(tex_id);
+        }
+    }
+
     /// Paints an image texture or [`crate::widgets::image::RenderImage`] onto the scene.
     pub fn paint_image(
         &mut self,
@@ -1996,7 +2007,21 @@ impl Window {
         image: &crate::widgets::image::RenderImage,
         grayscale: bool,
     ) {
-        let tex_id = image.texture_id().unwrap_or(TextureId::INVALID);
+        let tex_id = if let Some(id) = image.texture_id() {
+            id
+        } else if let Some(&cached) = self.render_image_textures.get(&image.id()) {
+            cached
+        } else if let Some(gpu) = self.platform_window.gpu_backend_mut() {
+            match gpu.create_texture(image.width(), image.height(), image.pixels()) {
+                Ok(id) => {
+                    self.render_image_textures.insert(image.id(), id);
+                    id
+                }
+                Err(_) => TextureId::INVALID,
+            }
+        } else {
+            TextureId::INVALID
+        };
         let source_uv = Bounds::new(point(0.0, 0.0), size(1.0, 1.0));
         self.paint_texture(bounds, tex_id, source_uv, corner_radii, grayscale);
     }

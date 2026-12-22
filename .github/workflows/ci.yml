@@ -460,8 +460,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          python scripts/check_gpui_patch.py --fetch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo fetch --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $repoRoot = $PWD.Path

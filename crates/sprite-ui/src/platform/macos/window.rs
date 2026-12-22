@@ -504,11 +504,11 @@ define_class!(
                     state.modifiers = keystroke.modifiers;
                     state.capslock = parse_capslock(modifier_flags);
                 }
-                let _res = MacWindowState::dispatch_input_event(
+                let res = MacWindowState::dispatch_input_event(
                     &state_rc,
                     PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held }),
                 );
-                true
+                !res.propagate || res.default_prevented
             })
         }
 

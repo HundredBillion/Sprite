@@ -615,6 +615,7 @@ impl Render for TerminalView {
                 // never also be typed into the child.
                 if let Some(shortcut) = application_shortcut(&event.keystroke) {
                     view.perform(shortcut, cx);
+                    cx.stop_propagation();
                     return;
                 }
 

@@ -725,8 +725,14 @@ impl App {
         self.entities.state_generation(entity_id)
     }
 
-    /// Releases a [`RenderImage`] handle cleanly on the main thread.
+    /// Releases a [`RenderImage`] handle cleanly on the main thread, retiring any cached GPU texture.
     pub fn drop_image(&mut self, image: Arc<crate::widgets::image::RenderImage>) {
+        let image_id = image.id();
+        for (_, slot) in self.windows.iter_mut() {
+            if let Some(win) = slot.as_deref_mut() {
+                win.retire_render_image(image_id);
+            }
+        }
         drop(image);
     }
 
