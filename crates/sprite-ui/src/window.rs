@@ -2036,10 +2036,12 @@ impl Window {
         placements: Vec<TexturePlacementRef>,
     ) {
         self.paint_surface_with_details(
+            crate::id::GridId::INVALID,
             bounds,
             size(px(8.0), px(16.0)),
             row_slots,
             cells,
+            Vec::new(),
             Vec::new(),
             decorations,
             placements,
@@ -2049,10 +2051,12 @@ impl Window {
     #[allow(clippy::too_many_arguments)]
     fn paint_surface_with_details(
         &mut self,
+        grid_id: crate::id::GridId,
         bounds: Bounds<Pixels>,
         cell_size: Size<Pixels>,
         row_slots: Vec<u32>,
         cells: Vec<GridCellInstance>,
+        dirty_rows: Vec<usize>,
         overflow_glyphs: Vec<crate::retained::OverflowGlyph>,
         decorations: Vec<GridDecorationInstance>,
         placements: Vec<TexturePlacementRef>,
@@ -2060,11 +2064,13 @@ impl Window {
         let scale = self.scale_factor;
         self.next_frame.scene.insert_primitive(PaintSurface {
             order: 0,
+            grid_id,
             bounds: bounds.scale(scale),
             content_mask: self.content_mask().scale(scale),
             cell_size: cell_size.scale(scale),
             row_slots,
             cells,
+            dirty_rows,
             overflow_glyphs,
             decorations,
             placements,
@@ -2109,10 +2115,12 @@ impl Window {
         }
 
         self.paint_surface_with_details(
+            grid.id(),
             surface_bounds,
             grid.cell_size(),
             grid.row_slots().to_vec(),
             grid.cells().to_vec(),
+            grid.dirty_row_indices(),
             grid.overflow_glyphs(),
             grid.decorations().to_vec(),
             placement_refs,

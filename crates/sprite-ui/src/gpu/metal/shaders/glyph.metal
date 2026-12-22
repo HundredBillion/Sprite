@@ -1,19 +1,5 @@
 #include "common.metal"
 
-struct MetalGlyphUniforms {
-    float viewport_width;
-    float viewport_height;
-    uint count;
-    uint mono_atlas_pages;
-    uint poly_atlas_pages;
-    float mono_atlas_width;
-    float mono_atlas_height;
-    float poly_atlas_width;
-    float poly_atlas_height;
-    float grayscale_enhanced_contrast;
-    float gamma_ratios[4];
-};
-
 struct MetalGlyphInstance {
     float bounds[4];
     float clip[4];
@@ -57,7 +43,7 @@ vertex GlyphVertexOut glyph_vertex(
     uint vertex_id [[vertex_id]],
     uint instance_id [[instance_id]],
     constant MetalGlyphInstance *glyphs [[buffer(0)]],
-    constant MetalGlyphUniforms &uniforms [[buffer(1)]]
+    constant MetalFrameUniforms &uniforms [[buffer(1)]]
 ) {
     GlyphVertexOut out;
     out.uv = float2(0.0f);
@@ -70,7 +56,7 @@ vertex GlyphVertexOut glyph_vertex(
     out.clip_distance[2] = -1.0f;
     out.clip_distance[3] = -1.0f;
 
-    if (instance_id >= uniforms.count || vertex_id >= 6u) {
+    if (vertex_id >= 6u) {
         out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
         return out;
     }
@@ -117,7 +103,7 @@ vertex GlyphVertexOut glyph_vertex(
 
 fragment float4 glyph_fragment(
     GlyphFragmentIn in [[stage_in]],
-    constant MetalGlyphUniforms &uniforms [[buffer(1)]],
+    constant MetalFrameUniforms &uniforms [[buffer(1)]],
     texture2d_array<float> mono_atlas [[texture(0)]],
     texture2d_array<float> poly_atlas [[texture(1)]]
 ) {

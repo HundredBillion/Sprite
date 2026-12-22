@@ -33,10 +33,10 @@ use crate::gpu::{
     QuadPrimitive, RetirementRing, ShadowPrimitive, SpritePrimitive, TextureLayer,
     TexturePlacementRef, UnderlinePrimitive, VramBudget,
 };
-use crate::id::TextureId;
+use crate::id::{GridId, TextureId};
 use crate::retained::{
-    OverflowGlyph, alloc_texture_id, free_texture_id, is_mutable_texture_live,
-    snapshot_mutable_texture_if_stale, take_retired_mutable_textures,
+    OverflowGlyph, TextureDirtyRect, alloc_texture_id, free_texture_id, is_mutable_texture_live,
+    snapshot_mutable_texture_if_stale, take_retired_grids, take_retired_mutable_textures,
     total_live_mutable_texture_bytes,
 };
 
@@ -61,11 +61,20 @@ const DEFAULT_GRAYSCALE_ENHANCED_CONTRAST: f32 = 1.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct MetalQuadUniforms {
+struct MetalFrameUniforms {
     viewport_width: f32,
     viewport_height: f32,
-    count: u32,
-    _pad: u32,
+    mono_atlas_pages: u32,
+    poly_atlas_pages: u32,
+    mono_atlas_width: f32,
+    mono_atlas_height: f32,
+    poly_atlas_width: f32,
+    poly_atlas_height: f32,
+    grayscale_enhanced_contrast: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+    gamma_ratios: [f32; 4],
 }
 
 #[repr(C)]
@@ -110,22 +119,6 @@ struct MetalShadowInstance {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct MetalGlyphUniforms {
-    viewport_width: f32,
-    viewport_height: f32,
-    count: u32,
-    mono_atlas_pages: u32,
-    poly_atlas_pages: u32,
-    mono_atlas_width: f32,
-    mono_atlas_height: f32,
-    poly_atlas_width: f32,
-    poly_atlas_height: f32,
-    grayscale_enhanced_contrast: f32,
-    gamma_ratios: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct MetalGlyphInstance {
     bounds: [f32; 4],
     clip: [f32; 4],
@@ -133,15 +126,6 @@ struct MetalGlyphInstance {
     color_hsla: [f32; 4],
     atlas_page: u32,
     polychrome: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct MetalSpriteUniforms {
-    viewport_width: f32,
-    viewport_height: f32,
-    count: u32,
-    _pad: u32,
 }
 
 #[repr(C)]
@@ -247,6 +231,66 @@ struct PendingBlitUpload {
     dst_texture: Retained<ProtocolObject<dyn MTLTexture>>,
 }
 
+struct PendingBufferBlit {
+    staging_offset: usize,
+    dst_buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    dst_offset: usize,
+    size: usize,
+}
+
+struct PersistentGridBuffer {
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    capacity_cells: usize,
+    cell_count: usize,
+    cols: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ScissorKey {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+impl ScissorKey {
+    const fn to_mtl(self) -> MTLScissorRect {
+        MTLScissorRect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+struct FrameUniformBinding {
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    offset: usize,
+}
+
+enum ActiveBatch {
+    None,
+    Quads {
+        scissor: ScissorKey,
+        instances: Vec<MetalQuadInstance>,
+    },
+    Underlines {
+        scissor: ScissorKey,
+        instances: Vec<MetalUnderlineInstance>,
+    },
+    Glyphs {
+        scissor: ScissorKey,
+        instances: Vec<MetalGlyphInstance>,
+    },
+    Sprites {
+        scissor: ScissorKey,
+        texture: TextureId,
+        gpu_tex: Retained<ProtocolObject<dyn MTLTexture>>,
+        instances: Vec<MetalSpriteInstance>,
+    },
+}
+
 struct PendingTextureUpload {
     bytes_per_row: usize,
     width: u32,
@@ -284,12 +328,41 @@ impl Drop for SemaphoreGuard {
     }
 }
 
+struct DirtyCellRun {
+    dst_cell_offset: usize,
+    cells: Vec<GridCellInstance>,
+}
+
+enum QueuedGridCells {
+    Transient(Vec<GridCellInstance>),
+    PersistentFull {
+        grid_id: GridId,
+        cols: usize,
+        cells: Vec<GridCellInstance>,
+    },
+    PersistentDelta {
+        grid_id: GridId,
+        cell_count: usize,
+        runs: Vec<DirtyCellRun>,
+    },
+}
+
+impl QueuedGridCells {
+    fn cell_count(&self) -> usize {
+        match self {
+            Self::Transient(cells) => cells.len(),
+            Self::PersistentFull { cells, .. } => cells.len(),
+            Self::PersistentDelta { cell_count, .. } => *cell_count,
+        }
+    }
+}
+
 struct QueuedGrid {
     bounds: Bounds<ScaledPixels>,
     clip: Bounds<ScaledPixels>,
     cell_size: Size<ScaledPixels>,
     row_slots: Vec<u32>,
-    cells: Vec<GridCellInstance>,
+    cells: QueuedGridCells,
     overflow_glyphs: Vec<OverflowGlyph>,
     decorations: Vec<GridDecorationInstance>,
     placements: Vec<TexturePlacementRef>,
@@ -336,12 +409,18 @@ pub struct MetalGpu {
     mono_array: AtlasGpuArray,
     poly_array: AtlasGpuArray,
     textures: FxHashMap<TextureId, GpuTextureRecord>,
+    grid_buffers: FxHashMap<GridId, PersistentGridBuffer>,
     vram_budget: VramBudget,
     retirement_ring: RetirementRing<RetiredGpuResource>,
     queued_draws: Vec<QueuedDraw>,
     pending_texture_uploads: Vec<PendingTextureUpload>,
     pending_blits: Vec<PendingBlitUpload>,
+    pending_buffer_blits: Vec<PendingBufferBlit>,
     pending_atlas_uploads: Vec<PendingAtlasUpload>,
+    last_frame_grid_upload_bytes: usize,
+    last_frame_grid_buffer_allocs: usize,
+    last_frame_texture_upload_bytes: usize,
+    last_frame_draw_calls: usize,
 }
 
 const fn align_up(value: usize, align: usize) -> usize {
@@ -382,11 +461,11 @@ fn sanitize_uv_axis(raw_origin: f32, raw_size: f32) -> (f32, f32) {
     (u0, u1 - u0)
 }
 
-fn clamp_scissor_rect(
+fn clamp_scissor_key(
     clip: Bounds<ScaledPixels>,
     target_w: u32,
     target_h: u32,
-) -> Option<MTLScissorRect> {
+) -> Option<ScissorKey> {
     if target_w == 0 || target_h == 0 {
         return None;
     }
@@ -406,12 +485,20 @@ fn clamp_scissor_rect(
     if right <= left || bottom <= top {
         return None;
     }
-    Some(MTLScissorRect {
+    Some(ScissorKey {
         x: left as usize,
         y: top as usize,
         width: (right - left) as usize,
         height: (bottom - top) as usize,
     })
+}
+
+fn clamp_scissor_rect(
+    clip: Bounds<ScaledPixels>,
+    target_w: u32,
+    target_h: u32,
+) -> Option<MTLScissorRect> {
+    clamp_scissor_key(clip, target_w, target_h).map(ScissorKey::to_mtl)
 }
 
 fn build_pipeline(
@@ -457,6 +544,17 @@ fn create_shared_buffer(
     device
         .newBufferWithLength_options(len, options)
         .ok_or_else(|| GpuError::Backend(format!("failed to allocate shared MTLBuffer ({len} B)")))
+}
+
+fn create_private_buffer(
+    device: &ProtocolObject<dyn MTLDevice>,
+    bytes: usize,
+) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, GpuError> {
+    let len = bytes.max(RING_ALIGN);
+    let options = MTLResourceOptions::StorageModePrivate;
+    device
+        .newBufferWithLength_options(len, options)
+        .ok_or_else(|| GpuError::Backend(format!("failed to allocate private MTLBuffer ({len} B)")))
 }
 
 fn create_offscreen_texture(
@@ -742,12 +840,18 @@ impl MetalGpu {
                 page_count: 1,
             },
             textures: FxHashMap::default(),
+            grid_buffers: FxHashMap::default(),
             vram_budget: VramBudget::new(DEFAULT_VRAM_BUDGET_BYTES),
             retirement_ring: RetirementRing::new(),
             queued_draws: Vec::new(),
             pending_texture_uploads: Vec::new(),
             pending_blits: Vec::new(),
+            pending_buffer_blits: Vec::new(),
             pending_atlas_uploads: Vec::new(),
+            last_frame_grid_upload_bytes: 0,
+            last_frame_grid_buffer_allocs: 0,
+            last_frame_texture_upload_bytes: 0,
+            last_frame_draw_calls: 0,
         })
     }
 
@@ -759,6 +863,26 @@ impl MetalGpu {
     /// Returns the total submitted GPU frame count.
     pub const fn frame_index(&self) -> u64 {
         self.frame_index
+    }
+
+    /// Returns the number of grid cell bytes uploaded during the last submitted frame.
+    pub const fn last_frame_grid_upload_bytes(&self) -> usize {
+        self.last_frame_grid_upload_bytes
+    }
+
+    /// Returns the number of persistent grid cell buffers allocated during the last submitted frame.
+    pub const fn last_frame_grid_buffer_allocs(&self) -> usize {
+        self.last_frame_grid_buffer_allocs
+    }
+
+    /// Returns the number of texture bytes uploaded during the last submitted frame.
+    pub const fn last_frame_texture_upload_bytes(&self) -> usize {
+        self.last_frame_texture_upload_bytes
+    }
+
+    /// Returns the number of Metal `drawPrimitives` calls encoded during the last submitted frame.
+    pub const fn last_frame_draw_calls(&self) -> usize {
+        self.last_frame_draw_calls
     }
 
     /// Returns the typestate [`FrameToken`] for the current GPU frame sequence.
@@ -995,6 +1119,64 @@ impl MetalGpu {
             .ok_or_else(|| GpuError::Backend("staging ring buffer growth insufficient".into()))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn alloc_staging_rect(
+        device: &ProtocolObject<dyn MTLDevice>,
+        slot: &mut FrameSlot,
+        retirement: &mut RetirementRing<RetiredGpuResource>,
+        frame_token: FrameToken,
+        src_pixels: &[u8],
+        src_stride: usize,
+        rect: TextureDirtyRect,
+    ) -> Result<usize, GpuError> {
+        let row_bytes = (rect.width as usize) * 4;
+        let total_bytes = row_bytes.saturating_mul(rect.height as usize);
+        let offset = align_up(slot.staging_cursor, RING_ALIGN);
+        let Some(end) = offset.checked_add(total_bytes) else {
+            return Err(GpuError::Backend("staging rect size overflow".into()));
+        };
+        if end > slot.staging_buffer.length() {
+            let new_cap = (slot.staging_capacity.saturating_mul(2))
+                .max(end)
+                .max(RING_ALIGN);
+            let new_buf = create_shared_buffer(device, new_cap)?;
+            if slot.staging_cursor > 0 {
+                let copy_len = slot.staging_cursor.min(slot.staging_buffer.length());
+                let src = slot.staging_buffer.contents().as_ptr().cast::<u8>();
+                let dst = new_buf.contents().as_ptr().cast::<u8>();
+                // SAFETY: `copy_len <= old.length()` and `copy_len <= new_cap`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(src, dst, copy_len);
+                }
+            }
+            let old_buf = std::mem::replace(&mut slot.staging_buffer, new_buf);
+            slot.staging_capacity = new_cap;
+            retirement.retire(frame_token, RetiredGpuResource::Buffer(old_buf));
+        }
+
+        if total_bytes > 0 {
+            let x_byte_off = (rect.x as usize) * 4;
+            let dst_base = slot.staging_buffer.contents().as_ptr().cast::<u8>();
+            for row in 0..(rect.height as usize) {
+                let src_start = (rect.y as usize + row) * src_stride + x_byte_off;
+                let dst_start = offset + row * row_bytes;
+                let Some(src_row) = src_pixels.get(src_start..src_start + row_bytes) else {
+                    return Err(GpuError::OutOfBoundsRegion);
+                };
+                // SAFETY: `dst_start + row_bytes <= end <= slot.staging_buffer.length()` and buffer is `StorageModeShared`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        src_row.as_ptr(),
+                        dst_base.add(dst_start),
+                        row_bytes,
+                    );
+                }
+            }
+        }
+        slot.staging_cursor = end;
+        Ok(offset)
+    }
+
     fn sync_mutable_texture(&mut self, id: TextureId, slot_idx: usize) -> Result<(), GpuError> {
         if !id.is_valid() {
             return Ok(());
@@ -1061,26 +1243,66 @@ impl MetalGpu {
             return Ok(());
         };
 
-        let staging_offset = Self::alloc_staging(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            retire_token,
-            &snap.pixels,
-        )?;
+        if needs_new || snap.dirty_rects.is_none() {
+            let staging_offset = Self::alloc_staging(
+                &self.device,
+                &mut self.frame_slots[slot_idx],
+                &mut self.retirement_ring,
+                retire_token,
+                &snap.pixels,
+            )?;
+            self.last_frame_texture_upload_bytes = self
+                .last_frame_texture_upload_bytes
+                .saturating_add(snap.pixels.len());
+            self.pending_blits.push(PendingBlitUpload {
+                staging_offset,
+                bytes_per_row: (snap.width as usize) * 4,
+                width: snap.width,
+                height: snap.height,
+                dst_x: 0,
+                dst_y: 0,
+                dst_slice: 0,
+                dst_texture,
+            });
+        } else if let Some(rects) = &snap.dirty_rects {
+            let src_stride = (snap.width as usize) * 4;
+            for &rect in rects {
+                if rect.width == 0
+                    || rect.height == 0
+                    || rect.x.saturating_add(rect.width) > snap.width
+                    || rect.y.saturating_add(rect.height) > snap.height
+                {
+                    continue;
+                }
+                let staging_offset = Self::alloc_staging_rect(
+                    &self.device,
+                    &mut self.frame_slots[slot_idx],
+                    &mut self.retirement_ring,
+                    retire_token,
+                    &snap.pixels,
+                    src_stride,
+                    rect,
+                )?;
+                let row_bytes = (rect.width as usize) * 4;
+                let rect_bytes = row_bytes.saturating_mul(rect.height as usize);
+                self.last_frame_texture_upload_bytes = self
+                    .last_frame_texture_upload_bytes
+                    .saturating_add(rect_bytes);
+                self.pending_blits.push(PendingBlitUpload {
+                    staging_offset,
+                    bytes_per_row: row_bytes,
+                    width: rect.width,
+                    height: rect.height,
+                    dst_x: rect.x,
+                    dst_y: rect.y,
+                    dst_slice: 0,
+                    dst_texture: dst_texture.clone(),
+                });
+            }
+        }
         if let Some(rec) = self.textures.get_mut(&id) {
             rec.synced_generation = snap.generation;
         }
-        self.pending_blits.push(PendingBlitUpload {
-            staging_offset,
-            bytes_per_row: (snap.width as usize) * 4,
-            width: snap.width,
-            height: snap.height,
-            dst_x: 0,
-            dst_y: 0,
-            dst_slice: 0,
-            dst_texture,
-        });
         Ok(())
     }
 
@@ -1105,6 +1327,9 @@ impl MetalGpu {
                     return Err(err);
                 }
             };
+            self.last_frame_texture_upload_bytes = self
+                .last_frame_texture_upload_bytes
+                .saturating_add(upload.pixels.len());
             staged.push(PendingBlitUpload {
                 staging_offset,
                 bytes_per_row: upload.bytes_per_row,
@@ -1149,6 +1374,132 @@ impl MetalGpu {
                             z: 0,
                         },
                     );
+            }
+        }
+    }
+
+    fn encode_buffer_blits(
+        encoder: &ProtocolObject<dyn MTLBlitCommandEncoder>,
+        staging_buf: &ProtocolObject<dyn MTLBuffer>,
+        blits: &[PendingBufferBlit],
+    ) {
+        for blit in blits {
+            if blit.size == 0 {
+                continue;
+            }
+            // SAFETY: staging_offset + size <= staging_buf.length(), and dst_offset + size <= dst_buffer.length().
+            unsafe {
+                encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                    staging_buf,
+                    blit.staging_offset,
+                    &blit.dst_buffer,
+                    blit.dst_offset,
+                    blit.size,
+                );
+            }
+        }
+    }
+
+    fn prepare_persistent_grid_buffer(
+        &mut self,
+        slot_idx: usize,
+        g: &QueuedGrid,
+    ) -> Result<(), GpuError> {
+        let frame_token = self.current_frame_token();
+        match &g.cells {
+            QueuedGridCells::Transient(_) => Ok(()),
+            QueuedGridCells::PersistentFull {
+                grid_id,
+                cols,
+                cells,
+            } => {
+                if cells.is_empty() {
+                    return Ok(());
+                }
+                let cell_count = cells.len();
+                let bytes = bytemuck::cast_slice::<GridCellInstance, u8>(cells);
+                let needs_alloc = match self.grid_buffers.get(grid_id) {
+                    Some(rec) => rec.capacity_cells < cell_count,
+                    None => true,
+                };
+                let dst_buffer = if needs_alloc {
+                    let new_buf = create_private_buffer(&self.device, bytes.len())?;
+                    self.last_frame_grid_buffer_allocs =
+                        self.last_frame_grid_buffer_allocs.saturating_add(1);
+                    if let Some(old_rec) = self.grid_buffers.insert(
+                        *grid_id,
+                        PersistentGridBuffer {
+                            buffer: new_buf.clone(),
+                            capacity_cells: cell_count,
+                            cell_count,
+                            cols: *cols,
+                        },
+                    ) {
+                        self.retirement_ring
+                            .retire(frame_token, RetiredGpuResource::Buffer(old_rec.buffer));
+                    }
+                    new_buf
+                } else if let Some(rec) = self.grid_buffers.get_mut(grid_id) {
+                    rec.cell_count = cell_count;
+                    rec.cols = *cols;
+                    rec.buffer.clone()
+                } else {
+                    return Ok(());
+                };
+                let staging_offset = Self::alloc_staging(
+                    &self.device,
+                    &mut self.frame_slots[slot_idx],
+                    &mut self.retirement_ring,
+                    frame_token,
+                    bytes,
+                )?;
+                self.last_frame_grid_upload_bytes = self
+                    .last_frame_grid_upload_bytes
+                    .saturating_add(bytes.len());
+                self.pending_buffer_blits.push(PendingBufferBlit {
+                    staging_offset,
+                    dst_buffer,
+                    dst_offset: 0,
+                    size: bytes.len(),
+                });
+                Ok(())
+            }
+            QueuedGridCells::PersistentDelta { grid_id, runs, .. } => {
+                if runs.is_empty() {
+                    return Ok(());
+                }
+                let Some(rec) = self.grid_buffers.get(grid_id) else {
+                    return Ok(());
+                };
+                let dst_buffer = rec.buffer.clone();
+                let stride = std::mem::size_of::<GridCellInstance>();
+                for run in runs {
+                    let run_bytes = bytemuck::cast_slice::<GridCellInstance, u8>(&run.cells);
+                    if run_bytes.is_empty() {
+                        continue;
+                    }
+                    let dst_offset = run.dst_cell_offset.saturating_mul(stride);
+                    if dst_offset.saturating_add(run_bytes.len()) > dst_buffer.length() {
+                        continue;
+                    }
+                    let staging_offset = Self::alloc_staging(
+                        &self.device,
+                        &mut self.frame_slots[slot_idx],
+                        &mut self.retirement_ring,
+                        frame_token,
+                        run_bytes,
+                    )?;
+                    self.last_frame_grid_upload_bytes = self
+                        .last_frame_grid_upload_bytes
+                        .saturating_add(run_bytes.len());
+                    self.pending_buffer_blits.push(PendingBufferBlit {
+                        staging_offset,
+                        dst_buffer: dst_buffer.clone(),
+                        dst_offset,
+                        size: run_bytes.len(),
+                    });
+                }
+                Ok(())
             }
         }
     }
@@ -1445,6 +1796,15 @@ impl MetalGpu {
                 );
             }
         }
+        let retired_grids = take_retired_grids();
+        for grid_id in retired_grids {
+            if let Some(rec) = self.grid_buffers.remove(&grid_id) {
+                self.retirement_ring.retire(
+                    self.current_frame_token(),
+                    RetiredGpuResource::Buffer(rec.buffer),
+                );
+            }
+        }
 
         let slot_idx = (self.frame_index as usize) % MAX_FRAMES_IN_FLIGHT;
         let sem_guard = SemaphoreGuard::acquire(self.semaphore.clone());
@@ -1496,6 +1856,10 @@ impl MetalGpu {
         // uses `self.current_frame_token()` with zero off-by-one arithmetic.
         self.frame_index = self.frame_index.saturating_add(1);
         let frame_token = self.current_frame_token();
+        self.last_frame_grid_upload_bytes = 0;
+        self.last_frame_grid_buffer_allocs = 0;
+        self.last_frame_texture_upload_bytes = 0;
+        self.last_frame_draw_calls = 0;
 
         let draws = std::mem::take(&mut self.queued_draws);
         let mut referenced_textures: Vec<TextureId> = Vec::new();
@@ -1518,6 +1882,11 @@ impl MetalGpu {
             self.sync_mutable_texture(tex_id, slot_idx)?;
         }
         self.stage_pending_texture_uploads(slot_idx)?;
+        for draw in &draws {
+            if let QueuedDraw::Grid(g) = draw {
+                self.prepare_persistent_grid_buffer(slot_idx, g)?;
+            }
+        }
 
         let Some(cmd_buf) = self.queue.commandBuffer() else {
             return Err(GpuError::Backend(
@@ -1529,7 +1898,8 @@ impl MetalGpu {
         let blit_res: Result<(), GpuError> = (|| {
             self.sync_atlas_arrays(slot_idx, &mut blit_encoder, &cmd_buf)?;
             let blits = std::mem::take(&mut self.pending_blits);
-            if !blits.is_empty() {
+            let buffer_blits = std::mem::take(&mut self.pending_buffer_blits);
+            if !blits.is_empty() || !buffer_blits.is_empty() {
                 let encoder = match &mut blit_encoder {
                     Some(enc) => enc,
                     None => match cmd_buf.blitCommandEncoder() {
@@ -1539,7 +1909,16 @@ impl MetalGpu {
                         }
                     },
                 };
-                Self::encode_blits(encoder, &self.frame_slots[slot_idx].staging_buffer, &blits);
+                if !blits.is_empty() {
+                    Self::encode_blits(encoder, &self.frame_slots[slot_idx].staging_buffer, &blits);
+                }
+                if !buffer_blits.is_empty() {
+                    Self::encode_buffer_blits(
+                        encoder,
+                        &self.frame_slots[slot_idx].staging_buffer,
+                        &buffer_blits,
+                    );
+                }
             }
             Ok(())
         })();
@@ -1547,6 +1926,37 @@ impl MetalGpu {
             enc.endEncoding();
         }
         blit_res?;
+
+        let vp_w = f32::from(target_w as u16).max(target_w as f32).max(1.0);
+        let vp_h = f32::from(target_h as u16).max(target_h as f32).max(1.0);
+
+        // Upload once-per-frame uniforms shared by quad, underline, shadow, glyph, and sprite shaders.
+        let frame_uniforms = MetalFrameUniforms {
+            viewport_width: vp_w,
+            viewport_height: vp_h,
+            mono_atlas_pages: self.mono_array.page_count,
+            poly_atlas_pages: self.poly_array.page_count,
+            mono_atlas_width: self.mono_array.page_size as f32,
+            mono_atlas_height: self.mono_array.page_size as f32,
+            poly_atlas_width: self.poly_array.page_size as f32,
+            poly_atlas_height: self.poly_array.page_size as f32,
+            grayscale_enhanced_contrast: DEFAULT_GRAYSCALE_ENHANCED_CONTRAST,
+            _pad0: 0.0,
+            _pad1: 0.0,
+            _pad2: 0.0,
+            gamma_ratios: DEFAULT_GAMMA_RATIOS,
+        };
+        let (frame_uni_buf, frame_uni_off) = Self::alloc_geometry(
+            &self.device,
+            &mut self.frame_slots[slot_idx],
+            &mut self.retirement_ring,
+            frame_token,
+            bytemuck::bytes_of(&frame_uniforms),
+        )?;
+        let frame_uni = FrameUniformBinding {
+            buffer: frame_uni_buf,
+            offset: frame_uni_off,
+        };
 
         let pass_desc = MTLRenderPassDescriptor::renderPassDescriptor();
         let color_attachments = pass_desc.colorAttachments();
@@ -1575,37 +1985,177 @@ impl MetalGpu {
             zfar: 1.0,
         });
 
-        let vp_w = f32::from(target_w as u16).max(target_w as f32).max(1.0);
-        let vp_h = f32::from(target_h as u16).max(target_h as f32).max(1.0);
-
+        let mut active_batch = ActiveBatch::None;
         let mut encode_res: Result<(), GpuError> = Ok(());
         for draw in draws {
-            let step = match draw {
+            let step: Result<(), GpuError> = match draw {
                 QueuedDraw::Quad(q) => {
-                    self.encode_quad(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &q)
-                }
-                QueuedDraw::Shadow(s) => {
-                    self.encode_shadow(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &s)
+                    if let Some((scissor, inst)) = Self::build_quad_instance(target_w, target_h, &q)
+                    {
+                        if let ActiveBatch::Quads {
+                            scissor: cur_scissor,
+                            instances,
+                        } = &mut active_batch
+                            && *cur_scissor == scissor
+                        {
+                            instances.push(inst);
+                            Ok(())
+                        } else {
+                            match self.flush_batch(
+                                &encoder,
+                                slot_idx,
+                                &frame_uni,
+                                &mut active_batch,
+                            ) {
+                                Ok(()) => {
+                                    active_batch = ActiveBatch::Quads {
+                                        scissor,
+                                        instances: vec![inst],
+                                    };
+                                    Ok(())
+                                }
+                                Err(err) => Err(err),
+                            }
+                        }
+                    } else {
+                        Ok(())
+                    }
                 }
                 QueuedDraw::Underline(u) => {
-                    self.encode_underline(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &u)
+                    if let Some((scissor, inst)) =
+                        Self::build_underline_instance(target_w, target_h, &u)
+                    {
+                        if let ActiveBatch::Underlines {
+                            scissor: cur_scissor,
+                            instances,
+                        } = &mut active_batch
+                            && *cur_scissor == scissor
+                        {
+                            instances.push(inst);
+                            Ok(())
+                        } else {
+                            match self.flush_batch(
+                                &encoder,
+                                slot_idx,
+                                &frame_uni,
+                                &mut active_batch,
+                            ) {
+                                Ok(()) => {
+                                    active_batch = ActiveBatch::Underlines {
+                                        scissor,
+                                        instances: vec![inst],
+                                    };
+                                    Ok(())
+                                }
+                                Err(err) => Err(err),
+                            }
+                        }
+                    } else {
+                        Ok(())
+                    }
                 }
                 QueuedDraw::Glyph(g) => {
-                    self.encode_glyph(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &g)
+                    if let Some((scissor, inst)) =
+                        Self::build_glyph_instance(target_w, target_h, &g)
+                    {
+                        if let ActiveBatch::Glyphs {
+                            scissor: cur_scissor,
+                            instances,
+                        } = &mut active_batch
+                            && *cur_scissor == scissor
+                        {
+                            instances.push(inst);
+                            Ok(())
+                        } else {
+                            match self.flush_batch(
+                                &encoder,
+                                slot_idx,
+                                &frame_uni,
+                                &mut active_batch,
+                            ) {
+                                Ok(()) => {
+                                    active_batch = ActiveBatch::Glyphs {
+                                        scissor,
+                                        instances: vec![inst],
+                                    };
+                                    Ok(())
+                                }
+                                Err(err) => Err(err),
+                            }
+                        }
+                    } else {
+                        Ok(())
+                    }
                 }
                 QueuedDraw::Sprite(s) => {
-                    self.encode_sprite(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &s)
+                    if let Some((scissor, gpu_tex, inst)) =
+                        self.build_sprite_instance(target_w, target_h, &s)
+                    {
+                        if let ActiveBatch::Sprites {
+                            scissor: cur_scissor,
+                            texture: cur_tex,
+                            instances,
+                            ..
+                        } = &mut active_batch
+                            && *cur_scissor == scissor
+                            && *cur_tex == s.texture
+                        {
+                            instances.push(inst);
+                            Ok(())
+                        } else {
+                            match self.flush_batch(
+                                &encoder,
+                                slot_idx,
+                                &frame_uni,
+                                &mut active_batch,
+                            ) {
+                                Ok(()) => {
+                                    active_batch = ActiveBatch::Sprites {
+                                        scissor,
+                                        texture: s.texture,
+                                        gpu_tex,
+                                        instances: vec![inst],
+                                    };
+                                    Ok(())
+                                }
+                                Err(err) => Err(err),
+                            }
+                        }
+                    } else {
+                        Ok(())
+                    }
+                }
+                QueuedDraw::Shadow(s) => {
+                    match self.flush_batch(&encoder, slot_idx, &frame_uni, &mut active_batch) {
+                        Ok(()) => self
+                            .encode_shadow(&encoder, slot_idx, target_w, target_h, &frame_uni, &s),
+                        Err(err) => Err(err),
+                    }
                 }
                 QueuedDraw::Path(p) => {
-                    self.encode_path(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &p)
+                    match self.flush_batch(&encoder, slot_idx, &frame_uni, &mut active_batch) {
+                        Ok(()) => {
+                            self.encode_path(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &p)
+                        }
+                        Err(err) => Err(err),
+                    }
                 }
-                QueuedDraw::Grid(g) => self
-                    .encode_retained_grid(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &g),
+                QueuedDraw::Grid(g) => {
+                    match self.flush_batch(&encoder, slot_idx, &frame_uni, &mut active_batch) {
+                        Ok(()) => self.encode_retained_grid(
+                            &encoder, slot_idx, target_w, target_h, vp_w, vp_h, &frame_uni, &g,
+                        ),
+                        Err(err) => Err(err),
+                    }
+                }
             };
             if let Err(err) = step {
                 encode_res = Err(err);
                 break;
             }
+        }
+        if encode_res.is_ok() {
+            encode_res = self.flush_batch(&encoder, slot_idx, &frame_uni, &mut active_batch);
         }
 
         encoder.endEncoding();
@@ -1615,22 +2165,14 @@ impl MetalGpu {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn encode_quad(
-        &mut self,
-        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-        slot_idx: usize,
+    fn build_quad_instance(
         target_w: u32,
         target_h: u32,
-        vp_w: f32,
-        vp_h: f32,
         q: &QuadPrimitive,
-    ) -> Result<(), GpuError> {
-        let Some(scissor) = clamp_scissor_rect(q.clip, target_w, target_h) else {
-            return Ok(());
-        };
+    ) -> Option<(ScissorKey, MetalQuadInstance)> {
+        let scissor = clamp_scissor_key(q.clip, target_w, target_h)?;
         if !is_valid_nonempty_bounds(q.bounds) {
-            return Ok(());
+            return None;
         }
         let bg_tag = match q.background.tag {
             BackgroundTag::Solid => 0_u32,
@@ -1645,91 +2187,304 @@ impl MetalGpu {
             BorderStyle::Solid => 0_u32,
             BorderStyle::Dashed => 1_u32,
         };
-        let inst = MetalQuadInstance {
-            bounds: bounds_to_array(q.bounds),
-            clip: bounds_to_array(q.clip),
-            corner_radii: [
-                q.corner_radii.top_left.0,
-                q.corner_radii.top_right.0,
-                q.corner_radii.bottom_right.0,
-                q.corner_radii.bottom_left.0,
-            ],
-            border_widths: [
-                q.border_widths.top.0,
-                q.border_widths.right.0,
-                q.border_widths.bottom.0,
-                q.border_widths.left.0,
-            ],
-            background_tag: bg_tag,
-            color_space,
-            border_style,
-            gradient_angle: q.background.gradient_angle_or_pattern_height,
-            solid_hsla: [
-                q.background.solid.h,
-                q.background.solid.s,
-                q.background.solid.l,
-                q.background.solid.a,
-            ],
-            stop0_hsla: [
-                q.background.colors[0].color.h,
-                q.background.colors[0].color.s,
-                q.background.colors[0].color.l,
-                q.background.colors[0].color.a,
-            ],
-            stop1_hsla: [
-                q.background.colors[1].color.h,
-                q.background.colors[1].color.s,
-                q.background.colors[1].color.l,
-                q.background.colors[1].color.a,
-            ],
-            stop0_pct: q.background.colors[0].percentage,
-            stop1_pct: q.background.colors[1].percentage,
-            border_hsla: [
-                q.border_color.h,
-                q.border_color.s,
-                q.border_color.l,
-                q.border_color.a,
-            ],
-        };
-        let uniforms = MetalQuadUniforms {
-            viewport_width: vp_w,
-            viewport_height: vp_h,
-            count: 1,
-            _pad: 0,
-        };
+        Some((
+            scissor,
+            MetalQuadInstance {
+                bounds: bounds_to_array(q.bounds),
+                clip: bounds_to_array(q.clip),
+                corner_radii: [
+                    q.corner_radii.top_left.0,
+                    q.corner_radii.top_right.0,
+                    q.corner_radii.bottom_right.0,
+                    q.corner_radii.bottom_left.0,
+                ],
+                border_widths: [
+                    q.border_widths.top.0,
+                    q.border_widths.right.0,
+                    q.border_widths.bottom.0,
+                    q.border_widths.left.0,
+                ],
+                background_tag: bg_tag,
+                color_space,
+                border_style,
+                gradient_angle: q.background.gradient_angle_or_pattern_height,
+                solid_hsla: [
+                    q.background.solid.h,
+                    q.background.solid.s,
+                    q.background.solid.l,
+                    q.background.solid.a,
+                ],
+                stop0_hsla: [
+                    q.background.colors[0].color.h,
+                    q.background.colors[0].color.s,
+                    q.background.colors[0].color.l,
+                    q.background.colors[0].color.a,
+                ],
+                stop1_hsla: [
+                    q.background.colors[1].color.h,
+                    q.background.colors[1].color.s,
+                    q.background.colors[1].color.l,
+                    q.background.colors[1].color.a,
+                ],
+                stop0_pct: q.background.colors[0].percentage,
+                stop1_pct: q.background.colors[1].percentage,
+                border_hsla: [
+                    q.border_color.h,
+                    q.border_color.s,
+                    q.border_color.l,
+                    q.border_color.a,
+                ],
+            },
+        ))
+    }
 
-        let frame_token = self.current_frame_token();
-        let (inst_buf, inst_off) = Self::alloc_geometry(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            frame_token,
-            bytemuck::bytes_of(&inst),
-        )?;
-        let (uni_buf, uni_off) = Self::alloc_geometry(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            frame_token,
-            bytemuck::bytes_of(&uniforms),
-        )?;
-
-        encoder.setRenderPipelineState(&self.pipelines.quad);
-        encoder.setScissorRect(scissor);
-        // SAFETY: offsets and buffers remain live through `endEncoding` / command buffer completion.
-        unsafe {
-            encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setVertexBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
-            encoder.setFragmentBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setFragmentBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
-            encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
-                objc2_metal::MTLPrimitiveType::Triangle,
-                0,
-                6,
-                1,
-            );
+    fn build_underline_instance(
+        target_w: u32,
+        target_h: u32,
+        u: &UnderlinePrimitive,
+    ) -> Option<(ScissorKey, MetalUnderlineInstance)> {
+        let scissor = clamp_scissor_key(u.clip, target_w, target_h)?;
+        if !is_valid_nonempty_bounds(u.bounds) {
+            return None;
         }
-        Ok(())
+        Some((
+            scissor,
+            MetalUnderlineInstance {
+                bounds: bounds_to_array(u.bounds),
+                clip: bounds_to_array(u.clip),
+                color_hsla: [u.color.h, u.color.s, u.color.l, u.color.a],
+                thickness: if u.thickness.0.is_finite() {
+                    u.thickness.0.max(0.0)
+                } else {
+                    1.0
+                },
+                wavy: u32::from(u.wavy),
+            },
+        ))
+    }
+
+    fn build_glyph_instance(
+        target_w: u32,
+        target_h: u32,
+        g: &GlyphPrimitive,
+    ) -> Option<(ScissorKey, MetalGlyphInstance)> {
+        let scissor = clamp_scissor_key(g.clip, target_w, target_h)?;
+        if !is_valid_nonempty_bounds(g.bounds)
+            || g.tile.bounds.size.width.0 <= 0
+            || g.tile.bounds.size.height.0 <= 0
+        {
+            return None;
+        }
+        let is_poly = matches!(g.tile.texture_id.kind, AtlasTextureKind::Polychrome);
+        Some((
+            scissor,
+            MetalGlyphInstance {
+                bounds: bounds_to_array(g.bounds),
+                clip: bounds_to_array(g.clip),
+                tile_rect: [
+                    g.tile.bounds.origin.x.0 as f32,
+                    g.tile.bounds.origin.y.0 as f32,
+                    g.tile.bounds.size.width.0 as f32,
+                    g.tile.bounds.size.height.0 as f32,
+                ],
+                color_hsla: [g.color.h, g.color.s, g.color.l, g.color.a],
+                atlas_page: g.tile.texture_id.index,
+                polychrome: u32::from(is_poly),
+            },
+        ))
+    }
+
+    fn build_sprite_instance(
+        &self,
+        target_w: u32,
+        target_h: u32,
+        s: &SpritePrimitive,
+    ) -> Option<(
+        ScissorKey,
+        Retained<ProtocolObject<dyn MTLTexture>>,
+        MetalSpriteInstance,
+    )> {
+        let scissor = clamp_scissor_key(s.clip, target_w, target_h)?;
+        if !is_valid_nonempty_bounds(s.bounds) {
+            return None;
+        }
+        let tex_rec = self.textures.get(&s.texture)?;
+        if tex_rec.retired {
+            return None;
+        }
+        let (u0, uw) = sanitize_uv_axis(s.source_uv.origin.x, s.source_uv.size.width);
+        let (v0, vh) = sanitize_uv_axis(s.source_uv.origin.y, s.source_uv.size.height);
+        let safe_opacity = if s.opacity.is_finite() {
+            s.opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some((
+            scissor,
+            tex_rec.texture.clone(),
+            MetalSpriteInstance {
+                bounds: bounds_to_array(s.bounds),
+                clip: bounds_to_array(s.clip),
+                source_uv: [u0, v0, uw, vh],
+                corner_radii: [0.0; 4],
+                opacity: safe_opacity,
+                grayscale: 0,
+            },
+        ))
+    }
+
+    fn flush_batch(
+        &mut self,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        slot_idx: usize,
+        frame_uni: &FrameUniformBinding,
+        active_batch: &mut ActiveBatch,
+    ) -> Result<(), GpuError> {
+        let batch = std::mem::replace(active_batch, ActiveBatch::None);
+        let frame_token = self.current_frame_token();
+        match batch {
+            ActiveBatch::None => Ok(()),
+            ActiveBatch::Quads { scissor, instances } => {
+                if instances.is_empty() {
+                    return Ok(());
+                }
+                let (inst_buf, inst_off) = Self::alloc_geometry(
+                    &self.device,
+                    &mut self.frame_slots[slot_idx],
+                    &mut self.retirement_ring,
+                    frame_token,
+                    bytemuck::cast_slice(&instances),
+                )?;
+                encoder.setRenderPipelineState(&self.pipelines.quad);
+                encoder.setScissorRect(scissor.to_mtl());
+                // SAFETY: offsets and buffers remain live through command buffer completion.
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+                    encoder.setVertexBuffer_offset_atIndex(
+                        Some(&frame_uni.buffer),
+                        frame_uni.offset,
+                        1,
+                    );
+                    encoder.setFragmentBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                        objc2_metal::MTLPrimitiveType::Triangle,
+                        0,
+                        6,
+                        instances.len(),
+                    );
+                }
+                self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
+                Ok(())
+            }
+            ActiveBatch::Underlines { scissor, instances } => {
+                if instances.is_empty() {
+                    return Ok(());
+                }
+                let (inst_buf, inst_off) = Self::alloc_geometry(
+                    &self.device,
+                    &mut self.frame_slots[slot_idx],
+                    &mut self.retirement_ring,
+                    frame_token,
+                    bytemuck::cast_slice(&instances),
+                )?;
+                encoder.setRenderPipelineState(&self.pipelines.underline);
+                encoder.setScissorRect(scissor.to_mtl());
+                // SAFETY: offsets and buffers remain live through command buffer completion.
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+                    encoder.setVertexBuffer_offset_atIndex(
+                        Some(&frame_uni.buffer),
+                        frame_uni.offset,
+                        1,
+                    );
+                    encoder.setFragmentBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                        objc2_metal::MTLPrimitiveType::Triangle,
+                        0,
+                        6,
+                        instances.len(),
+                    );
+                }
+                self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
+                Ok(())
+            }
+            ActiveBatch::Glyphs { scissor, instances } => {
+                if instances.is_empty() {
+                    return Ok(());
+                }
+                let (inst_buf, inst_off) = Self::alloc_geometry(
+                    &self.device,
+                    &mut self.frame_slots[slot_idx],
+                    &mut self.retirement_ring,
+                    frame_token,
+                    bytemuck::cast_slice(&instances),
+                )?;
+                encoder.setRenderPipelineState(&self.pipelines.glyph);
+                encoder.setScissorRect(scissor.to_mtl());
+                // SAFETY: buffers and atlas 2D array textures are valid for the frame.
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+                    encoder.setVertexBuffer_offset_atIndex(
+                        Some(&frame_uni.buffer),
+                        frame_uni.offset,
+                        1,
+                    );
+                    encoder.setFragmentBuffer_offset_atIndex(
+                        Some(&frame_uni.buffer),
+                        frame_uni.offset,
+                        1,
+                    );
+                    encoder.setFragmentTexture_atIndex(Some(&self.mono_array.texture), 0);
+                    encoder.setFragmentTexture_atIndex(Some(&self.poly_array.texture), 1);
+                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                        objc2_metal::MTLPrimitiveType::Triangle,
+                        0,
+                        6,
+                        instances.len(),
+                    );
+                }
+                self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
+                Ok(())
+            }
+            ActiveBatch::Sprites {
+                scissor,
+                gpu_tex,
+                instances,
+                ..
+            } => {
+                if instances.is_empty() {
+                    return Ok(());
+                }
+                let (inst_buf, inst_off) = Self::alloc_geometry(
+                    &self.device,
+                    &mut self.frame_slots[slot_idx],
+                    &mut self.retirement_ring,
+                    frame_token,
+                    bytemuck::cast_slice(&instances),
+                )?;
+                encoder.setRenderPipelineState(&self.pipelines.sprite);
+                encoder.setScissorRect(scissor.to_mtl());
+                // SAFETY: `gpu_tex` stays alive at least until retired through `RetirementRing`.
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+                    encoder.setVertexBuffer_offset_atIndex(
+                        Some(&frame_uni.buffer),
+                        frame_uni.offset,
+                        1,
+                    );
+                    encoder.setFragmentBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+                    encoder.setFragmentTexture_atIndex(Some(&gpu_tex), 0);
+                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                        objc2_metal::MTLPrimitiveType::Triangle,
+                        0,
+                        6,
+                        instances.len(),
+                    );
+                }
+                self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
+                Ok(())
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1739,8 +2494,7 @@ impl MetalGpu {
         slot_idx: usize,
         target_w: u32,
         target_h: u32,
-        vp_w: f32,
-        vp_h: f32,
+        frame_uni: &FrameUniformBinding,
         s: &ShadowPrimitive,
     ) -> Result<(), GpuError> {
         let Some(scissor) = clamp_scissor_rect(s.clip, target_w, target_h) else {
@@ -1766,12 +2520,6 @@ impl MetalGpu {
             },
             _pad: [0.0; 3],
         };
-        let uniforms = MetalQuadUniforms {
-            viewport_width: vp_w,
-            viewport_height: vp_h,
-            count: 1,
-            _pad: 0,
-        };
         let frame_token = self.current_frame_token();
         let (inst_buf, inst_off) = Self::alloc_geometry(
             &self.device,
@@ -1779,13 +2527,6 @@ impl MetalGpu {
             &mut self.retirement_ring,
             frame_token,
             bytemuck::bytes_of(&inst),
-        )?;
-        let (uni_buf, uni_off) = Self::alloc_geometry(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            frame_token,
-            bytemuck::bytes_of(&uniforms),
         )?;
 
         encoder.setRenderPipelineState(&self.pipelines.shadow);
@@ -1793,9 +2534,8 @@ impl MetalGpu {
         // SAFETY: offsets and buffers remain live through command buffer completion.
         unsafe {
             encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setVertexBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
+            encoder.setVertexBuffer_offset_atIndex(Some(&frame_uni.buffer), frame_uni.offset, 1);
             encoder.setFragmentBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setFragmentBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
             encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
                 objc2_metal::MTLPrimitiveType::Triangle,
                 0,
@@ -1803,156 +2543,7 @@ impl MetalGpu {
                 1,
             );
         }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn encode_underline(
-        &mut self,
-        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-        slot_idx: usize,
-        target_w: u32,
-        target_h: u32,
-        vp_w: f32,
-        vp_h: f32,
-        u: &UnderlinePrimitive,
-    ) -> Result<(), GpuError> {
-        let Some(scissor) = clamp_scissor_rect(u.clip, target_w, target_h) else {
-            return Ok(());
-        };
-        if !is_valid_nonempty_bounds(u.bounds) {
-            return Ok(());
-        }
-        let inst = MetalUnderlineInstance {
-            bounds: bounds_to_array(u.bounds),
-            clip: bounds_to_array(u.clip),
-            color_hsla: [u.color.h, u.color.s, u.color.l, u.color.a],
-            thickness: if u.thickness.0.is_finite() {
-                u.thickness.0.max(0.0)
-            } else {
-                1.0
-            },
-            wavy: u32::from(u.wavy),
-        };
-        let uniforms = MetalQuadUniforms {
-            viewport_width: vp_w,
-            viewport_height: vp_h,
-            count: 1,
-            _pad: 0,
-        };
-        let frame_token = self.current_frame_token();
-        let (inst_buf, inst_off) = Self::alloc_geometry(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            frame_token,
-            bytemuck::bytes_of(&inst),
-        )?;
-        let (uni_buf, uni_off) = Self::alloc_geometry(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            frame_token,
-            bytemuck::bytes_of(&uniforms),
-        )?;
-
-        encoder.setRenderPipelineState(&self.pipelines.underline);
-        encoder.setScissorRect(scissor);
-        // SAFETY: offsets and buffers remain live through command buffer completion.
-        unsafe {
-            encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setVertexBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
-            encoder.setFragmentBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setFragmentBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
-            encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
-                objc2_metal::MTLPrimitiveType::Triangle,
-                0,
-                6,
-                1,
-            );
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn encode_glyph(
-        &mut self,
-        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-        slot_idx: usize,
-        target_w: u32,
-        target_h: u32,
-        vp_w: f32,
-        vp_h: f32,
-        g: &GlyphPrimitive,
-    ) -> Result<(), GpuError> {
-        let Some(scissor) = clamp_scissor_rect(g.clip, target_w, target_h) else {
-            return Ok(());
-        };
-        if !is_valid_nonempty_bounds(g.bounds)
-            || g.tile.bounds.size.width.0 <= 0
-            || g.tile.bounds.size.height.0 <= 0
-        {
-            return Ok(());
-        }
-        let is_poly = matches!(g.tile.texture_id.kind, AtlasTextureKind::Polychrome);
-        let inst = MetalGlyphInstance {
-            bounds: bounds_to_array(g.bounds),
-            clip: bounds_to_array(g.clip),
-            tile_rect: [
-                g.tile.bounds.origin.x.0 as f32,
-                g.tile.bounds.origin.y.0 as f32,
-                g.tile.bounds.size.width.0 as f32,
-                g.tile.bounds.size.height.0 as f32,
-            ],
-            color_hsla: [g.color.h, g.color.s, g.color.l, g.color.a],
-            atlas_page: g.tile.texture_id.index,
-            polychrome: u32::from(is_poly),
-        };
-        let uniforms = MetalGlyphUniforms {
-            viewport_width: vp_w,
-            viewport_height: vp_h,
-            count: 1,
-            mono_atlas_pages: self.mono_array.page_count,
-            poly_atlas_pages: self.poly_array.page_count,
-            mono_atlas_width: self.mono_array.page_size as f32,
-            mono_atlas_height: self.mono_array.page_size as f32,
-            poly_atlas_width: self.poly_array.page_size as f32,
-            poly_atlas_height: self.poly_array.page_size as f32,
-            grayscale_enhanced_contrast: DEFAULT_GRAYSCALE_ENHANCED_CONTRAST,
-            gamma_ratios: DEFAULT_GAMMA_RATIOS,
-        };
-        let frame_token = self.current_frame_token();
-        let (inst_buf, inst_off) = Self::alloc_geometry(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            frame_token,
-            bytemuck::bytes_of(&inst),
-        )?;
-        let (uni_buf, uni_off) = Self::alloc_geometry(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            frame_token,
-            bytemuck::bytes_of(&uniforms),
-        )?;
-
-        encoder.setRenderPipelineState(&self.pipelines.glyph);
-        encoder.setScissorRect(scissor);
-        // SAFETY: buffers and atlas 2D array textures are valid for the frame.
-        unsafe {
-            encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setVertexBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
-            encoder.setFragmentBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
-            encoder.setFragmentTexture_atIndex(Some(&self.mono_array.texture), 0);
-            encoder.setFragmentTexture_atIndex(Some(&self.poly_array.texture), 1);
-            encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
-                objc2_metal::MTLPrimitiveType::Triangle,
-                0,
-                6,
-                1,
-            );
-        }
+        self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
         Ok(())
     }
 
@@ -1963,8 +2554,7 @@ impl MetalGpu {
         slot_idx: usize,
         target_w: u32,
         target_h: u32,
-        vp_w: f32,
-        vp_h: f32,
+        frame_uni: &FrameUniformBinding,
         texture: TextureId,
         bounds: Bounds<ScaledPixels>,
         clip: Bounds<ScaledPixels>,
@@ -2000,12 +2590,6 @@ impl MetalGpu {
             opacity: safe_opacity,
             grayscale: 0,
         };
-        let uniforms = MetalSpriteUniforms {
-            viewport_width: vp_w,
-            viewport_height: vp_h,
-            count: 1,
-            _pad: 0,
-        };
         let frame_token = self.current_frame_token();
         let (inst_buf, inst_off) = Self::alloc_geometry(
             &self.device,
@@ -2014,22 +2598,14 @@ impl MetalGpu {
             frame_token,
             bytemuck::bytes_of(&inst),
         )?;
-        let (uni_buf, uni_off) = Self::alloc_geometry(
-            &self.device,
-            &mut self.frame_slots[slot_idx],
-            &mut self.retirement_ring,
-            frame_token,
-            bytemuck::bytes_of(&uniforms),
-        )?;
 
         encoder.setRenderPipelineState(&self.pipelines.sprite);
         encoder.setScissorRect(scissor);
         // SAFETY: `gpu_tex` stays alive at least until retired through `RetirementRing`.
         unsafe {
             encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setVertexBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
+            encoder.setVertexBuffer_offset_atIndex(Some(&frame_uni.buffer), frame_uni.offset, 1);
             encoder.setFragmentBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
-            encoder.setFragmentBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
             encoder.setFragmentTexture_atIndex(Some(&gpu_tex), 0);
             encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
                 objc2_metal::MTLPrimitiveType::Triangle,
@@ -2038,33 +2614,8 @@ impl MetalGpu {
                 1,
             );
         }
+        self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
         Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn encode_sprite(
-        &mut self,
-        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
-        slot_idx: usize,
-        target_w: u32,
-        target_h: u32,
-        vp_w: f32,
-        vp_h: f32,
-        s: &SpritePrimitive,
-    ) -> Result<(), GpuError> {
-        self.encode_sprite_raw(
-            encoder,
-            slot_idx,
-            target_w,
-            target_h,
-            vp_w,
-            vp_h,
-            s.texture,
-            s.bounds,
-            s.clip,
-            s.source_uv,
-            s.opacity,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2126,6 +2677,7 @@ impl MetalGpu {
                 p.vertices.len(),
             );
         }
+        self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
         Ok(())
     }
 
@@ -2138,6 +2690,7 @@ impl MetalGpu {
         target_h: u32,
         vp_w: f32,
         vp_h: f32,
+        frame_uni: &FrameUniformBinding,
         g: &QueuedGrid,
     ) -> Result<(), GpuError> {
         // Stage 1: BelowBackground texture placements.
@@ -2148,8 +2701,7 @@ impl MetalGpu {
                     slot_idx,
                     target_w,
                     target_h,
-                    vp_w,
-                    vp_h,
+                    frame_uni,
                     p.texture,
                     p.dest_bounds,
                     p.clip,
@@ -2185,17 +2737,18 @@ impl MetalGpu {
                 )
             };
 
+        let total_cells = g.cells.cell_count();
         let rows = if grid_valid {
             g.row_slots.len() as u32
         } else {
             0
         };
-        let cols = if rows > 0 && !g.cells.is_empty() {
-            (g.cells.len() as u32) / rows
+        let cols = if rows > 0 && total_cells > 0 {
+            (total_cells as u32) / rows
         } else {
             0
         };
-        let cell_count = rows.saturating_mul(cols).min(g.cells.len() as u32);
+        let cell_count = rows.saturating_mul(cols).min(total_cells as u32);
         let (origin_x, origin_y, cell_w, cell_h) = if grid_valid {
             (
                 g.bounds.origin.x.0,
@@ -2247,23 +2800,39 @@ impl MetalGpu {
 
         let cell_buf_opt =
             if uni_buf_opt.is_some() && grid_valid && cell_count > 0 && !g.row_slots.is_empty() {
-                let cells_bytes = bytemuck::cast_slice::<GridCellInstance, u8>(&g.cells);
-                let slots_bytes = bytemuck::cast_slice::<u32, u8>(&g.row_slots);
-                let (cb, co) = Self::alloc_geometry(
-                    &self.device,
-                    &mut self.frame_slots[slot_idx],
-                    &mut self.retirement_ring,
-                    frame_token,
-                    cells_bytes,
-                )?;
-                let (sb, so) = Self::alloc_geometry(
-                    &self.device,
-                    &mut self.frame_slots[slot_idx],
-                    &mut self.retirement_ring,
-                    frame_token,
-                    slots_bytes,
-                )?;
-                Some((cb, co, sb, so))
+                let cell_buf = match &g.cells {
+                    QueuedGridCells::Transient(cells) => {
+                        let cells_bytes = bytemuck::cast_slice::<GridCellInstance, u8>(cells);
+                        self.last_frame_grid_upload_bytes = self
+                            .last_frame_grid_upload_bytes
+                            .saturating_add(cells_bytes.len());
+                        Some(Self::alloc_geometry(
+                            &self.device,
+                            &mut self.frame_slots[slot_idx],
+                            &mut self.retirement_ring,
+                            frame_token,
+                            cells_bytes,
+                        )?)
+                    }
+                    QueuedGridCells::PersistentFull { grid_id, .. }
+                    | QueuedGridCells::PersistentDelta { grid_id, .. } => self
+                        .grid_buffers
+                        .get(grid_id)
+                        .map(|rec| (rec.buffer.clone(), 0_usize)),
+                };
+                if let Some((cb, co)) = cell_buf {
+                    let slots_bytes = bytemuck::cast_slice::<u32, u8>(&g.row_slots);
+                    let (sb, so) = Self::alloc_geometry(
+                        &self.device,
+                        &mut self.frame_slots[slot_idx],
+                        &mut self.retirement_ring,
+                        frame_token,
+                        slots_bytes,
+                    )?;
+                    Some((cb, co, sb, so))
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -2286,6 +2855,7 @@ impl MetalGpu {
                     cell_count as usize,
                 );
             }
+            self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
         }
 
         // Stage 3: BelowText texture placements.
@@ -2296,8 +2866,7 @@ impl MetalGpu {
                     slot_idx,
                     target_w,
                     target_h,
-                    vp_w,
-                    vp_h,
+                    frame_uni,
                     p.texture,
                     p.dest_bounds,
                     p.clip,
@@ -2327,6 +2896,7 @@ impl MetalGpu {
                         cell_count as usize,
                     );
                 }
+                self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
 
                 if !g.overflow_glyphs.is_empty() {
                     let ov_bytes = bytemuck::cast_slice::<OverflowGlyph, u8>(&g.overflow_glyphs);
@@ -2354,6 +2924,7 @@ impl MetalGpu {
                             g.overflow_glyphs.len(),
                         );
                     }
+                    self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
                 }
             }
 
@@ -2382,6 +2953,7 @@ impl MetalGpu {
                         valid_decorations.len(),
                     );
                 }
+                self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
             }
         }
 
@@ -2393,8 +2965,7 @@ impl MetalGpu {
                     slot_idx,
                     target_w,
                     target_h,
-                    vp_w,
-                    vp_h,
+                    frame_uni,
                     p.texture,
                     p.dest_bounds,
                     p.clip,
@@ -2430,6 +3001,7 @@ impl Drop for MetalGpu {
                 free_texture_id(id);
             }
         }
+        self.grid_buffers.clear();
         let _mono_drained = self.atlases.monochrome.inner_mut().drain_retired();
         let _poly_drained = self.atlases.polychrome.inner_mut().drain_retired();
     }
@@ -2545,7 +3117,93 @@ impl GpuBackend for MetalGpu {
             clip,
             cell_size,
             row_slots: row_slots.to_vec(),
-            cells: cells.to_vec(),
+            cells: QueuedGridCells::Transient(cells.to_vec()),
+            overflow_glyphs: overflow_glyphs.to_vec(),
+            decorations: decorations.to_vec(),
+            placements: placements.to_vec(),
+        }));
+    }
+
+    fn draw_retained_grid_retained(
+        &mut self,
+        grid_id: GridId,
+        bounds: Bounds<ScaledPixels>,
+        clip: Bounds<ScaledPixels>,
+        cell_size: Size<ScaledPixels>,
+        row_slots: &[u32],
+        cells: &[GridCellInstance],
+        dirty_rows: &[usize],
+        overflow_glyphs: &[OverflowGlyph],
+        decorations: &[GridDecorationInstance],
+        placements: &[TexturePlacementRef],
+    ) {
+        let rows = row_slots.len();
+        let cols = if rows > 0 && !cells.is_empty() {
+            cells.len() / rows
+        } else {
+            0
+        };
+        let queued_cells = if grid_id.is_valid()
+            && rows > 0
+            && cols > 0
+            && rows.checked_mul(cols) == Some(cells.len())
+        {
+            if let Some(rec) = self.grid_buffers.get(&grid_id)
+                && rec.cell_count == cells.len()
+                && rec.cols == cols
+            {
+                let mut dirty_slots: Vec<usize> = Vec::with_capacity(dirty_rows.len());
+                for &logical_row in dirty_rows {
+                    if let Some(&slot) = row_slots.get(logical_row) {
+                        let slot_idx = slot as usize;
+                        if slot_idx.saturating_add(1).saturating_mul(cols) <= cells.len() {
+                            dirty_slots.push(slot_idx);
+                        }
+                    }
+                }
+                dirty_slots.sort_unstable();
+                dirty_slots.dedup();
+
+                let mut runs: Vec<DirtyCellRun> = Vec::new();
+                let mut i = 0;
+                while i < dirty_slots.len() {
+                    let start_slot = dirty_slots[i];
+                    let mut end_slot = start_slot + 1;
+                    i += 1;
+                    while i < dirty_slots.len() && dirty_slots[i] == end_slot {
+                        end_slot += 1;
+                        i += 1;
+                    }
+                    let start_cell = start_slot * cols;
+                    let end_cell = end_slot * cols;
+                    runs.push(DirtyCellRun {
+                        dst_cell_offset: start_cell,
+                        cells: cells[start_cell..end_cell].to_vec(),
+                    });
+                }
+
+                QueuedGridCells::PersistentDelta {
+                    grid_id,
+                    cell_count: cells.len(),
+                    runs,
+                }
+            } else {
+                QueuedGridCells::PersistentFull {
+                    grid_id,
+                    cols,
+                    cells: cells.to_vec(),
+                }
+            }
+        } else {
+            QueuedGridCells::Transient(cells.to_vec())
+        };
+
+        self.queued_draws.push(QueuedDraw::Grid(QueuedGrid {
+            bounds,
+            clip,
+            cell_size,
+            row_slots: row_slots.to_vec(),
+            cells: queued_cells,
             overflow_glyphs: overflow_glyphs.to_vec(),
             decorations: decorations.to_vec(),
             placements: placements.to_vec(),
@@ -3775,5 +4433,375 @@ mod tests {
             "halo outside box should decay smoothly: halo={halo}, edge={edge}"
         );
         assert_eq!(far, 0, "far pixel outside 3*sigma must be transparent");
+    }
+
+    #[test]
+    fn metal_uniform_and_instance_struct_sizes_match_shaders() {
+        assert_eq!(std::mem::size_of::<MetalFrameUniforms>(), 64);
+        assert_eq!(std::mem::size_of::<MetalQuadInstance>(), 152);
+        assert_eq!(std::mem::size_of::<MetalUnderlineInstance>(), 56);
+        assert_eq!(std::mem::size_of::<MetalShadowInstance>(), 80);
+        assert_eq!(std::mem::size_of::<MetalGlyphInstance>(), 72);
+        assert_eq!(std::mem::size_of::<MetalSpriteInstance>(), 72);
+    }
+
+    #[test]
+    fn metal_retained_grid_persistent_buffer_dirty_row_uploads_and_scroll() {
+        let rows = 8_usize;
+        let cols = 10_usize;
+        let cell_w = 8.0_f32;
+        let cell_h = 8.0_f32;
+        let width = (cols as u32) * 8;
+        let height = (rows as u32) * 8;
+        let mut gpu = MetalGpu::new_offscreen(width, height, 1.0).expect("offscreen MetalGpu");
+        let clip = sp_bounds(0.0, 0.0, width as f32, height as f32);
+        let grid_bounds = clip;
+        let cell_size = size(ScaledPixels(cell_w), ScaledPixels(cell_h));
+
+        let make_solid_row = |bg_rgba: [u8; 4]| -> Vec<GridCellInstance> {
+            (0..cols)
+                .map(|c| GridCellInstance {
+                    col: c as u16,
+                    row_slot: 0,
+                    glyph_rect: [0, 0, 0, 0],
+                    glyph_offset: [0, 0],
+                    fg_rgba: [255, 255, 255, 255],
+                    bg_rgba,
+                    flags: 0,
+                    reserved: 0,
+                })
+                .collect()
+        };
+
+        let mut grid = RetainedGrid::new(rows, cols);
+        for r in 0..rows {
+            // Distinct blue shade per initial row.
+            grid.set_row(r, (r as u64) + 1, &make_solid_row([0, 0, 200, 255]));
+        }
+
+        let full_bytes = rows * cols * std::mem::size_of::<GridCellInstance>();
+        let one_row_bytes = cols * std::mem::size_of::<GridCellInstance>();
+
+        // Frame 1: initial full upload + 1 persistent buffer allocation.
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        let dirty1 = grid.dirty_row_indices();
+        gpu.draw_retained_grid_retained(
+            grid.id(),
+            grid_bounds,
+            clip,
+            cell_size,
+            grid.row_slots(),
+            grid.cells(),
+            &dirty1,
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_grid_upload_bytes(), full_bytes);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 1);
+
+        // Frame 2: 1-row edit uploads O(1 row) bytes and 0 buffer allocations.
+        grid.clear_dirty();
+        grid.set_row(2, 100, &make_solid_row([255, 0, 0, 255]));
+        let dirty2 = grid.dirty_row_indices();
+        assert_eq!(dirty2, vec![2]);
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_retained(
+            grid.id(),
+            grid_bounds,
+            clip,
+            cell_size,
+            grid.row_slots(),
+            grid.cells(),
+            &dirty2,
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_grid_upload_bytes(), one_row_bytes);
+        assert!(gpu.last_frame_grid_upload_bytes() < full_bytes);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+
+        let bgra2 = gpu.readback_offscreen_bgra().expect("readback frame 2");
+        let px_at = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * (width as usize) + x) * 4;
+            [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+        };
+        // Row 2 (y=20) should be red (BGRA = [0, 0, 255, 255]), row 0 (y=4) still blue.
+        assert_eq!(px_at(&bgra2, 4, 20), [0, 0, 255, 255]);
+        assert!(px_at(&bgra2, 4, 4)[0] >= 195);
+        assert_eq!(px_at(&bgra2, 4, 4)[2], 0);
+
+        // Frame 3: 1-line scroll up + populate new bottom row -> uploads only 1 row.
+        grid.clear_dirty();
+        grid.scroll_up(1);
+        grid.set_row(rows - 1, 200, &make_solid_row([0, 255, 0, 255]));
+        let dirty3 = grid.dirty_row_indices();
+        assert_eq!(dirty3, vec![rows - 1]);
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_retained(
+            grid.id(),
+            grid_bounds,
+            clip,
+            cell_size,
+            grid.row_slots(),
+            grid.cells(),
+            &dirty3,
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_grid_upload_bytes(), one_row_bytes);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+
+        let bgra3 = gpu.readback_offscreen_bgra().expect("readback frame 3");
+        // Previously row 2 (red) scrolled up to row 1 (y=12), bottom row 7 (y=60) is green.
+        assert_eq!(px_at(&bgra3, 4, 12), [0, 0, 255, 255]);
+        assert_eq!(px_at(&bgra3, 4, 60), [0, 255, 0, 255]);
+
+        // Frame 4: same-generation repaint (no dirty rows) uploads 0 bytes and 0 buffer allocs.
+        grid.clear_dirty();
+        let dirty4 = grid.dirty_row_indices();
+        assert!(dirty4.is_empty());
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_retained(
+            grid.id(),
+            grid_bounds,
+            clip,
+            cell_size,
+            grid.row_slots(),
+            grid.cells(),
+            &dirty4,
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_grid_upload_bytes(), 0);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+
+        let bgra4 = gpu.readback_offscreen_bgra().expect("readback frame 4");
+        assert_eq!(bgra4, bgra3);
+    }
+
+    #[test]
+    fn metal_mutable_texture_dirty_subrect_upload_and_readback() {
+        let mut gpu = MetalGpu::new_offscreen(32, 32, 1.0).expect("offscreen MetalGpu");
+        let budget = VramBudget::new(1024 * 1024);
+        let mut blue_pixels = Vec::with_capacity(32 * 32 * 4);
+        for _ in 0..(32 * 32) {
+            blue_pixels.extend_from_slice(&[0, 0, 255, 255]);
+        }
+        let mut tex =
+            MutableTexture::create_rgba(&budget, 32, 32, &blue_pixels).expect("create 32x32");
+        let clip = sp_bounds(0.0, 0.0, 32.0, 32.0);
+        let uv = bounds(point(0.0, 0.0), size(1.0, 1.0));
+
+        // Frame 1: initial full texture upload (32 * 32 * 4 = 4096 bytes).
+        gpu.begin_frame(size(DevicePixels(32), DevicePixels(32)), 1.0);
+        gpu.draw_sprite(&SpritePrimitive {
+            bounds: clip,
+            clip,
+            texture: tex.handle(),
+            source_uv: uv,
+            opacity: 1.0,
+        });
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_texture_upload_bytes(), 32 * 32 * 4);
+
+        // Update a 4x4 sub-rectangle at (8, 8) to opaque red.
+        let mut red_patch = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..(4 * 4) {
+            red_patch.extend_from_slice(&[255, 0, 0, 255]);
+        }
+        tex.update_region(8, 8, 4, 4, &red_patch)
+            .expect("update 4x4 region");
+
+        // Frame 2: uploads ONLY the 4x4 dirty sub-rect (64 bytes, strictly less than 4096).
+        gpu.begin_frame(size(DevicePixels(32), DevicePixels(32)), 1.0);
+        gpu.draw_sprite(&SpritePrimitive {
+            bounds: clip,
+            clip,
+            texture: tex.handle(),
+            source_uv: uv,
+            opacity: 1.0,
+        });
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_texture_upload_bytes(), 4 * 4 * 4);
+
+        let bgra = gpu.readback_offscreen_bgra().expect("readback subrect");
+        let px_at = |x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * 32 + x) * 4;
+            [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]
+        };
+        // Inside updated 4x4 patch at (10, 10) -> red (BGRA = [0, 0, 255, 255]).
+        assert_eq!(px_at(10, 10), [0, 0, 255, 255]);
+        // Outside patch at (2, 2) -> blue (BGRA = [255, 0, 0, 255]).
+        assert_eq!(px_at(2, 2), [255, 0, 0, 255]);
+
+        // Frame 3: no changes -> 0 texture bytes uploaded.
+        gpu.begin_frame(size(DevicePixels(32), DevicePixels(32)), 1.0);
+        gpu.draw_sprite(&SpritePrimitive {
+            bounds: clip,
+            clip,
+            texture: tex.handle(),
+            source_uv: uv,
+            opacity: 1.0,
+        });
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_texture_upload_bytes(), 0);
+    }
+
+    #[test]
+    fn metal_batched_immediate_primitives_reduce_draw_calls_and_preserve_clip_and_texture() {
+        let mut gpu = MetalGpu::new_offscreen(128, 64, 1.0).expect("offscreen MetalGpu");
+        let clip_a = sp_bounds(0.0, 0.0, 128.0, 64.0);
+        let clip_b = sp_bounds(64.0, 32.0, 64.0, 32.0);
+        let uv = bounds(point(0.0, 0.0), size(1.0, 1.0));
+
+        let tile = gpu
+            .atlases_mut()
+            .monochrome
+            .inner_mut()
+            .insert_with_pixels(
+                crate::gpu::atlas::AtlasGlyphKey::new(
+                    crate::id::FontId::INVALID,
+                    crate::platform::GlyphId(99),
+                    [0, 0],
+                    14.0,
+                    1.0,
+                ),
+                1,
+                size(DevicePixels(8), DevicePixels(8)),
+                &[0xFF; 8 * 8],
+            )
+            .expect("mono tile");
+
+        let mut red_tex_px = Vec::with_capacity(4 * 4 * 4);
+        let mut green_tex_px = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..(4 * 4) {
+            red_tex_px.extend_from_slice(&[255, 0, 0, 255]);
+            green_tex_px.extend_from_slice(&[0, 255, 0, 255]);
+        }
+        let tex_a = gpu.create_texture(4, 4, &red_tex_px).expect("tex_a");
+        let tex_b = gpu.create_texture(4, 4, &green_tex_px).expect("tex_b");
+
+        gpu.begin_frame(size(DevicePixels(128), DevicePixels(64)), 1.0);
+
+        // Batch 1: 8 contiguous quads sharing clip_a -> 1 draw call.
+        for i in 0..8 {
+            gpu.draw_quad(&QuadPrimitive {
+                bounds: sp_bounds((i as f32) * 8.0, 0.0, 8.0, 8.0),
+                clip: clip_a,
+                corner_radii: Corners::default(),
+                border_widths: Edges::default(),
+                background: Background::from(rgb(0x0000FF)),
+                border_color: Hsla::default(),
+                border_style: BorderStyle::Solid,
+            });
+        }
+
+        // Batch 2: 2 contiguous quads with clip_b (clip change splits same-pipeline batch) -> 1 draw call.
+        for i in 0..2 {
+            gpu.draw_quad(&QuadPrimitive {
+                bounds: sp_bounds(60.0 + (i as f32) * 16.0, 32.0, 16.0, 16.0),
+                clip: clip_b,
+                corner_radii: Corners::default(),
+                border_widths: Edges::default(),
+                background: Background::from(rgb(0xFF00FF)),
+                border_color: Hsla::default(),
+                border_style: BorderStyle::Solid,
+            });
+        }
+
+        // Batch 3: 6 contiguous glyphs sharing clip_a -> 1 draw call.
+        for i in 0..6 {
+            gpu.draw_glyph(&GlyphPrimitive {
+                bounds: sp_bounds((i as f32) * 8.0, 8.0, 8.0, 8.0),
+                clip: clip_a,
+                tile,
+                color: Hsla::from(rgb(0xFFFFFF)),
+            });
+        }
+
+        // Batch 4: 4 contiguous underlines sharing clip_a -> 1 draw call.
+        for i in 0..4 {
+            gpu.draw_underline(&UnderlinePrimitive {
+                bounds: sp_bounds((i as f32) * 16.0, 18.0, 14.0, 4.0),
+                clip: clip_a,
+                color: Hsla::from(rgb(0xFFFF00)),
+                thickness: ScaledPixels(2.0),
+                wavy: false,
+            });
+        }
+
+        // Batch 5: 4 contiguous sprites sharing clip_a & tex_a -> 1 draw call.
+        for i in 0..4 {
+            gpu.draw_sprite(&SpritePrimitive {
+                bounds: sp_bounds((i as f32) * 8.0, 24.0, 8.0, 8.0),
+                clip: clip_a,
+                texture: tex_a,
+                source_uv: uv,
+                opacity: 1.0,
+            });
+        }
+
+        // Batch 6: 3 contiguous sprites sharing clip_a & tex_b (texture change splits batch) -> 1 draw call.
+        for i in 0..3 {
+            gpu.draw_sprite(&SpritePrimitive {
+                bounds: sp_bounds(32.0 + (i as f32) * 8.0, 24.0, 8.0, 8.0),
+                clip: clip_a,
+                texture: tex_b,
+                source_uv: uv,
+                opacity: 1.0,
+            });
+        }
+
+        gpu.end_frame();
+        gpu.wait_idle();
+
+        // 27 primitives batched into exactly 6 draw calls.
+        assert_eq!(gpu.last_frame_draw_calls(), 6);
+
+        let bgra = gpu.readback_offscreen_bgra().expect("readback batched");
+        let px_at = |x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * 128 + x) * 4;
+            [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]
+        };
+        // Quad batch 1 at (4, 4) -> blue.
+        assert_eq!(px_at(4, 4), [255, 0, 0, 255]);
+        // Glyph batch 2 at (4, 12) -> white.
+        assert_eq!(px_at(4, 12), [255, 255, 255, 255]);
+        // Underline batch 3 at (4, 20) -> yellow (BGRA = [0, 255, 255, 255]).
+        assert_eq!(px_at(4, 20), [0, 255, 255, 255]);
+        // Sprite batch 4 (tex_a) at (4, 28) -> red.
+        assert_eq!(px_at(4, 28), [0, 0, 255, 255]);
+        // Sprite batch 5 (tex_b) at (36, 28) -> green.
+        assert_eq!(px_at(36, 28), [0, 255, 0, 255]);
+        // Quad batch 6: (62, 40) is outside clip_b (x < 64) -> transparent; (70, 40) is inside -> magenta.
+        assert_eq!(px_at(62, 40), [0, 0, 0, 0]);
+        assert_eq!(px_at(70, 40), [255, 0, 255, 255]);
     }
 }

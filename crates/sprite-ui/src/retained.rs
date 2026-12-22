@@ -27,6 +27,72 @@ static LIVE_TEXTURE_BYTES: Mutex<Option<FxHashMap<TextureId, usize>>> = Mutex::n
 static LIVE_MUTABLE_TEXTURES: Mutex<Option<FxHashMap<TextureId, MutableTextureSnapshot>>> =
     Mutex::new(None);
 static RETIRED_MUTABLE_TEXTURES: Mutex<Vec<TextureId>> = Mutex::new(Vec::new());
+static RETIRED_GRIDS: Mutex<Vec<GridId>> = Mutex::new(Vec::new());
+
+const MAX_TEXTURE_DIRTY_RECTS: usize = 16;
+
+/// Pixel-space dirty sub-rectangle within a [`MutableTexture`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureDirtyRect {
+    /// Left texel coordinate.
+    pub x: u32,
+    /// Top texel coordinate.
+    pub y: u32,
+    /// Width in texels.
+    pub width: u32,
+    /// Height in texels.
+    pub height: u32,
+}
+
+impl TextureDirtyRect {
+    fn intersects_or_touches(self, other: Self) -> bool {
+        let a_r = self.x.saturating_add(self.width);
+        let a_b = self.y.saturating_add(self.height);
+        let b_r = other.x.saturating_add(other.width);
+        let b_b = other.y.saturating_add(other.height);
+        self.x <= b_r && other.x <= a_r && self.y <= b_b && other.y <= a_b
+    }
+
+    fn union(self, other: Self) -> Self {
+        let min_x = self.x.min(other.x);
+        let min_y = self.y.min(other.y);
+        let max_x = self
+            .x
+            .saturating_add(self.width)
+            .max(other.x.saturating_add(other.width));
+        let max_y = self
+            .y
+            .saturating_add(self.height)
+            .max(other.y.saturating_add(other.height));
+        Self {
+            x: min_x,
+            y: min_y,
+            width: max_x.saturating_sub(min_x),
+            height: max_y.saturating_sub(min_y),
+        }
+    }
+}
+
+fn coalesce_dirty_rects(rects: &[TextureDirtyRect]) -> Vec<TextureDirtyRect> {
+    let mut merged: Vec<TextureDirtyRect> = Vec::with_capacity(rects.len());
+    for &rect in rects {
+        if rect.width == 0 || rect.height == 0 {
+            continue;
+        }
+        let mut current = rect;
+        let mut i = 0;
+        while i < merged.len() {
+            if current.intersects_or_touches(merged[i]) {
+                current = current.union(merged.swap_remove(i));
+                i = 0;
+            } else {
+                i += 1;
+            }
+        }
+        merged.push(current);
+    }
+    merged
+}
 
 /// Immutable generation-stamped snapshot of a live [`MutableTexture`] for lazy GPU upload.
 #[derive(Clone, Debug)]
@@ -37,6 +103,24 @@ pub(crate) struct MutableTextureSnapshot {
     pub byte_len: usize,
     pub generation: u64,
     pub pixels: Arc<[u8]>,
+    pub dirty_base_generation: u64,
+    pub dirty_rects: Vec<(u64, TextureDirtyRect)>,
+}
+
+/// Consumer-facing snapshot returned by [`snapshot_mutable_texture_if_stale`].
+///
+/// When `dirty_rects` is `None`, the consumer must upload the entire texture.
+/// When `dirty_rects` is `Some(rects)`, only those sub-rectangles changed since
+/// `synced_generation`.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct MutableTextureSyncSnapshot {
+    pub width: u32,
+    pub height: u32,
+    pub byte_len: usize,
+    pub generation: u64,
+    pub pixels: Arc<[u8]>,
+    pub dirty_rects: Option<Vec<TextureDirtyRect>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -69,7 +153,7 @@ pub(crate) fn is_mutable_texture_live(id: TextureId) -> bool {
 pub(crate) fn snapshot_mutable_texture_if_stale(
     id: TextureId,
     synced_generation: u64,
-) -> Option<MutableTextureSnapshot> {
+) -> Option<MutableTextureSyncSnapshot> {
     if !id.is_valid() {
         return None;
     }
@@ -78,14 +162,41 @@ pub(crate) fn snapshot_mutable_texture_if_stale(
     if entry.generation == synced_generation {
         return None;
     }
-    let cloned = entry.clone();
+    let dirty_rects = if synced_generation == 0 || synced_generation < entry.dirty_base_generation {
+        None
+    } else {
+        let raw: Vec<TextureDirtyRect> = entry
+            .dirty_rects
+            .iter()
+            .filter_map(|&(rect_gen, rect)| (rect_gen > synced_generation).then_some(rect))
+            .collect();
+        Some(coalesce_dirty_rects(&raw))
+    };
+    let snap = MutableTextureSyncSnapshot {
+        width: entry.width,
+        height: entry.height,
+        byte_len: entry.byte_len,
+        generation: entry.generation,
+        pixels: Arc::clone(&entry.pixels),
+        dirty_rects,
+    };
     drop(map_guard);
-    Some(cloned)
+    Some(snap)
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn take_retired_mutable_textures() -> Vec<TextureId> {
     let mut retired = RETIRED_MUTABLE_TEXTURES.lock();
+    if retired.is_empty() {
+        Vec::new()
+    } else {
+        std::mem::take(&mut *retired)
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn take_retired_grids() -> Vec<GridId> {
+    let mut retired = RETIRED_GRIDS.lock();
     if retired.is_empty() {
         Vec::new()
     } else {
@@ -106,13 +217,33 @@ fn register_live_texture_snapshot(id: TextureId, snapshot: MutableTextureSnapsho
         .insert(id, snapshot);
 }
 
-fn update_live_texture_snapshot(id: TextureId, generation: u64, pixels: Arc<[u8]>) {
+fn update_live_texture_snapshot(
+    id: TextureId,
+    generation: u64,
+    pixels: Arc<[u8]>,
+    dirty_rect: Option<TextureDirtyRect>,
+) {
     let mut snap_guard = LIVE_MUTABLE_TEXTURES.lock();
     if let Some(map) = snap_guard.as_mut()
         && let Some(entry) = map.get_mut(&id)
     {
         entry.generation = generation;
         entry.pixels = pixels;
+        if let Some(rect) = dirty_rect {
+            if rect.width == entry.width
+                && rect.height == entry.height
+                && rect.x == 0
+                && rect.y == 0
+            {
+                entry.dirty_rects.clear();
+                entry.dirty_base_generation = generation;
+            } else if entry.dirty_rects.len() >= MAX_TEXTURE_DIRTY_RECTS {
+                entry.dirty_rects.clear();
+                entry.dirty_base_generation = generation;
+            } else {
+                entry.dirty_rects.push((generation, rect));
+            }
+        }
     }
 }
 
@@ -827,6 +958,7 @@ impl RetainedGrid {
 
 impl Drop for RetainedGrid {
     fn drop(&mut self) {
+        RETIRED_GRIDS.lock().push(self.id);
         GRID_ALLOCATOR.lock().free(self.id);
     }
 }
@@ -905,6 +1037,8 @@ impl MutableTexture {
                 byte_len: expected,
                 generation: 1,
                 pixels: snapshot_arc,
+                dirty_base_generation: 1,
+                dirty_rects: Vec::new(),
             },
         );
 
@@ -966,7 +1100,13 @@ impl MutableTexture {
         }
         self.generation += 1;
         let snapshot_arc: Arc<[u8]> = Arc::from(self.pixels.as_slice());
-        update_live_texture_snapshot(self.id, self.generation, snapshot_arc);
+        let dirty_rect = (width > 0 && height > 0).then_some(TextureDirtyRect {
+            x,
+            y,
+            width,
+            height,
+        });
+        update_live_texture_snapshot(self.id, self.generation, snapshot_arc, dirty_rect);
         Ok(())
     }
 
@@ -1362,6 +1502,63 @@ mod tests {
         assert_eq!(ring.reclaim(5, drop), 1);
         assert_eq!(budget.used_bytes(), 0);
         assert_eq!(live_bytes_for_handle(handle), None);
+    }
+
+    #[test]
+    fn mutable_texture_dirty_subrects_coalesce_and_fallback_on_overflow() {
+        let budget = VramBudget::new(64 * 1024);
+        let mut tex = MutableTexture::create_rgba(&budget, 32, 32, &[0_u8; 32 * 32 * 4])
+            .expect("create 32x32");
+
+        // Initial sync (synced_generation = 0) requires full texture upload (dirty_rects = None).
+        let snap0 = snapshot_mutable_texture_if_stale(tex.handle(), 0).expect("initial snap");
+        assert_eq!(snap0.generation, 1);
+        assert!(snap0.dirty_rects.is_none());
+
+        // No change at synced_generation = 1 -> None.
+        assert!(snapshot_mutable_texture_if_stale(tex.handle(), 1).is_none());
+
+        // Two overlapping/adjacent sub-rect updates coalesce into one bounding rect.
+        tex.update_region(2, 4, 4, 4, &[1_u8; 4 * 4 * 4])
+            .expect("patch 1");
+        tex.update_region(4, 4, 4, 4, &[2_u8; 4 * 4 * 4])
+            .expect("patch 2");
+        let snap1 = snapshot_mutable_texture_if_stale(tex.handle(), 1).expect("delta snap");
+        assert_eq!(snap1.generation, 3);
+        assert_eq!(
+            snap1.dirty_rects,
+            Some(vec![TextureDirtyRect {
+                x: 2,
+                y: 4,
+                width: 6,
+                height: 4,
+            }])
+        );
+
+        // Disjoint sub-rect stays separate.
+        tex.update_region(20, 20, 2, 2, &[3_u8; 2 * 2 * 4])
+            .expect("patch 3");
+        let snap2 = snapshot_mutable_texture_if_stale(tex.handle(), 3).expect("disjoint snap");
+        assert_eq!(
+            snap2.dirty_rects,
+            Some(vec![TextureDirtyRect {
+                x: 20,
+                y: 20,
+                width: 2,
+                height: 2,
+            }])
+        );
+
+        // Overflowing MAX_TEXTURE_DIRTY_RECTS falls back to full texture upload (None).
+        let synced = snap2.generation;
+        for i in 0..=MAX_TEXTURE_DIRTY_RECTS {
+            let x = (i as u32 * 2) % 30;
+            tex.update_region(x, 0, 1, 1, &[4_u8; 4])
+                .expect("overflow patch");
+        }
+        let snap_overflow =
+            snapshot_mutable_texture_if_stale(tex.handle(), synced).expect("overflow snap");
+        assert!(snap_overflow.dirty_rects.is_none());
     }
 
     fn placement_with_uv(source_uv: Bounds<f32>) -> TexturePlacement {
