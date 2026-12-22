@@ -59,13 +59,12 @@ use sprite_term::{
     UnderlineStyle,
 };
 use sprite_ui::{
-    AnyWindowHandle, App, Bounds, CachedCellGlyph, ContentMask, Element, ElementId, Font,
+    AnyWindowHandle, App, Bounds, CachedCellGlyph, ContentMask, Corners, Element, ElementId, Font,
     FontFeatures, FontId, FontStyle, FontWeight, GlobalElementId, GlyphCacheKey, GlyphId,
     GridCellInstance, GridDecorationInstance, InspectorElementId, IntoElement, LayoutId,
-    OverflowGlyph, PaintOperation, Pixels, Point, PolychromeSource, Position, Primitive,
-    RenderGlyphParams, RetainedGrid, Rgba, ShapedLine, SharedString, StrikethroughStyle, Style,
-    TextRun, TextSystem, TextureId, TextureLayer, TexturePlacement, Window, fill, point, px,
-    relative, rgb, size,
+    OverflowGlyph, Pixels, Point, Position, RasterizedGlyph, RenderGlyphParams, RetainedGrid, Rgba,
+    ShapedLine, SharedString, StrikethroughStyle, Style, TextRun, TextSystem, TextureId,
+    TextureLayer, TexturePlacement, Window, fill, point, px, relative, rgb, size,
 };
 
 use crate::block_elements::{BlockFill, block_fill, fill_rects};
@@ -299,6 +298,7 @@ pub(crate) struct GridPlacements {
     pub fixed: Vec<FixedGridPlacement>,
     pub tiles: Vec<PlaceholderGridTile>,
     #[cfg(test)]
+    #[allow(clippy::type_complexity)]
     pub painted_tiles: Option<Rc<RefCell<Vec<(u16, usize, Bounds<Pixels>)>>>>,
 }
 
@@ -388,11 +388,21 @@ const fn underline_decoration_kind(style: UnderlineStyle) -> Option<u32> {
     }
 }
 
-fn retained_row_token(cells: &Arc<Vec<PositionedCell>>, cursor: Option<CursorSnapshot>) -> u64 {
+fn retained_row_token(
+    cells: &Arc<Vec<PositionedCell>>,
+    cursor: Option<CursorSnapshot>,
+    has_below_background: bool,
+) -> u64 {
     let base = Arc::as_ptr(cells) as usize as u64;
     match cursor {
-        Some(c) if c.visible && c.style == CursorStyle::Block => {
-            base ^ (u64::from(c.column).wrapping_add(1) << 48) ^ 0x8000_0000_0000_0000
+        Some(c) if c.visible && (c.style == CursorStyle::Block || has_below_background) => {
+            let style_tag = match c.style {
+                CursorStyle::Block => 1_u64,
+                CursorStyle::Bar => 2_u64,
+                CursorStyle::Underline => 3_u64,
+                CursorStyle::BlockHollow => 4_u64,
+            };
+            base ^ (u64::from(c.column).wrapping_add(1) << 48) ^ (style_tag << 60)
         }
         _ => base,
     }
@@ -417,73 +427,23 @@ fn clamp_i16(v: f32) -> i16 {
 
 type ResolvedAtlasGlyph = ([u16; 4], [i16; 2], u16, bool);
 
-/// Probes `line` into `window`'s GPU glyph atlas inside an empty clip mask so
-/// the GPU uploads the rasterized tile(s) without emitting visible draw work,
-/// and returns each glyph's `(glyph_rect, glyph_offset, atlas_page, polychrome)`.
-fn probe_shaped_line_into_atlas(
-    window: &mut Window,
-    cx: &mut App,
-    line: &ShapedLine,
-    cell_height: Pixels,
-) -> Vec<ResolvedAtlasGlyph> {
-    let empty_mask = ContentMask {
-        bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(0.0), px(0.0))),
-    };
-    let (_, recording) = window.with_content_mask(Some(empty_mask), |window| {
-        window.record_paint(|window| {
-            let _ = line.paint(point(px(0.0), px(0.0)), cell_height, window, cx);
-        })
-    });
-    let mut out = Vec::new();
-    for op in &recording.operations {
-        let PaintOperation::Primitive(prim) = op else {
-            continue;
-        };
-        match prim {
-            Primitive::MonochromeSprite(m) => {
-                out.push((
-                    [
-                        clamp_u16(m.tile.bounds.origin.x.0),
-                        clamp_u16(m.tile.bounds.origin.y.0),
-                        clamp_u16(m.tile.bounds.size.width.0),
-                        clamp_u16(m.tile.bounds.size.height.0),
-                    ],
-                    [
-                        clamp_i16(m.bounds.origin.x.0),
-                        clamp_i16(m.bounds.origin.y.0),
-                    ],
-                    m.tile.texture_id.index.min(u32::from(u16::MAX)) as u16,
-                    false,
-                ));
-            }
-            Primitive::PolychromeSprite(p) => {
-                if let PolychromeSource::Atlas(tile) = p.source {
-                    out.push((
-                        [
-                            clamp_u16(tile.bounds.origin.x.0),
-                            clamp_u16(tile.bounds.origin.y.0),
-                            clamp_u16(tile.bounds.size.width.0),
-                            clamp_u16(tile.bounds.size.height.0),
-                        ],
-                        [
-                            clamp_i16(p.bounds.origin.x.0),
-                            clamp_i16(p.bounds.origin.y.0),
-                        ],
-                        tile.texture_id.index.min(u32::from(u16::MAX)) as u16,
-                        true,
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+fn resolved_from_rasterized(g: RasterizedGlyph) -> ResolvedAtlasGlyph {
+    (
+        [
+            clamp_u16(g.tile.bounds.origin.x.0),
+            clamp_u16(g.tile.bounds.origin.y.0),
+            clamp_u16(g.tile.bounds.size.width.0),
+            clamp_u16(g.tile.bounds.size.height.0),
+        ],
+        [clamp_i16(g.device_offset.x), clamp_i16(g.device_offset.y)],
+        g.tile.texture_id.index.min(u32::from(u16::MAX)) as u16,
+        g.polychrome,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_single_char_with_window(
     window: &mut Window,
-    cx: &mut App,
     family: &SharedString,
     font_size: Pixels,
     cell_height: Pixels,
@@ -492,8 +452,6 @@ fn resolve_single_char_with_window(
     ch: char,
     bold: bool,
     italic: bool,
-    fallback_w: u16,
-    fallback_h: u16,
 ) -> CachedCellGlyph {
     #[cfg(test)]
     SHAPED_CELLS.with(|count| count.set(count.get() + 1));
@@ -525,9 +483,13 @@ fn resolve_single_char_with_window(
                 strikethrough: None,
             };
             let line = text.shape_line(SharedString::new(ch_str), font_size, &[run], None);
-            if let Some(&(glyph_rect, glyph_offset, atlas_page, polychrome)) =
-                probe_shaped_line_into_atlas(window, cx, &line, cell_height).first()
+            if let Some(rasterized) = window
+                .rasterize_shaped_line_glyphs(&line, cell_height)
+                .into_iter()
+                .next()
             {
+                let (glyph_rect, glyph_offset, atlas_page, polychrome) =
+                    resolved_from_rasterized(rasterized);
                 return CachedCellGlyph::Resolved {
                     font_id: primary_font_id,
                     glyph_id,
@@ -542,7 +504,7 @@ fn resolve_single_char_with_window(
         return CachedCellGlyph::Resolved {
             font_id: primary_font_id,
             glyph_id,
-            glyph_rect: [0, 0, fallback_w, fallback_h],
+            glyph_rect: [0, 0, 0, 0],
             glyph_offset: [0, 0],
             atlas_page: 0,
             polychrome: false,
@@ -580,9 +542,13 @@ fn resolve_single_char_with_window(
     let raster_bounds = backend.glyph_raster_bounds(&params).unwrap_or_default();
     if raster_bounds.size.width.0 > 0
         && raster_bounds.size.height.0 > 0
-        && let Some(&(glyph_rect, glyph_offset, atlas_page, polychrome)) =
-            probe_shaped_line_into_atlas(window, cx, &line, cell_height).first()
+        && let Some(rasterized) = window
+            .rasterize_shaped_line_glyphs(&line, cell_height)
+            .into_iter()
+            .next()
     {
+        let (glyph_rect, glyph_offset, atlas_page, polychrome) =
+            resolved_from_rasterized(rasterized);
         return CachedCellGlyph::Resolved {
             font_id,
             glyph_id,
@@ -596,7 +562,7 @@ fn resolve_single_char_with_window(
     CachedCellGlyph::Resolved {
         font_id,
         glyph_id,
-        glyph_rect: [0, 0, fallback_w, fallback_h],
+        glyph_rect: [0, 0, 0, 0],
         glyph_offset: [0, 0],
         atlas_page: 0,
         polychrome: is_emoji,
@@ -607,16 +573,12 @@ fn resolve_single_char_with_window(
 #[allow(clippy::too_many_arguments)]
 fn resolve_cluster_with_window(
     window: &mut Window,
-    cx: &mut App,
     family: &SharedString,
     cell_text: &str,
     font_size: Pixels,
     cell_height: Pixels,
-    scale: f32,
     bold: bool,
     italic: bool,
-    fallback_w: u16,
-    fallback_h: u16,
 ) -> Vec<ResolvedAtlasGlyph> {
     #[cfg(test)]
     SHAPED_CELLS.with(|count| count.set(count.get() + 1));
@@ -631,49 +593,11 @@ fn resolve_cluster_with_window(
         strikethrough: None,
     };
     let line = text.shape_line(SharedString::new(cell_text), font_size, &[run], None);
-    let backend = text.backend();
-    let has_ink = line.layout.runs.iter().any(|r| {
-        r.glyphs.iter().any(|g| {
-            if g.id.0 == 0 {
-                return false;
-            }
-            let params = RenderGlyphParams {
-                font_id: r.font_id,
-                glyph_id: g.id,
-                font_size,
-                subpixel_variant: point(0, 0),
-                scale_factor: scale,
-                is_emoji: g.is_emoji,
-            };
-            backend
-                .glyph_raster_bounds(&params)
-                .is_ok_and(|b| b.size.width.0 > 0 && b.size.height.0 > 0)
-        })
-    });
-    if has_ink {
-        let probed = probe_shaped_line_into_atlas(window, cx, &line, cell_height);
-        if !probed.is_empty() {
-            return probed;
-        }
-    }
-    let mut out = Vec::new();
-    for r in &line.layout.runs {
-        for g in &r.glyphs {
-            if g.id.0 == 0 {
-                continue;
-            }
-            out.push((
-                [0, 0, fallback_w, fallback_h],
-                [
-                    clamp_i16(f32::from(g.position.x) * scale),
-                    clamp_i16(f32::from(g.position.y) * scale),
-                ],
-                0,
-                g.is_emoji,
-            ));
-        }
-    }
-    out
+    window
+        .rasterize_shaped_line_glyphs(&line, cell_height)
+        .into_iter()
+        .map(resolved_from_rasterized)
+        .collect()
 }
 
 #[derive(Clone, PartialEq)]
@@ -771,10 +695,12 @@ pub(crate) struct RetainedGridState {
     font_ids: [Option<FontId>; 4],
     decoration_metrics: DecorationMetricsCache,
     cluster_cache: HashMap<ClusterCacheKey, Vec<ResolvedAtlasGlyph>>,
+    last_rows: Vec<Arc<Vec<PositionedCell>>>,
     last_tokens: Vec<u64>,
     tokens_scratch: Vec<u64>,
     row_cells_scratch: Vec<GridCellInstance>,
     placements_scratch: Vec<TexturePlacement>,
+    above_text_scratch: Vec<TexturePlacement>,
     row_has_geometry: Vec<bool>,
     last_dirty_rows: usize,
     last_upload_bytes: usize,
@@ -782,24 +708,34 @@ pub(crate) struct RetainedGridState {
 
 impl Default for RetainedGridState {
     fn default() -> Self {
+        Self::with_grid(RetainedGrid::new(0, 0))
+    }
+}
+
+impl RetainedGridState {
+    fn new_ephemeral() -> Self {
+        Self::with_grid(RetainedGrid::new_ephemeral(0, 0))
+    }
+
+    fn with_grid(grid: RetainedGrid) -> Self {
         Self {
-            grid: RetainedGrid::new(0, 0),
+            grid,
             context: None,
             font_ids: [None; 4],
             decoration_metrics: [None; 8],
             cluster_cache: HashMap::new(),
+            last_rows: Vec::new(),
             last_tokens: Vec::new(),
             tokens_scratch: Vec::new(),
             row_cells_scratch: Vec::new(),
             placements_scratch: Vec::new(),
+            above_text_scratch: Vec::new(),
             row_has_geometry: Vec::new(),
             last_dirty_rows: 0,
             last_upload_bytes: 0,
         }
     }
-}
-
-impl RetainedGridState {
+    #[cfg(test)]
     pub(crate) fn grid(&self) -> &RetainedGrid {
         &self.grid
     }
@@ -826,15 +762,9 @@ impl RetainedGridState {
             .get_or_insert_with(|| text.resolve_font(&terminal_font(family, bold, italic)))
     }
 
-    fn paint(
-        &mut self,
-        paint: &GridPaint,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn paint(&mut self, paint: &GridPaint, bounds: Bounds<Pixels>, window: &mut Window) {
         let scale = window.scale_factor();
-        self.sync_with_window(paint, bounds.origin, scale, Some((window, cx)));
+        self.sync_with_window(paint, bounds.origin, scale, Some(window));
         paint.placements.resolve_into(
             bounds,
             paint.cell_width,
@@ -842,9 +772,42 @@ impl RetainedGridState {
             scale,
             &mut self.placements_scratch,
         );
-        window.paint_retained_grid(bounds.origin, &self.grid, &self.placements_scratch);
-        if paint.pass != RowPass::Background && self.row_has_geometry.iter().any(|&has| has) {
+        let has_geometry =
+            paint.pass != RowPass::Background && self.row_has_geometry.iter().any(|&has| has);
+        let has_above_text = has_geometry
+            && self
+                .placements_scratch
+                .iter()
+                .any(|p| p.layer == TextureLayer::AboveText);
+        if has_above_text {
+            self.above_text_scratch.clear();
+            self.placements_scratch.retain(|p| {
+                if p.layer == TextureLayer::AboveText {
+                    self.above_text_scratch.push(*p);
+                    false
+                } else {
+                    true
+                }
+            });
+            window.paint_retained_grid(bounds.origin, &self.grid, &self.placements_scratch);
             paint.paint_geometry_cells(bounds, scale, &self.row_has_geometry, window);
+            for placement in &self.above_text_scratch {
+                let clip = placement.clip.map(|bounds| ContentMask { bounds });
+                window.with_content_mask(clip, |window| {
+                    window.paint_texture(
+                        placement.dest_bounds,
+                        placement.texture,
+                        placement.clamped_source_uv(),
+                        Corners::default(),
+                        false,
+                    );
+                });
+            }
+        } else {
+            window.paint_retained_grid(bounds.origin, &self.grid, &self.placements_scratch);
+            if has_geometry {
+                paint.paint_geometry_cells(bounds, scale, &self.row_has_geometry, window);
+            }
         }
     }
 
@@ -857,9 +820,9 @@ impl RetainedGridState {
         paint: &GridPaint,
         origin: Point<Pixels>,
         scale: f32,
-        mut target: Option<(&mut Window, &mut App)>,
+        mut target: Option<&mut Window>,
     ) {
-        let window_handle = target.as_ref().map(|(w, _)| w.window_handle());
+        let window_handle = target.as_ref().map(|w| w.window_handle());
         let row_count = paint.rows.len();
         let cols = paint
             .rows
@@ -876,14 +839,19 @@ impl RetainedGridState {
             let font_or_window_changed = self.context.as_ref().is_none_or(|ctx| {
                 ctx.font_family != paint.font_family || ctx.window != window_handle
             });
+            let cell_height_changed = self
+                .context
+                .as_ref()
+                .is_none_or(|ctx| ctx.cell_height != paint.cell_height);
             let metrics_changed = font_or_window_changed
+                || cell_height_changed
                 || self.context.as_ref().is_none_or(|ctx| {
-                    ctx.font_size != paint.font_size
-                        || ctx.cell_height != paint.cell_height
-                        || ctx.scale_bits != scale.to_bits()
+                    ctx.font_size != paint.font_size || ctx.scale_bits != scale.to_bits()
                 });
             if font_or_window_changed {
                 self.font_ids = [None; 4];
+            }
+            if font_or_window_changed || cell_height_changed {
                 self.grid.glyph_cache_mut().clear();
             }
             if metrics_changed {
@@ -897,6 +865,7 @@ impl RetainedGridState {
                 .glyph_cache_mut()
                 .set_font_size_and_scale(f32::from(paint.font_size), scale);
             self.last_tokens.clear();
+            self.last_rows.clear();
             self.row_has_geometry.clear();
             self.row_has_geometry.resize(row_count, false);
             self.context = Some(RetainedContext::from_paint(
@@ -908,10 +877,12 @@ impl RetainedGridState {
             ));
         }
 
+        let has_below_background = paint.placements.has_below_background();
         self.tokens_scratch.clear();
         for (row_idx, cells) in paint.rows.iter().enumerate() {
             let cursor = paint.row_cursor(row_idx);
-            self.tokens_scratch.push(retained_row_token(cells, cursor));
+            self.tokens_scratch
+                .push(retained_row_token(cells, cursor, has_below_background));
         }
 
         let cell_stride = std::mem::size_of::<GridCellInstance>();
@@ -923,17 +894,12 @@ impl RetainedGridState {
             self.grid.clear_dirty();
             for row_idx in 0..row_count {
                 let token = self.tokens_scratch[row_idx];
-                self.populate_row(
-                    paint,
-                    row_idx,
-                    cols,
-                    token,
-                    scale,
-                    target.as_mut().map(|(w, cx)| (&mut **w, &mut **cx)),
-                );
+                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
             }
             self.last_tokens.clear();
             self.last_tokens.extend_from_slice(&self.tokens_scratch);
+            self.last_rows.clear();
+            self.last_rows.extend(paint.rows.iter().map(Arc::clone));
             self.last_dirty_rows = row_count;
             self.last_upload_bytes = row_count * cols * cell_stride;
         } else if self.last_tokens.len() == self.tokens_scratch.len() {
@@ -958,15 +924,11 @@ impl RetainedGridState {
             {
                 self.grid.clear_dirty();
                 let token = self.tokens_scratch[row_idx];
-                self.populate_row(
-                    paint,
-                    row_idx,
-                    cols,
-                    token,
-                    scale,
-                    target.as_mut().map(|(w, cx)| (&mut **w, &mut **cx)),
-                );
+                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
                 self.last_tokens[row_idx] = token;
+                if let Some(slot) = self.last_rows.get_mut(row_idx) {
+                    *slot = Arc::clone(&paint.rows[row_idx]);
+                }
                 self.last_dirty_rows = 1;
                 self.last_upload_bytes = cols * cell_stride;
             } else {
@@ -974,17 +936,12 @@ impl RetainedGridState {
                 let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
                 for &row_idx in &dirty {
                     let token = self.tokens_scratch[row_idx];
-                    self.populate_row(
-                        paint,
-                        row_idx,
-                        cols,
-                        token,
-                        scale,
-                        target.as_mut().map(|(w, cx)| (&mut **w, &mut **cx)),
-                    );
+                    self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
                 }
                 self.last_tokens.clear();
                 self.last_tokens.extend_from_slice(&self.tokens_scratch);
+                self.last_rows.clear();
+                self.last_rows.extend(paint.rows.iter().map(Arc::clone));
                 self.last_dirty_rows = dirty.len();
                 self.last_upload_bytes = dirty.len() * cols * cell_stride;
             }
@@ -992,17 +949,12 @@ impl RetainedGridState {
             let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
             for &row_idx in &dirty {
                 let token = self.tokens_scratch[row_idx];
-                self.populate_row(
-                    paint,
-                    row_idx,
-                    cols,
-                    token,
-                    scale,
-                    target.as_mut().map(|(w, cx)| (&mut **w, &mut **cx)),
-                );
+                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
             }
             self.last_tokens.clear();
             self.last_tokens.extend_from_slice(&self.tokens_scratch);
+            self.last_rows.clear();
+            self.last_rows.extend(paint.rows.iter().map(Arc::clone));
             self.last_dirty_rows = dirty.len();
             self.last_upload_bytes = dirty.len() * cols * cell_stride;
         }
@@ -1011,7 +963,7 @@ impl RetainedGridState {
             paint,
             origin,
             scale,
-            target.as_ref().map(|(w, _)| w.text_system().as_ref()),
+            target.as_ref().map(|w| w.text_system().as_ref()),
         );
     }
 
@@ -1022,7 +974,7 @@ impl RetainedGridState {
         cols: usize,
         token: u64,
         scale: f32,
-        mut target: Option<(&mut Window, &mut App)>,
+        mut target: Option<&mut Window>,
     ) {
         #[cfg(test)]
         PAINTED_ROWS.with(|count| count.set(count.get() + 1));
@@ -1071,7 +1023,7 @@ impl RetainedGridState {
                     let mut chars = cell.text.chars();
                     match (chars.next(), chars.next()) {
                         (Some(primary), None) if !cell.hovered_link => {
-                            let resolved = if let Some((window, cx)) = target.as_mut() {
+                            let resolved = if let Some(window) = target.as_deref_mut() {
                                 let text = Arc::clone(window.text_system());
                                 let primary_font_id = self.primary_font_id(
                                     &paint.font_family,
@@ -1088,7 +1040,6 @@ impl RetainedGridState {
                                 self.grid.glyph_cache_mut().resolve_or_cache(key, |_| {
                                     resolve_single_char_with_window(
                                         window,
-                                        cx,
                                         &paint.font_family,
                                         paint.font_size,
                                         paint.cell_height,
@@ -1097,8 +1048,6 @@ impl RetainedGridState {
                                         primary,
                                         cell.style.bold,
                                         cell.style.italic,
-                                        glyph_w,
-                                        glyph_h,
                                     )
                                 })
                             } else {
@@ -1123,7 +1072,7 @@ impl RetainedGridState {
                             }
                         }
                         (Some(primary), second) => {
-                            if let Some((window, cx)) = target.as_mut() {
+                            if let Some(window) = target.as_deref_mut() {
                                 let cluster_key = ClusterCacheKey {
                                     text: cell.text.clone(),
                                     bold: cell.style.bold,
@@ -1141,16 +1090,12 @@ impl RetainedGridState {
                                         };
                                         let resolved = resolve_cluster_with_window(
                                             window,
-                                            cx,
                                             &paint.font_family,
                                             cell.text.as_str(),
                                             font_size,
                                             paint.cell_height,
-                                            scale,
                                             cell.style.bold,
                                             cell.style.italic,
-                                            glyph_w,
-                                            glyph_h,
                                         );
                                         if self.cluster_cache.len() >= MAX_DISTINCT_SHAPES {
                                             self.cluster_cache.clear();
@@ -1746,8 +1691,9 @@ impl GridPaint {
         cx: &mut App,
     ) {
         let scale = window.scale_factor();
-        state.sync_with_window(self, origin, scale, Some((window, cx)));
+        state.sync_with_window(self, origin, scale, Some(window));
         window.paint_retained_grid(origin, state.grid(), placements);
+        let _ = cx;
     }
 
     /// Walks every glyph live painting would hand to the text system, through
@@ -2095,12 +2041,13 @@ impl Element for GridPaint {
         if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
             if let Some(kept) = self.row_paints.clone() {
                 let mut kept = kept.borrow_mut();
-                kept.retained.paint(self, bounds, window, cx);
+                kept.retained.paint(self, bounds, window);
             } else {
-                let mut state = RetainedGridState::default();
-                state.paint(self, bounds, window, cx);
+                let mut state = RetainedGridState::new_ephemeral();
+                state.paint(self, bounds, window);
             }
         }
+        let _ = cx;
         let slow = started
             .map(|started| started.elapsed())
             .filter(|elapsed| *elapsed >= slow_paint());

@@ -21,7 +21,7 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::geometry::{
     BackgroundTag, BorderStyle, Bounds, ColorSpace, DevicePixels, Point, ScaledPixels, Size,
@@ -243,6 +243,7 @@ struct PersistentGridBuffer {
     capacity_cells: usize,
     cell_count: usize,
     cols: usize,
+    confirmed_slot_generations: Vec<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -339,11 +340,13 @@ enum QueuedGridCells {
         grid_id: GridId,
         cols: usize,
         cells: Vec<GridCellInstance>,
+        slot_generations: Vec<u64>,
     },
     PersistentDelta {
         grid_id: GridId,
         cell_count: usize,
         runs: Vec<DirtyCellRun>,
+        slot_generations: Vec<u64>,
     },
 }
 
@@ -421,6 +424,8 @@ pub struct MetalGpu {
     last_frame_grid_buffer_allocs: usize,
     last_frame_texture_upload_bytes: usize,
     last_frame_draw_calls: usize,
+    #[cfg(test)]
+    skip_next_drawable: bool,
 }
 
 const fn align_up(value: usize, align: usize) -> usize {
@@ -852,6 +857,8 @@ impl MetalGpu {
             last_frame_grid_buffer_allocs: 0,
             last_frame_texture_upload_bytes: 0,
             last_frame_draw_calls: 0,
+            #[cfg(test)]
+            skip_next_drawable: false,
         })
     }
 
@@ -1404,6 +1411,8 @@ impl MetalGpu {
         &mut self,
         slot_idx: usize,
         g: &QueuedGrid,
+        retired_grids: &FxHashSet<GridId>,
+        pending_gen_commits: &mut Vec<(GridId, Vec<u64>)>,
     ) -> Result<(), GpuError> {
         let frame_token = self.current_frame_token();
         match &g.cells {
@@ -1412,8 +1421,9 @@ impl MetalGpu {
                 grid_id,
                 cols,
                 cells,
+                slot_generations,
             } => {
-                if cells.is_empty() {
+                if cells.is_empty() || !grid_id.is_valid() || retired_grids.contains(grid_id) {
                     return Ok(());
                 }
                 let cell_count = cells.len();
@@ -1433,6 +1443,7 @@ impl MetalGpu {
                             capacity_cells: cell_count,
                             cell_count,
                             cols: *cols,
+                            confirmed_slot_generations: Vec::new(),
                         },
                     ) {
                         self.retirement_ring
@@ -1442,6 +1453,7 @@ impl MetalGpu {
                 } else if let Some(rec) = self.grid_buffers.get_mut(grid_id) {
                     rec.cell_count = cell_count;
                     rec.cols = *cols;
+                    rec.confirmed_slot_generations.clear();
                     rec.buffer.clone()
                 } else {
                     return Ok(());
@@ -1462,9 +1474,18 @@ impl MetalGpu {
                     dst_offset: 0,
                     size: bytes.len(),
                 });
+                pending_gen_commits.push((*grid_id, slot_generations.clone()));
                 Ok(())
             }
-            QueuedGridCells::PersistentDelta { grid_id, runs, .. } => {
+            QueuedGridCells::PersistentDelta {
+                grid_id,
+                runs,
+                slot_generations,
+                ..
+            } => {
+                if !grid_id.is_valid() || retired_grids.contains(grid_id) {
+                    return Ok(());
+                }
                 if runs.is_empty() {
                     return Ok(());
                 }
@@ -1499,6 +1520,7 @@ impl MetalGpu {
                         size: run_bytes.len(),
                     });
                 }
+                pending_gen_commits.push((*grid_id, slot_generations.clone()));
                 Ok(())
             }
         }
@@ -1796,8 +1818,8 @@ impl MetalGpu {
                 );
             }
         }
-        let retired_grids = take_retired_grids();
-        for grid_id in retired_grids {
+        let retired_grids: FxHashSet<GridId> = take_retired_grids().into_iter().collect();
+        for &grid_id in &retired_grids {
             if let Some(rec) = self.grid_buffers.remove(&grid_id) {
                 self.retirement_ring.retire(
                     self.current_frame_token(),
@@ -1834,6 +1856,11 @@ impl MetalGpu {
         // Acquire target/drawable BEFORE incrementing frame_index or draining queued_draws,
         // pending_texture_uploads, sync_mutable_texture, or sync_atlas_arrays so
         // `nextDrawable() == None` never loses uploads or advances the frame sequence.
+        #[cfg(test)]
+        if std::mem::take(&mut self.skip_next_drawable) {
+            self.queued_draws.clear();
+            return Ok(());
+        }
         let (target_tex, drawable_opt, target_w, target_h) = match &self.target {
             RenderTarget::Offscreen {
                 texture,
@@ -1882,9 +1909,15 @@ impl MetalGpu {
             self.sync_mutable_texture(tex_id, slot_idx)?;
         }
         self.stage_pending_texture_uploads(slot_idx)?;
+        let mut pending_gen_commits: Vec<(GridId, Vec<u64>)> = Vec::new();
         for draw in &draws {
             if let QueuedDraw::Grid(g) = draw {
-                self.prepare_persistent_grid_buffer(slot_idx, g)?;
+                self.prepare_persistent_grid_buffer(
+                    slot_idx,
+                    g,
+                    &retired_grids,
+                    &mut pending_gen_commits,
+                )?;
             }
         }
 
@@ -1926,6 +1959,11 @@ impl MetalGpu {
             enc.endEncoding();
         }
         blit_res?;
+        for (grid_id, slot_generations) in pending_gen_commits {
+            if let Some(rec) = self.grid_buffers.get_mut(&grid_id) {
+                rec.confirmed_slot_generations = slot_generations;
+            }
+        }
 
         let vp_w = f32::from(target_w as u16).max(target_w as f32).max(1.0);
         let vp_h = f32::from(target_h as u16).max(target_h as f32).max(1.0);
@@ -2294,6 +2332,7 @@ impl MetalGpu {
         ))
     }
 
+    #[allow(clippy::type_complexity)]
     fn build_sprite_instance(
         &self,
         target_w: u32,
@@ -2814,8 +2853,24 @@ impl MetalGpu {
                             cells_bytes,
                         )?)
                     }
-                    QueuedGridCells::PersistentFull { grid_id, .. }
-                    | QueuedGridCells::PersistentDelta { grid_id, .. } => self
+                    QueuedGridCells::PersistentFull { grid_id, cells, .. } => {
+                        if let Some(rec) = self.grid_buffers.get(grid_id) {
+                            Some((rec.buffer.clone(), 0_usize))
+                        } else {
+                            let cells_bytes = bytemuck::cast_slice::<GridCellInstance, u8>(cells);
+                            self.last_frame_grid_upload_bytes = self
+                                .last_frame_grid_upload_bytes
+                                .saturating_add(cells_bytes.len());
+                            Some(Self::alloc_geometry(
+                                &self.device,
+                                &mut self.frame_slots[slot_idx],
+                                &mut self.retirement_ring,
+                                frame_token,
+                                cells_bytes,
+                            )?)
+                        }
+                    }
+                    QueuedGridCells::PersistentDelta { grid_id, .. } => self
                         .grid_buffers
                         .get(grid_id)
                         .map(|rec| (rec.buffer.clone(), 0_usize)),
@@ -3132,7 +3187,7 @@ impl GpuBackend for MetalGpu {
         cell_size: Size<ScaledPixels>,
         row_slots: &[u32],
         cells: &[GridCellInstance],
-        dirty_rows: &[usize],
+        slot_generations: &[u64],
         overflow_glyphs: &[OverflowGlyph],
         decorations: &[GridDecorationInstance],
         placements: &[TexturePlacementRef],
@@ -3147,35 +3202,29 @@ impl GpuBackend for MetalGpu {
             && rows > 0
             && cols > 0
             && rows.checked_mul(cols) == Some(cells.len())
+            && slot_generations.len() == rows
         {
             if let Some(rec) = self.grid_buffers.get(&grid_id)
                 && rec.cell_count == cells.len()
                 && rec.cols == cols
+                && rec.confirmed_slot_generations.len() == rows
             {
-                let mut dirty_slots: Vec<usize> = Vec::with_capacity(dirty_rows.len());
-                for &logical_row in dirty_rows {
-                    if let Some(&slot) = row_slots.get(logical_row) {
-                        let slot_idx = slot as usize;
-                        if slot_idx.saturating_add(1).saturating_mul(cols) <= cells.len() {
-                            dirty_slots.push(slot_idx);
-                        }
-                    }
-                }
-                dirty_slots.sort_unstable();
-                dirty_slots.dedup();
-
                 let mut runs: Vec<DirtyCellRun> = Vec::new();
-                let mut i = 0;
-                while i < dirty_slots.len() {
-                    let start_slot = dirty_slots[i];
-                    let mut end_slot = start_slot + 1;
-                    i += 1;
-                    while i < dirty_slots.len() && dirty_slots[i] == end_slot {
-                        end_slot += 1;
-                        i += 1;
+                let mut slot_idx = 0_usize;
+                while slot_idx < rows {
+                    if slot_generations[slot_idx] == rec.confirmed_slot_generations[slot_idx] {
+                        slot_idx += 1;
+                        continue;
+                    }
+                    let start_slot = slot_idx;
+                    slot_idx += 1;
+                    while slot_idx < rows
+                        && slot_generations[slot_idx] != rec.confirmed_slot_generations[slot_idx]
+                    {
+                        slot_idx += 1;
                     }
                     let start_cell = start_slot * cols;
-                    let end_cell = end_slot * cols;
+                    let end_cell = slot_idx * cols;
                     runs.push(DirtyCellRun {
                         dst_cell_offset: start_cell,
                         cells: cells[start_cell..end_cell].to_vec(),
@@ -3186,12 +3235,14 @@ impl GpuBackend for MetalGpu {
                     grid_id,
                     cell_count: cells.len(),
                     runs,
+                    slot_generations: slot_generations.to_vec(),
                 }
             } else {
                 QueuedGridCells::PersistentFull {
                     grid_id,
                     cols,
                     cells: cells.to_vec(),
+                    slot_generations: slot_generations.to_vec(),
                 }
             }
         } else {
@@ -4487,7 +4538,6 @@ mod tests {
             size(DevicePixels(width as i32), DevicePixels(height as i32)),
             1.0,
         );
-        let dirty1 = grid.dirty_row_indices();
         gpu.draw_retained_grid_retained(
             grid.id(),
             grid_bounds,
@@ -4495,7 +4545,7 @@ mod tests {
             cell_size,
             grid.row_slots(),
             grid.cells(),
-            &dirty1,
+            grid.slot_generations(),
             &[],
             &[],
             &[],
@@ -4508,8 +4558,7 @@ mod tests {
         // Frame 2: 1-row edit uploads O(1 row) bytes and 0 buffer allocations.
         grid.clear_dirty();
         grid.set_row(2, 100, &make_solid_row([255, 0, 0, 255]));
-        let dirty2 = grid.dirty_row_indices();
-        assert_eq!(dirty2, vec![2]);
+        assert_eq!(grid.dirty_row_indices(), vec![2]);
         gpu.begin_frame(
             size(DevicePixels(width as i32), DevicePixels(height as i32)),
             1.0,
@@ -4521,7 +4570,7 @@ mod tests {
             cell_size,
             grid.row_slots(),
             grid.cells(),
-            &dirty2,
+            grid.slot_generations(),
             &[],
             &[],
             &[],
@@ -4546,8 +4595,7 @@ mod tests {
         grid.clear_dirty();
         grid.scroll_up(1);
         grid.set_row(rows - 1, 200, &make_solid_row([0, 255, 0, 255]));
-        let dirty3 = grid.dirty_row_indices();
-        assert_eq!(dirty3, vec![rows - 1]);
+        assert_eq!(grid.dirty_row_indices(), vec![rows - 1]);
         gpu.begin_frame(
             size(DevicePixels(width as i32), DevicePixels(height as i32)),
             1.0,
@@ -4559,7 +4607,7 @@ mod tests {
             cell_size,
             grid.row_slots(),
             grid.cells(),
-            &dirty3,
+            grid.slot_generations(),
             &[],
             &[],
             &[],
@@ -4576,8 +4624,7 @@ mod tests {
 
         // Frame 4: same-generation repaint (no dirty rows) uploads 0 bytes and 0 buffer allocs.
         grid.clear_dirty();
-        let dirty4 = grid.dirty_row_indices();
-        assert!(dirty4.is_empty());
+        assert!(grid.dirty_row_indices().is_empty());
         gpu.begin_frame(
             size(DevicePixels(width as i32), DevicePixels(height as i32)),
             1.0,
@@ -4589,7 +4636,7 @@ mod tests {
             cell_size,
             grid.row_slots(),
             grid.cells(),
-            &dirty4,
+            grid.slot_generations(),
             &[],
             &[],
             &[],
@@ -4601,6 +4648,202 @@ mod tests {
 
         let bgra4 = gpu.readback_offscreen_bgra().expect("readback frame 4");
         assert_eq!(bgra4, bgra3);
+    }
+
+    #[test]
+    fn metal_retained_grid_skipped_drawable_preserves_pending_row_uploads() {
+        let rows = 6_usize;
+        let cols = 8_usize;
+        let width = (cols as u32) * 8;
+        let height = (rows as u32) * 8;
+        let mut gpu = MetalGpu::new_offscreen(width, height, 1.0).expect("offscreen MetalGpu");
+        let clip = sp_bounds(0.0, 0.0, width as f32, height as f32);
+        let cell_size = size(ScaledPixels(8.0), ScaledPixels(8.0));
+
+        let make_solid_row = |bg_rgba: [u8; 4]| -> Vec<GridCellInstance> {
+            (0..cols)
+                .map(|c| GridCellInstance {
+                    col: c as u16,
+                    row_slot: 0,
+                    glyph_rect: [0, 0, 0, 0],
+                    glyph_offset: [0, 0],
+                    fg_rgba: [255, 255, 255, 255],
+                    bg_rgba,
+                    flags: 0,
+                    reserved: 0,
+                })
+                .collect()
+        };
+
+        let mut grid = RetainedGrid::new(rows, cols);
+        for r in 0..rows {
+            grid.set_row(r, (r as u64) + 1, &make_solid_row([0, 0, 200, 255]));
+        }
+
+        let one_row_bytes = cols * std::mem::size_of::<GridCellInstance>();
+
+        // Frame 1: initial full upload.
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_retained(
+            grid.id(),
+            clip,
+            clip,
+            cell_size,
+            grid.row_slots(),
+            grid.cells(),
+            grid.slot_generations(),
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+
+        // Frame 2: edit row 2 to red, clear CPU dirty bits, and simulate a skipped drawable.
+        grid.set_row(2, 100, &make_solid_row([255, 0, 0, 255]));
+        grid.clear_dirty();
+        gpu.skip_next_drawable = true;
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_retained(
+            grid.id(),
+            clip,
+            clip,
+            cell_size,
+            grid.row_slots(),
+            grid.cells(),
+            grid.slot_generations(),
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+
+        // Frame 3: NO new edits (CPU dirty_rows is empty). GPU must still detect the
+        // unconfirmed slot generation for row 2 and upload it.
+        assert!(grid.dirty_row_indices().is_empty());
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_retained(
+            grid.id(),
+            clip,
+            clip,
+            cell_size,
+            grid.row_slots(),
+            grid.cells(),
+            grid.slot_generations(),
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_grid_upload_bytes(), one_row_bytes);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+
+        let bgra = gpu.readback_offscreen_bgra().expect("readback after skip");
+        let px_at = |x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * (width as usize) + x) * 4;
+            [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]
+        };
+        assert_eq!(px_at(4, 20), [0, 0, 255, 255]); // Row 2 is red in BGRA
+
+        // Frame 4: clean repaint uploads 0 bytes.
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_retained(
+            grid.id(),
+            clip,
+            clip,
+            cell_size,
+            grid.row_slots(),
+            grid.cells(),
+            grid.slot_generations(),
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_grid_upload_bytes(), 0);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+    }
+
+    #[test]
+    fn metal_retired_or_ephemeral_grid_does_not_leak_persistent_buffer() {
+        let mut gpu = MetalGpu::new_offscreen(32, 32, 1.0).expect("offscreen MetalGpu");
+        let clip = sp_bounds(0.0, 0.0, 32.0, 32.0);
+        let cell_size = size(ScaledPixels(8.0), ScaledPixels(8.0));
+        let row = vec![
+            GridCellInstance {
+                col: 0,
+                row_slot: 0,
+                glyph_rect: [0, 0, 0, 0],
+                glyph_offset: [0, 0],
+                fg_rgba: [255, 255, 255, 255],
+                bg_rgba: [0, 255, 0, 255],
+                flags: 0,
+                reserved: 0,
+            };
+            4
+        ];
+
+        // Case 1: Temporary RetainedGrid created, queued, and dropped BEFORE end_frame().
+        gpu.begin_frame(size(DevicePixels(32), DevicePixels(32)), 1.0);
+        {
+            let mut temp = RetainedGrid::new(2, 4);
+            temp.set_row(0, 1, &row);
+            temp.set_row(1, 2, &row);
+            gpu.draw_retained_grid_retained(
+                temp.id(),
+                clip,
+                clip,
+                cell_size,
+                temp.row_slots(),
+                temp.cells(),
+                temp.slot_generations(),
+                &[],
+                &[],
+                &[],
+            );
+        }
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.grid_buffers.len(), 0);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+
+        let bgra = gpu.readback_offscreen_bgra().expect("readback temp grid");
+        assert_eq!(&bgra[0..4], &[0, 255, 0, 255]);
+
+        // Case 2: Ephemeral grid with GridId::INVALID never inserts into grid_buffers.
+        gpu.begin_frame(size(DevicePixels(32), DevicePixels(32)), 1.0);
+        let mut ephemeral = RetainedGrid::new_ephemeral(2, 4);
+        ephemeral.set_row(0, 1, &row);
+        gpu.draw_retained_grid_retained(
+            ephemeral.id(),
+            clip,
+            clip,
+            cell_size,
+            ephemeral.row_slots(),
+            ephemeral.cells(),
+            ephemeral.slot_generations(),
+            &[],
+            &[],
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.grid_buffers.len(), 0);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
     }
 
     #[test]

@@ -359,8 +359,8 @@ pub struct PaintSurface {
     pub row_slots: Vec<u32>,
     /// Cell instances.
     pub cells: Vec<GridCellInstance>,
-    /// Logical row indices modified since the last clean frame.
-    pub dirty_rows: Vec<usize>,
+    /// Monotonic per-slot write generations indexed by GPU slot (`0..rows`).
+    pub slot_generations: Vec<u64>,
     /// Overflow glyph cluster instances.
     pub overflow_glyphs: Vec<crate::retained::OverflowGlyph>,
     /// Decoration instances.
@@ -1020,7 +1020,7 @@ impl Scene {
                             s.cell_size,
                             &s.row_slots,
                             &s.cells,
-                            &s.dirty_rows,
+                            &s.slot_generations,
                             &s.overflow_glyphs,
                             &s.decorations,
                             &s.placements,

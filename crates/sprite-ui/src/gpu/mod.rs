@@ -570,8 +570,9 @@ pub trait GpuBackend {
         self.draw_retained_grid_in_bounds(bounds, clip, row_slots, cells, decorations, placements);
     }
 
-    /// Draws a retained terminal grid identified by `grid_id`, uploading only `dirty_rows`
-    /// into a persistent per-grid GPU buffer when supported by the backend.
+    /// Draws a retained terminal grid identified by `grid_id`, uploading only slots whose
+    /// generation in `slot_generations` differs from the GPU backend's confirmed per-slot
+    /// generations into a persistent per-grid GPU buffer when supported by the backend.
     ///
     /// Default implementation delegates to [`Self::draw_retained_grid_surface`].
     #[allow(clippy::too_many_arguments)]
@@ -583,12 +584,12 @@ pub trait GpuBackend {
         cell_size: Size<ScaledPixels>,
         row_slots: &[u32],
         cells: &[GridCellInstance],
-        dirty_rows: &[usize],
+        slot_generations: &[u64],
         overflow_glyphs: &[crate::retained::OverflowGlyph],
         decorations: &[GridDecorationInstance],
         placements: &[TexturePlacementRef],
     ) {
-        let _ = (grid_id, dirty_rows);
+        let _ = (grid_id, slot_generations);
         self.draw_retained_grid_surface(
             bounds,
             clip,

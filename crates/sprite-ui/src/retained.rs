@@ -230,14 +230,11 @@ fn update_live_texture_snapshot(
         entry.generation = generation;
         entry.pixels = pixels;
         if let Some(rect) = dirty_rect {
-            if rect.width == entry.width
+            let covers_full = rect.width == entry.width
                 && rect.height == entry.height
                 && rect.x == 0
-                && rect.y == 0
-            {
-                entry.dirty_rects.clear();
-                entry.dirty_base_generation = generation;
-            } else if entry.dirty_rects.len() >= MAX_TEXTURE_DIRTY_RECTS {
+                && rect.y == 0;
+            if covers_full || entry.dirty_rects.len() >= MAX_TEXTURE_DIRTY_RECTS {
                 entry.dirty_rects.clear();
                 entry.dirty_base_generation = generation;
             } else {
@@ -504,6 +501,8 @@ pub struct RetainedGrid {
     row_slots: Vec<u32>,
     row_tokens: Vec<Option<u64>>,
     slot_tokens: Vec<Option<u64>>,
+    slot_generations: Vec<u64>,
+    generation_counter: u64,
     dirty_rows: Vec<u64>,
     cells: Vec<GridCellInstance>,
     overflow_by_slot: Vec<Vec<OverflowGlyph>>,
@@ -515,6 +514,16 @@ impl RetainedGrid {
     /// Creates a new [`RetainedGrid`] with `rows` rows and `cols` columns.
     pub fn new(rows: usize, cols: usize) -> Self {
         let id = GRID_ALLOCATOR.lock().alloc();
+        Self::with_id(id, rows, cols)
+    }
+
+    /// Creates an ephemeral [`RetainedGrid`] with [`GridId::INVALID`] that never allocates
+    /// a persistent GPU buffer or registers with the global grid retirement list.
+    pub fn new_ephemeral(rows: usize, cols: usize) -> Self {
+        Self::with_id(GridId::INVALID, rows, cols)
+    }
+
+    fn with_id(id: GridId, rows: usize, cols: usize) -> Self {
         let mut grid = Self {
             id,
             rows: 0,
@@ -523,6 +532,8 @@ impl RetainedGrid {
             row_slots: Vec::new(),
             row_tokens: Vec::new(),
             slot_tokens: Vec::new(),
+            slot_generations: Vec::new(),
+            generation_counter: 1,
             dirty_rows: Vec::new(),
             cells: Vec::new(),
             overflow_by_slot: Vec::new(),
@@ -533,16 +544,24 @@ impl RetainedGrid {
         grid
     }
 
+    fn next_generation(&mut self) -> u64 {
+        let generation = self.generation_counter;
+        self.generation_counter = self.generation_counter.wrapping_add(1).max(1);
+        generation
+    }
+
     /// Resizes the grid to `rows x cols`, resetting row indirection and clearing dirty flags.
     pub fn resize(&mut self, rows: usize, cols: usize) {
         let Some(total_cells) = rows.checked_mul(cols) else {
             return;
         };
+        let generation = self.next_generation();
         self.rows = rows;
         self.cols = cols;
         self.row_slots = (0..rows).map(|r| r as u32).collect();
         self.row_tokens = vec![None; rows];
         self.slot_tokens = vec![None; rows];
+        self.slot_generations = vec![generation; rows];
         self.dirty_rows = vec![0_u64; rows.div_ceil(64)];
         self.cells = vec![GridCellInstance::default(); total_cells];
         for r in 0..rows {
@@ -623,11 +642,15 @@ impl RetainedGrid {
             *dst = instance;
         }
 
+        let generation = self.next_generation();
         if let Some(tok_slot) = self.row_tokens.get_mut(row) {
             *tok_slot = Some(token);
         }
         if let Some(tok_slot) = self.slot_tokens.get_mut(slot) {
             *tok_slot = Some(token);
+        }
+        if let Some(gen_slot) = self.slot_generations.get_mut(slot) {
+            *gen_slot = generation;
         }
         self.mark_row_dirty(row);
     }
@@ -816,6 +839,10 @@ impl RetainedGrid {
                     ..GridCellInstance::default()
                 };
             }
+            let generation = self.next_generation();
+            if let Some(gen_slot) = self.slot_generations.get_mut(slot_usize) {
+                *gen_slot = generation;
+            }
         }
     }
 
@@ -872,6 +899,11 @@ impl RetainedGrid {
     /// Returns the row-indirection table mapping logical row -> GPU slot index.
     pub fn row_slots(&self) -> &[u32] {
         &self.row_slots
+    }
+
+    /// Returns the monotonic per-slot write generations indexed by GPU slot (`0..rows`).
+    pub fn slot_generations(&self) -> &[u64] {
+        &self.slot_generations
     }
 
     /// Returns the flat backing slice of GPU cell instances (`rows * cols`).
@@ -958,8 +990,10 @@ impl RetainedGrid {
 
 impl Drop for RetainedGrid {
     fn drop(&mut self) {
-        RETIRED_GRIDS.lock().push(self.id);
-        GRID_ALLOCATOR.lock().free(self.id);
+        if self.id.is_valid() {
+            RETIRED_GRIDS.lock().push(self.id);
+            GRID_ALLOCATOR.lock().free(self.id);
+        }
     }
 }
 

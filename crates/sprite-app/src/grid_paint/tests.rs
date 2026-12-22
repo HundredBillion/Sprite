@@ -1755,6 +1755,15 @@ fn retained_grid_paints_surface_decorations_and_three_texture_layers_in_order(
         VramBudget,
     };
 
+    struct InkGuard;
+    impl Drop for InkGuard {
+        fn drop(&mut self) {
+            sprite_ui::ink_test_glyphs(false);
+        }
+    }
+    sprite_ui::ink_test_glyphs(true);
+    let _ink = InkGuard;
+
     struct RetainedSurfaceProbe {
         placements: Vec<TexturePlacement>,
     }
@@ -1860,9 +1869,19 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
 ) {
     use sprite_ui::{DrawnKind, ParentElement, Styled};
 
+    struct InkGuard;
+    impl Drop for InkGuard {
+        fn drop(&mut self) {
+            sprite_ui::ink_test_glyphs(false);
+        }
+    }
+    sprite_ui::ink_test_glyphs(true);
+    let _ink = InkGuard;
+
     struct LiveProbe {
         font_family: SharedString,
         font_size: Pixels,
+        cell_height: Pixels,
         cursor_visible: bool,
         row_paints: Rc<RefCell<RowPaints>>,
         rows: crate::grid::PositionedRows,
@@ -1889,7 +1908,7 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
                 default_bg: unpack(0x112233),
                 palette: None,
                 cell_width: px(8.0),
-                cell_height: px(16.0),
+                cell_height: self.cell_height,
                 stroke_height: px(16.0),
                 font_family: self.font_family.clone(),
                 font_size: self.font_size,
@@ -1913,6 +1932,14 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
         PositionedCell {
             column: 1,
             columns: 1,
+            text: "B".into(),
+            style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
+            selected: false,
+            hovered_link: false,
+        },
+        PositionedCell {
+            column: 2,
+            columns: 1,
             text: "A".into(),
             style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
             selected: false,
@@ -1925,6 +1952,7 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
         move |_, _| LiveProbe {
             font_family: "monospace".into(),
             font_size: px(14.0),
+            cell_height: px(16.0),
             cursor_visible: true,
             row_paints,
             rows: Arc::from([row]),
@@ -1938,7 +1966,8 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
         });
     };
 
-    // First frame resolves real FontId (not FontId::INVALID) and caches 'A' once for both cells.
+    // First frame resolves real FontId (not FontId::INVALID) and caches 'A' and 'B' into
+    // distinct real atlas tiles (not the old [0, 0, fallback_w, fallback_h] fallback).
     draw_frame(cx);
     assert!(
         cx.drawn_primitives()
@@ -1952,12 +1981,33 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
             .resolve_font(&terminal_font(&"monospace".into(), false, false))
     });
     assert_ne!(primary_font_id, FontId::INVALID);
+    let initial_offset_y_a;
     {
         let kept = row_paints.borrow();
         let grid = kept.retained().grid();
         assert_eq!(kept.retained().last_dirty_rows(), 0);
-        let entry = grid.cells().first().expect("first cell instance");
-        assert!(entry.glyph_rect[2] > 0 && entry.glyph_rect[3] > 0);
+        let cell_a0 = grid.cells()[0];
+        let cell_b = grid.cells()[1];
+        let cell_a2 = grid.cells()[2];
+        assert!(cell_a0.glyph_rect[2] > 0 && cell_a0.glyph_rect[3] > 0);
+        assert!(cell_b.glyph_rect[2] > 0 && cell_b.glyph_rect[3] > 0);
+        // 'A' and 'B' must pack to distinct atlas tile rectangles (not both at [0, 0, fallback]).
+        assert_ne!(cell_a0.glyph_rect, cell_b.glyph_rect);
+        assert_ne!(cell_a0.glyph_rect, [0, 0, 16, 32]);
+        assert_ne!(cell_b.glyph_rect, [0, 0, 16, 32]);
+        assert!(
+            cell_a0.glyph_rect[0] > 0
+                || cell_a0.glyph_rect[1] > 0
+                || cell_b.glyph_rect[0] > 0
+                || cell_b.glyph_rect[1] > 0,
+            "at least one packed atlas tile must have a non-zero origin: A={:?}, B={:?}",
+            cell_a0.glyph_rect,
+            cell_b.glyph_rect,
+        );
+        // Repeated 'A' reuses the exact cached atlas rect & offset.
+        assert_eq!(cell_a0.glyph_rect, cell_a2.glyph_rect);
+        assert_eq!(cell_a0.glyph_offset, cell_a2.glyph_offset);
+        initial_offset_y_a = cell_a0.glyph_offset[1];
     }
 
     // Same-generation blink on a bar cursor does 0 dirty row updates and 0 upload bytes.
@@ -1967,6 +2017,16 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
     assert_eq!(SHAPED_CELLS.with(|c| c.get()), 0);
     assert_eq!(row_paints.borrow().retained().last_dirty_rows(), 0);
     assert_eq!(row_paints.borrow().retained().last_upload_bytes(), 0);
+
+    // Changing cell_height invalidates the glyph cache so vertical padding/offset updates.
+    probe.update(cx, |p, _| p.cell_height = px(24.0));
+    SHAPED_CELLS.with(|c| c.set(0));
+    draw_frame(cx);
+    assert!(SHAPED_CELLS.with(|c| c.get()) >= 2);
+    assert_ne!(
+        row_paints.borrow().retained().grid().cells()[0].glyph_offset[1],
+        initial_offset_y_a
+    );
 
     // Changing font family invalidates the glyph cache and re-resolves.
     probe.update(cx, |p, _| p.font_family = "Menlo".into());
@@ -2102,5 +2162,109 @@ fn live_grid_paint_submits_all_three_texture_placement_layers_with_retained_grid
         [0, 0, 0, 0]
     );
     drop((tex_bg, tex_mid, tex_top));
+    assert_eq!(budget.used_bytes(), 0);
+}
+
+#[sprite_ui::test]
+fn geometry_cells_paint_below_above_text_kitty_placements(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_term::{Layer, Placement, Rectangle};
+    use sprite_ui::{DrawnKind, MutableTexture, ParentElement, Styled, VramBudget};
+
+    struct GeometryAboveTextProbe {
+        placements: GridPlacements,
+        row_paints: Rc<RefCell<RowPaints>>,
+    }
+
+    impl sprite_ui::Render for GeometryAboveTextProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut sprite_ui::Context<Self>,
+        ) -> impl IntoElement {
+            let row = one_cell_row(|cell| {
+                cell.text = "▀".into();
+            });
+            let paint = GridPaint::new(GridPaintSpec {
+                rows: Arc::from([row]),
+                pass: RowPass::Whole,
+                cursor: None,
+                cursor_color: None,
+                default_fg: unpack(0xffffff),
+                default_bg: unpack(0x112233),
+                palette: None,
+                cell_width: px(8.0),
+                cell_height: px(16.0),
+                stroke_height: px(16.0),
+                font_family: "monospace".into(),
+                font_size: px(14.0),
+                shapes: Default::default(),
+                row_paints: Some(Rc::clone(&self.row_paints)),
+                focused: true,
+            })
+            .with_placements(self.placements.clone());
+            sprite_ui::div().size_full().child(paint)
+        }
+    }
+
+    let budget = VramBudget::new(4096);
+    let tex_bg = MutableTexture::create_rgba(&budget, 4, 4, &[0x11; 64]).expect("bg");
+    let tex_top = MutableTexture::create_rgba(&budget, 4, 4, &[0x33; 64]).expect("top");
+    let make_fixed = |texture, layer| FixedGridPlacement {
+        texture,
+        placement: Placement {
+            image: 1,
+            placement: 1,
+            layer,
+            viewport_column: 0,
+            viewport_row: 0,
+            x_offset: 0,
+            y_offset: 0,
+            source: Rectangle {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            pixel_width: 16,
+            pixel_height: 16,
+            columns: 2,
+            rows: 1,
+            is_virtual: false,
+            visible: true,
+        },
+        image_width: 4,
+        image_height: 4,
+    };
+    let placements = GridPlacements {
+        fixed: vec![
+            make_fixed(tex_top.handle(), Layer::AboveText),
+            make_fixed(tex_bg.handle(), Layer::BelowBackground),
+        ],
+        tiles: Vec::new(),
+        painted_tiles: None,
+    };
+    let row_paints: Rc<RefCell<RowPaints>> = Rc::default();
+    let (_probe, cx) = cx.add_window_view({
+        let row_paints = Rc::clone(&row_paints);
+        move |_, _| GeometryAboveTextProbe {
+            placements,
+            row_paints,
+        }
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx);
+    });
+    let kinds: Vec<DrawnKind> = cx.drawn_primitives().into_iter().map(|p| p.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            DrawnKind::PolychromeSprite, // BelowBackground
+            DrawnKind::Surface,          // RetainedGrid cells
+            DrawnKind::Quad,             // Block element geometry ('▀')
+            DrawnKind::PolychromeSprite, // AboveText on top of geometry
+        ]
+    );
+    drop((tex_bg, tex_top));
     assert_eq!(budget.used_bytes(), 0);
 }
