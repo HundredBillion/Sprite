@@ -347,6 +347,8 @@ pub struct PolychromeSprite {
 pub struct PaintSurface {
     /// Draw order assigned by [`Scene`].
     pub order: DrawOrder,
+    /// Optional persistent [`GridId`](crate::id::GridId) for dirty-row GPU uploads.
+    pub grid_id: crate::id::GridId,
     /// Bounding box in scaled device pixels.
     pub bounds: Bounds<ScaledPixels>,
     /// Clip mask.
@@ -357,6 +359,8 @@ pub struct PaintSurface {
     pub row_slots: Vec<u32>,
     /// Cell instances.
     pub cells: Vec<GridCellInstance>,
+    /// Monotonic per-slot write generations indexed by GPU slot (`0..rows`).
+    pub slot_generations: Vec<u64>,
     /// Overflow glyph cluster instances.
     pub overflow_glyphs: Vec<crate::retained::OverflowGlyph>,
     /// Decoration instances.
@@ -1008,16 +1012,31 @@ impl Scene {
                     }
                 },
                 Primitive::Surface(s) => {
-                    gpu.draw_retained_grid_surface(
-                        s.bounds,
-                        s.content_mask.bounds,
-                        s.cell_size,
-                        &s.row_slots,
-                        &s.cells,
-                        &s.overflow_glyphs,
-                        &s.decorations,
-                        &s.placements,
-                    );
+                    if s.grid_id.is_valid() {
+                        gpu.draw_retained_grid_retained(
+                            s.grid_id,
+                            s.bounds,
+                            s.content_mask.bounds,
+                            s.cell_size,
+                            &s.row_slots,
+                            &s.cells,
+                            &s.slot_generations,
+                            &s.overflow_glyphs,
+                            &s.decorations,
+                            &s.placements,
+                        );
+                    } else {
+                        gpu.draw_retained_grid_surface(
+                            s.bounds,
+                            s.content_mask.bounds,
+                            s.cell_size,
+                            &s.row_slots,
+                            &s.cells,
+                            &s.overflow_glyphs,
+                            &s.decorations,
+                            &s.placements,
+                        );
+                    }
                 }
             }
         }

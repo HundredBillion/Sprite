@@ -6,6 +6,24 @@
 
 using namespace metal;
 
+// Once-per-frame uniform payload shared by quad, underline, shadow, glyph, and sprite shaders.
+// Exact 64-byte layout matching Rust #[repr(C)] MetalFrameUniforms.
+struct MetalFrameUniforms {
+    float viewport_width;
+    float viewport_height;
+    uint mono_atlas_pages;
+    uint poly_atlas_pages;
+    float mono_atlas_width;
+    float mono_atlas_height;
+    float poly_atlas_width;
+    float poly_atlas_height;
+    float grayscale_enhanced_contrast;
+    float _pad0;
+    float _pad1;
+    float _pad2;
+    float gamma_ratios[4];
+};
+
 static inline float srgb_channel_to_linear(float c) {
     c = clamp(c, 0.0f, 1.0f);
     return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);

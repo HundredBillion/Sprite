@@ -123,7 +123,6 @@ impl GraphicsCache {
     }
 
     /// The generational [`TextureId`] for this image, if it is the current content.
-    #[allow(dead_code)]
     pub fn texture_id(&self, id: u32, generation: u64) -> Option<TextureId> {
         self.entries
             .get(&id)
@@ -132,7 +131,6 @@ impl GraphicsCache {
     }
 
     /// Maps a terminal graphics layer onto [`sprite_ui::TextureLayer`].
-    #[allow(dead_code)]
     pub const fn texture_layer(layer: Layer) -> TextureLayer {
         match layer {
             Layer::BelowBackground => TextureLayer::BelowBackground,
@@ -142,29 +140,30 @@ impl GraphicsCache {
     }
 
     /// Builds a [`TexturePlacement`] for a fixed Kitty placement against `grid_origin`.
-    #[allow(dead_code, clippy::too_many_arguments)]
-    pub fn texture_placement(
-        &self,
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_texture_placement(
+        texture: TextureId,
         placement: &Placement,
-        image: &ImagePixels,
+        image_width: u32,
+        image_height: u32,
         grid_origin: Point<Pixels>,
         cell_width: Pixels,
         cell_height: Pixels,
         display_scale: f32,
         clip: Option<Bounds<Pixels>>,
     ) -> Option<TexturePlacement> {
-        if placement.is_virtual
+        if !texture.is_valid()
+            || placement.is_virtual
             || !placement.visible
             || placement.source.width == 0
             || placement.source.height == 0
-            || image.width == 0
-            || image.height == 0
+            || image_width == 0
+            || image_height == 0
             || !display_scale.is_finite()
             || display_scale <= 0.0
         {
             return None;
         }
-        let texture = self.texture_id(image.id, image.generation)?;
         let width = placement.pixel_width as f32 / display_scale;
         let height = placement.pixel_height as f32 / display_scale;
         let left = f32::from(grid_origin.x)
@@ -175,12 +174,12 @@ impl GraphicsCache {
             + placement.y_offset as f32 / display_scale;
         let source_uv = bounds(
             point(
-                placement.source.x as f32 / image.width as f32,
-                placement.source.y as f32 / image.height as f32,
+                placement.source.x as f32 / image_width as f32,
+                placement.source.y as f32 / image_height as f32,
             ),
             size(
-                placement.source.width as f32 / image.width as f32,
-                placement.source.height as f32 / image.height as f32,
+                placement.source.width as f32 / image_width as f32,
+                placement.source.height as f32 / image_height as f32,
             ),
         );
         Some(TexturePlacement {
@@ -190,6 +189,32 @@ impl GraphicsCache {
             dest_bounds: bounds(point(px(left), px(top)), size(px(width), px(height))),
             clip,
         })
+    }
+
+    /// Builds a [`TexturePlacement`] for a fixed Kitty placement against `grid_origin`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn texture_placement(
+        &self,
+        placement: &Placement,
+        image: &ImagePixels,
+        grid_origin: Point<Pixels>,
+        cell_width: Pixels,
+        cell_height: Pixels,
+        display_scale: f32,
+        clip: Option<Bounds<Pixels>>,
+    ) -> Option<TexturePlacement> {
+        let texture = self.texture_id(image.id, image.generation)?;
+        Self::build_texture_placement(
+            texture,
+            placement,
+            image.width,
+            image.height,
+            grid_origin,
+            cell_width,
+            cell_height,
+            display_scale,
+            clip,
+        )
     }
 
     /// Preserves current textures before admitting images into the remaining budget.

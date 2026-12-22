@@ -59,15 +59,17 @@ use sprite_term::{
     UnderlineStyle,
 };
 use sprite_ui::{
-    App, Bounds, CachedCellGlyph, ContentMask, Element, ElementId, Font, FontFeatures, FontId,
-    FontStyle, FontWeight, GlobalElementId, GlyphCacheKey, GlyphId, GridCellInstance,
-    GridDecorationInstance, InspectorElementId, IntoElement, LayoutId, OverflowGlyph, Pixels,
-    Point, Position, RetainedGrid, Rgba, ShapedLine, SharedString, StrikethroughStyle, Style,
-    TextRun, Window, fill, outline, point, px, relative, rgb, size,
+    AnyWindowHandle, App, Bounds, CachedCellGlyph, ContentMask, Corners, Element, ElementId, Font,
+    FontFeatures, FontId, FontStyle, FontWeight, GlobalElementId, GlyphCacheKey, GlyphId,
+    GridCellInstance, GridDecorationInstance, InspectorElementId, IntoElement, LayoutId,
+    OverflowGlyph, Pixels, Point, Position, RasterizedGlyph, RenderGlyphParams, RetainedGrid, Rgba,
+    ShapedLine, SharedString, StrikethroughStyle, Style, TextRun, TextSystem, TextureId,
+    TextureLayer, TexturePlacement, Window, fill, point, px, relative, rgb, size,
 };
 
 use crate::block_elements::{BlockFill, block_fill, fill_rects};
 use crate::box_drawing::{self, BoxGlyph, box_glyph, box_outlines, box_rects};
+use crate::graphics_cache::GraphicsCache;
 use crate::grid::PositionedCell;
 use crate::grid::{Col, Row, Snapped, column_edge, row_edge};
 
@@ -233,37 +235,122 @@ impl ShapeCache {
     }
 }
 
-/// What every kept row was painted under, besides the row itself.
-///
-/// A recorded row holds its primitives where they were drawn, clipped as they
-/// were clipped and in the colours they were drawn in. A change to any of this
-/// moves or recolours every row, so every row is painted again.
-#[derive(Clone, PartialEq)]
-struct RowFrame {
-    bounds: Bounds<Pixels>,
-    mask: ContentMask<Pixels>,
-    /// Font, size, scale, default colours and palette.
-    shapes: ShapeContext,
-    cell_width: Pixels,
-    cell_height: Pixels,
-    stroke_height: Pixels,
-    cursor_color: Option<Rgb>,
-    pass: RowPass,
+/// Fixed Kitty image placement ready to be resolved against the grid's window
+/// origin and scale factor at paint time.
+#[derive(Clone, Debug)]
+pub(crate) struct FixedGridPlacement {
+    pub texture: TextureId,
+    pub placement: sprite_term::Placement,
+    pub image_width: u32,
+    pub image_height: u32,
 }
 
-/// One row as an earlier frame painted it.
-struct KeptRow {
-    /// The laid-out row. The layout cache hands back the same allocation
-    /// while a row is unchanged — selection and link hover included — so
-    /// the same allocation means the same cells. Holding it also keeps the
-    /// allocation from being reused for a different row.
-    cells: Arc<Vec<PositionedCell>>,
-    /// The cursor drawn on this row, which colours the cell under a block.
-    cursor: Option<CursorSnapshot>,
-    paint: sprite_ui::PaintRecording,
-    /// What the row adds over the grid: decorations, and the cursor if it is
-    /// here.
-    overlay: Overlay,
+/// Virtual Kitty placeholder tile ready to be resolved against the grid's
+/// window origin and scale factor at paint time.
+#[derive(Clone, Debug)]
+pub(crate) struct PlaceholderGridTile {
+    pub texture: TextureId,
+    pub column: u16,
+    pub row: usize,
+    pub image_column: u32,
+    pub image_row: u32,
+    pub fit_left: f32,
+    pub fit_top: f32,
+    pub fit_width: f32,
+    pub fit_height: f32,
+}
+
+impl PlaceholderGridTile {
+    fn bounds(
+        &self,
+        grid_origin: Point<Pixels>,
+        cell_width: Pixels,
+        cell_height: Pixels,
+        scale: f32,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        let column = u32::from(self.column);
+        let (x, y) = (grid_origin.x, grid_origin.y);
+        let left = column_edge(x, cell_width, Col(column), scale).pixels() - x;
+        let right = column_edge(x, cell_width, Col(column + 1), scale).pixels() - x;
+        let top = row_edge(y, cell_height, Row(self.row), scale).pixels() - y;
+        let bottom = row_edge(y, cell_height, Row(self.row + 1), scale).pixels() - y;
+        let image_left = px((f32::from(self.column) - self.image_column as f32)
+            * f32::from(cell_width)
+            + self.fit_left);
+        let image_top =
+            px((self.row as f32 - self.image_row as f32) * f32::from(cell_height) + self.fit_top);
+        let corner = grid_origin + point(left, top);
+        (
+            Bounds::new(corner, size(right - left, bottom - top)),
+            Bounds::new(
+                corner + point(image_left - left, image_top - top),
+                size(px(self.fit_width), px(self.fit_height)),
+            ),
+        )
+    }
+}
+
+/// Live Kitty/image placements (fixed and virtual placeholder tiles) attached
+/// to a [`GridPaint`] for single-call submission via
+/// [`Window::paint_retained_grid`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GridPlacements {
+    pub fixed: Vec<FixedGridPlacement>,
+    pub tiles: Vec<PlaceholderGridTile>,
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub painted_tiles: Option<Rc<RefCell<Vec<(u16, usize, Bounds<Pixels>)>>>>,
+}
+
+impl GridPlacements {
+    pub(crate) fn has_below_background(&self) -> bool {
+        self.fixed
+            .iter()
+            .any(|item| item.placement.layer == sprite_term::Layer::BelowBackground)
+    }
+
+    pub(crate) fn resolve_into(
+        &self,
+        grid_bounds: Bounds<Pixels>,
+        cell_width: Pixels,
+        cell_height: Pixels,
+        scale: f32,
+        out: &mut Vec<TexturePlacement>,
+    ) {
+        out.clear();
+        for item in &self.fixed {
+            if let Some(tp) = GraphicsCache::build_texture_placement(
+                item.texture,
+                &item.placement,
+                item.image_width,
+                item.image_height,
+                grid_bounds.origin,
+                cell_width,
+                cell_height,
+                scale,
+                Some(grid_bounds),
+            ) {
+                out.push(tp);
+            }
+        }
+        for tile in &self.tiles {
+            if !tile.texture.is_valid() {
+                continue;
+            }
+            let (clip, picture) = tile.bounds(grid_bounds.origin, cell_width, cell_height, scale);
+            #[cfg(test)]
+            if let Some(log) = &self.painted_tiles {
+                log.borrow_mut().push((tile.column, tile.row, clip));
+            }
+            out.push(TexturePlacement {
+                texture: tile.texture,
+                layer: TextureLayer::BelowText,
+                source_uv: sprite_ui::bounds(point(0.0, 0.0), size(1.0, 1.0)),
+                dest_bounds: picture,
+                clip: Some(clip),
+            });
+        }
+    }
 }
 
 const DECORATION_KIND_STRIKETHROUGH: u32 = 5;
@@ -301,18 +388,221 @@ const fn underline_decoration_kind(style: UnderlineStyle) -> Option<u32> {
     }
 }
 
-fn retained_row_token(cells: &Arc<Vec<PositionedCell>>, cursor: Option<CursorSnapshot>) -> u64 {
+fn retained_row_token(
+    cells: &Arc<Vec<PositionedCell>>,
+    cursor: Option<CursorSnapshot>,
+    has_below_background: bool,
+) -> u64 {
     let base = Arc::as_ptr(cells) as usize as u64;
     match cursor {
-        Some(c) if c.visible && c.style == CursorStyle::Block => {
-            base ^ (u64::from(c.column).wrapping_add(1) << 48) ^ 0x8000_0000_0000_0000
+        Some(c) if c.visible && (c.style == CursorStyle::Block || has_below_background) => {
+            let style_tag = match c.style {
+                CursorStyle::Block => 1_u64,
+                CursorStyle::Bar => 2_u64,
+                CursorStyle::Underline => 3_u64,
+                CursorStyle::BlockHollow => 4_u64,
+            };
+            base ^ (u64::from(c.column).wrapping_add(1) << 48) ^ (style_tag << 60)
         }
         _ => base,
     }
 }
 
+fn cell_has_explicit_background(cell: &PositionedCell, drawn: &Drawn) -> bool {
+    let is_block = drawn.cursor.is_some_and(|c| c.style == CursorStyle::Block);
+    is_block
+        || cell.selected
+        || drawn.cursor.is_some()
+        || !matches!(cell.style.background, SnapshotColor::Default)
+        || cell.style.inverse
+}
+
+fn clamp_u16(v: i32) -> u16 {
+    v.clamp(0, i32::from(u16::MAX)) as u16
+}
+
+fn clamp_i16(v: f32) -> i16 {
+    v.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+}
+
+type ResolvedAtlasGlyph = ([u16; 4], [i16; 2], u16, bool);
+
+fn resolved_from_rasterized(g: RasterizedGlyph) -> ResolvedAtlasGlyph {
+    (
+        [
+            clamp_u16(g.tile.bounds.origin.x.0),
+            clamp_u16(g.tile.bounds.origin.y.0),
+            clamp_u16(g.tile.bounds.size.width.0),
+            clamp_u16(g.tile.bounds.size.height.0),
+        ],
+        [clamp_i16(g.device_offset.x), clamp_i16(g.device_offset.y)],
+        g.tile.texture_id.index.min(u32::from(u16::MAX)) as u16,
+        g.polychrome,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_single_char_with_window(
+    window: &mut Window,
+    family: &SharedString,
+    font_size: Pixels,
+    cell_height: Pixels,
+    scale: f32,
+    primary_font_id: FontId,
+    ch: char,
+    bold: bool,
+    italic: bool,
+) -> CachedCellGlyph {
+    #[cfg(test)]
+    SHAPED_CELLS.with(|count| count.set(count.get() + 1));
+
+    let text = Arc::clone(window.text_system());
+    let backend = text.backend();
+    let mut utf8 = [0_u8; 4];
+    let ch_str = ch.encode_utf8(&mut utf8);
+
+    if let Some(glyph_id) = backend.glyph_for_char(primary_font_id, ch)
+        && glyph_id.0 != 0
+    {
+        let params = RenderGlyphParams {
+            font_id: primary_font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant: point(0, 0),
+            scale_factor: scale,
+            is_emoji: false,
+        };
+        let raster_bounds = backend.glyph_raster_bounds(&params).unwrap_or_default();
+        if raster_bounds.size.width.0 > 0 && raster_bounds.size.height.0 > 0 {
+            let run = TextRun {
+                len: ch_str.len(),
+                font: terminal_font(family, bold, italic),
+                color: rgb(0xffffff).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = text.shape_line(SharedString::new(ch_str), font_size, &[run], None);
+            if let Some(rasterized) = window
+                .rasterize_shaped_line_glyphs(&line, cell_height)
+                .into_iter()
+                .next()
+            {
+                let (glyph_rect, glyph_offset, atlas_page, polychrome) =
+                    resolved_from_rasterized(rasterized);
+                return CachedCellGlyph::Resolved {
+                    font_id: primary_font_id,
+                    glyph_id,
+                    glyph_rect,
+                    glyph_offset,
+                    atlas_page,
+                    polychrome,
+                    is_fallback: false,
+                };
+            }
+        }
+        return CachedCellGlyph::Resolved {
+            font_id: primary_font_id,
+            glyph_id,
+            glyph_rect: [0, 0, 0, 0],
+            glyph_offset: [0, 0],
+            atlas_page: 0,
+            polychrome: false,
+            is_fallback: false,
+        };
+    }
+
+    let run = TextRun {
+        len: ch_str.len(),
+        font: terminal_font(family, bold, italic),
+        color: rgb(0xffffff).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = text.shape_line(SharedString::new(ch_str), font_size, &[run], None);
+    let first = line.layout.runs.iter().find_map(|run| {
+        run.glyphs
+            .first()
+            .filter(|g| g.id.0 != 0)
+            .map(|g| (run.font_id, g.id, g.is_emoji))
+    });
+    let Some((font_id, glyph_id, is_emoji)) = first else {
+        return CachedCellGlyph::Notdef;
+    };
+    let is_fallback = font_id != primary_font_id;
+    let params = RenderGlyphParams {
+        font_id,
+        glyph_id,
+        font_size,
+        subpixel_variant: point(0, 0),
+        scale_factor: scale,
+        is_emoji,
+    };
+    let raster_bounds = backend.glyph_raster_bounds(&params).unwrap_or_default();
+    if raster_bounds.size.width.0 > 0
+        && raster_bounds.size.height.0 > 0
+        && let Some(rasterized) = window
+            .rasterize_shaped_line_glyphs(&line, cell_height)
+            .into_iter()
+            .next()
+    {
+        let (glyph_rect, glyph_offset, atlas_page, polychrome) =
+            resolved_from_rasterized(rasterized);
+        return CachedCellGlyph::Resolved {
+            font_id,
+            glyph_id,
+            glyph_rect,
+            glyph_offset,
+            atlas_page,
+            polychrome,
+            is_fallback,
+        };
+    }
+    CachedCellGlyph::Resolved {
+        font_id,
+        glyph_id,
+        glyph_rect: [0, 0, 0, 0],
+        glyph_offset: [0, 0],
+        atlas_page: 0,
+        polychrome: is_emoji,
+        is_fallback,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_cluster_with_window(
+    window: &mut Window,
+    family: &SharedString,
+    cell_text: &str,
+    font_size: Pixels,
+    cell_height: Pixels,
+    bold: bool,
+    italic: bool,
+) -> Vec<ResolvedAtlasGlyph> {
+    #[cfg(test)]
+    SHAPED_CELLS.with(|count| count.set(count.get() + 1));
+
+    let text = Arc::clone(window.text_system());
+    let run = TextRun {
+        len: cell_text.len(),
+        font: terminal_font(family, bold, italic),
+        color: rgb(0xffffff).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = text.shape_line(SharedString::new(cell_text), font_size, &[run], None);
+    window
+        .rasterize_shaped_line_glyphs(&line, cell_height)
+        .into_iter()
+        .map(resolved_from_rasterized)
+        .collect()
+}
+
 #[derive(Clone, PartialEq)]
 struct RetainedContext {
+    window: Option<AnyWindowHandle>,
     rows: usize,
     cols: usize,
     cell_width: Pixels,
@@ -326,11 +616,19 @@ struct RetainedContext {
     palette: Option<Arc<[Rgb; 256]>>,
     cursor_color: Option<Rgb>,
     pass: RowPass,
+    has_below_background: bool,
 }
 
 impl RetainedContext {
-    fn from_paint(paint: &GridPaint, rows: usize, cols: usize, scale: f32) -> Self {
+    fn from_paint(
+        paint: &GridPaint,
+        window: Option<AnyWindowHandle>,
+        rows: usize,
+        cols: usize,
+        scale: f32,
+    ) -> Self {
         Self {
+            window,
             rows,
             cols,
             cell_width: paint.cell_width,
@@ -344,11 +642,20 @@ impl RetainedContext {
             palette: paint.palette.clone(),
             cursor_color: paint.cursor_color,
             pass: paint.pass,
+            has_below_background: paint.placements.has_below_background(),
         }
     }
 
-    fn matches(&self, paint: &GridPaint, rows: usize, cols: usize, scale: f32) -> bool {
-        self.rows == rows
+    fn matches(
+        &self,
+        paint: &GridPaint,
+        window: Option<AnyWindowHandle>,
+        rows: usize,
+        cols: usize,
+        scale: f32,
+    ) -> bool {
+        self.window == window
+            && self.rows == rows
             && self.cols == cols
             && self.cell_width == paint.cell_width
             && self.cell_height == paint.cell_height
@@ -360,6 +667,7 @@ impl RetainedContext {
             && self.default_bg == paint.default_bg
             && self.cursor_color == paint.cursor_color
             && self.pass == paint.pass
+            && self.has_below_background == paint.placements.has_below_background()
             && match (&self.palette, &paint.palette) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
                 (None, None) => true,
@@ -368,35 +676,65 @@ impl RetainedContext {
     }
 }
 
-/// Retained GPU grid state kept beside [`RowPaints`], maintaining row-indirected
-/// [`RetainedGrid`] slots, 32-byte [`GridCellInstance`] rows, [`OverflowGlyph`]
-/// combining-mark clusters, and [`GridDecorationInstance`] overlays with
-/// zero allocations on same-generation blink and O(changed rows) upload bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ClusterCacheKey {
+    text: CellText,
+    bold: bool,
+    italic: bool,
+    enlarged: bool,
+}
+
+/// Retained GPU grid state kept persistently per pane, maintaining
+/// row-indirected [`RetainedGrid`] slots, 32-byte [`GridCellInstance`] rows,
+/// [`OverflowGlyph`] multi-glyph clusters, and [`GridDecorationInstance`]
+/// overlays with zero allocations on same-generation blink and O(changed rows)
+/// upload bytes.
 pub(crate) struct RetainedGridState {
     grid: RetainedGrid,
     context: Option<RetainedContext>,
+    font_ids: [Option<FontId>; 4],
+    decoration_metrics: DecorationMetricsCache,
+    cluster_cache: HashMap<ClusterCacheKey, Vec<ResolvedAtlasGlyph>>,
+    last_rows: Vec<Arc<Vec<PositionedCell>>>,
     last_tokens: Vec<u64>,
     tokens_scratch: Vec<u64>,
     row_cells_scratch: Vec<GridCellInstance>,
+    placements_scratch: Vec<TexturePlacement>,
+    above_text_scratch: Vec<TexturePlacement>,
+    row_has_geometry: Vec<bool>,
     last_dirty_rows: usize,
     last_upload_bytes: usize,
 }
 
 impl Default for RetainedGridState {
     fn default() -> Self {
-        Self {
-            grid: RetainedGrid::new(0, 0),
-            context: None,
-            last_tokens: Vec::new(),
-            tokens_scratch: Vec::new(),
-            row_cells_scratch: Vec::new(),
-            last_dirty_rows: 0,
-            last_upload_bytes: 0,
-        }
+        Self::with_grid(RetainedGrid::new(0, 0))
     }
 }
 
 impl RetainedGridState {
+    fn new_ephemeral() -> Self {
+        Self::with_grid(RetainedGrid::new_ephemeral(0, 0))
+    }
+
+    fn with_grid(grid: RetainedGrid) -> Self {
+        Self {
+            grid,
+            context: None,
+            font_ids: [None; 4],
+            decoration_metrics: [None; 8],
+            cluster_cache: HashMap::new(),
+            last_rows: Vec::new(),
+            last_tokens: Vec::new(),
+            tokens_scratch: Vec::new(),
+            row_cells_scratch: Vec::new(),
+            placements_scratch: Vec::new(),
+            above_text_scratch: Vec::new(),
+            row_has_geometry: Vec::new(),
+            last_dirty_rows: 0,
+            last_upload_bytes: 0,
+        }
+    }
     #[cfg(test)]
     pub(crate) fn grid(&self) -> &RetainedGrid {
         &self.grid
@@ -412,7 +750,79 @@ impl RetainedGridState {
         self.last_upload_bytes
     }
 
+    fn primary_font_id(
+        &mut self,
+        family: &SharedString,
+        bold: bool,
+        italic: bool,
+        text: &TextSystem,
+    ) -> FontId {
+        let slot = usize::from(bold) | (usize::from(italic) << 1);
+        *self.font_ids[slot]
+            .get_or_insert_with(|| text.resolve_font(&terminal_font(family, bold, italic)))
+    }
+
+    fn paint(&mut self, paint: &GridPaint, bounds: Bounds<Pixels>, window: &mut Window) {
+        let scale = window.scale_factor();
+        self.sync_with_window(paint, bounds.origin, scale, Some(window));
+        paint.placements.resolve_into(
+            bounds,
+            paint.cell_width,
+            paint.cell_height,
+            scale,
+            &mut self.placements_scratch,
+        );
+        let has_geometry =
+            paint.pass != RowPass::Background && self.row_has_geometry.iter().any(|&has| has);
+        let has_above_text = has_geometry
+            && self
+                .placements_scratch
+                .iter()
+                .any(|p| p.layer == TextureLayer::AboveText);
+        if has_above_text {
+            self.above_text_scratch.clear();
+            self.placements_scratch.retain(|p| {
+                if p.layer == TextureLayer::AboveText {
+                    self.above_text_scratch.push(*p);
+                    false
+                } else {
+                    true
+                }
+            });
+            window.paint_retained_grid(bounds.origin, &self.grid, &self.placements_scratch);
+            paint.paint_geometry_cells(bounds, scale, &self.row_has_geometry, window);
+            for placement in &self.above_text_scratch {
+                let clip = placement.clip.map(|bounds| ContentMask { bounds });
+                window.with_content_mask(clip, |window| {
+                    window.paint_texture(
+                        placement.dest_bounds,
+                        placement.texture,
+                        placement.clamped_source_uv(),
+                        Corners::default(),
+                        false,
+                    );
+                });
+            }
+        } else {
+            window.paint_retained_grid(bounds.origin, &self.grid, &self.placements_scratch);
+            if has_geometry {
+                paint.paint_geometry_cells(bounds, scale, &self.row_has_geometry, window);
+            }
+        }
+    }
+
     fn sync(&mut self, paint: &GridPaint, origin: Point<Pixels>, scale: f32) {
+        self.sync_with_window(paint, origin, scale, None);
+    }
+
+    fn sync_with_window(
+        &mut self,
+        paint: &GridPaint,
+        origin: Point<Pixels>,
+        scale: f32,
+        mut target: Option<&mut Window>,
+    ) {
+        let window_handle = target.as_ref().map(|w| w.window_handle());
         let row_count = paint.rows.len();
         let cols = paint
             .rows
@@ -424,8 +834,30 @@ impl RetainedGridState {
         let context_matches = self
             .context
             .as_ref()
-            .is_some_and(|ctx| ctx.matches(paint, row_count, cols, scale));
+            .is_some_and(|ctx| ctx.matches(paint, window_handle, row_count, cols, scale));
         if !context_matches {
+            let font_or_window_changed = self.context.as_ref().is_none_or(|ctx| {
+                ctx.font_family != paint.font_family || ctx.window != window_handle
+            });
+            let cell_height_changed = self
+                .context
+                .as_ref()
+                .is_none_or(|ctx| ctx.cell_height != paint.cell_height);
+            let metrics_changed = font_or_window_changed
+                || cell_height_changed
+                || self.context.as_ref().is_none_or(|ctx| {
+                    ctx.font_size != paint.font_size || ctx.scale_bits != scale.to_bits()
+                });
+            if font_or_window_changed {
+                self.font_ids = [None; 4];
+            }
+            if font_or_window_changed || cell_height_changed {
+                self.grid.glyph_cache_mut().clear();
+            }
+            if metrics_changed {
+                self.decoration_metrics = [None; 8];
+                self.cluster_cache.clear();
+            }
             self.grid.resize(row_count, cols);
             self.grid
                 .set_cell_size(size(paint.cell_width, paint.cell_height));
@@ -433,13 +865,24 @@ impl RetainedGridState {
                 .glyph_cache_mut()
                 .set_font_size_and_scale(f32::from(paint.font_size), scale);
             self.last_tokens.clear();
-            self.context = Some(RetainedContext::from_paint(paint, row_count, cols, scale));
+            self.last_rows.clear();
+            self.row_has_geometry.clear();
+            self.row_has_geometry.resize(row_count, false);
+            self.context = Some(RetainedContext::from_paint(
+                paint,
+                window_handle,
+                row_count,
+                cols,
+                scale,
+            ));
         }
 
+        let has_below_background = paint.placements.has_below_background();
         self.tokens_scratch.clear();
         for (row_idx, cells) in paint.rows.iter().enumerate() {
             let cursor = paint.row_cursor(row_idx);
-            self.tokens_scratch.push(retained_row_token(cells, cursor));
+            self.tokens_scratch
+                .push(retained_row_token(cells, cursor, has_below_background));
         }
 
         let cell_stride = std::mem::size_of::<GridCellInstance>();
@@ -451,10 +894,12 @@ impl RetainedGridState {
             self.grid.clear_dirty();
             for row_idx in 0..row_count {
                 let token = self.tokens_scratch[row_idx];
-                self.populate_row(paint, row_idx, cols, token, scale);
+                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
             }
             self.last_tokens.clear();
             self.last_tokens.extend_from_slice(&self.tokens_scratch);
+            self.last_rows.clear();
+            self.last_rows.extend(paint.rows.iter().map(Arc::clone));
             self.last_dirty_rows = row_count;
             self.last_upload_bytes = row_count * cols * cell_stride;
         } else if self.last_tokens.len() == self.tokens_scratch.len() {
@@ -479,8 +924,11 @@ impl RetainedGridState {
             {
                 self.grid.clear_dirty();
                 let token = self.tokens_scratch[row_idx];
-                self.populate_row(paint, row_idx, cols, token, scale);
+                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
                 self.last_tokens[row_idx] = token;
+                if let Some(slot) = self.last_rows.get_mut(row_idx) {
+                    *slot = Arc::clone(&paint.rows[row_idx]);
+                }
                 self.last_dirty_rows = 1;
                 self.last_upload_bytes = cols * cell_stride;
             } else {
@@ -488,10 +936,12 @@ impl RetainedGridState {
                 let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
                 for &row_idx in &dirty {
                     let token = self.tokens_scratch[row_idx];
-                    self.populate_row(paint, row_idx, cols, token, scale);
+                    self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
                 }
                 self.last_tokens.clear();
                 self.last_tokens.extend_from_slice(&self.tokens_scratch);
+                self.last_rows.clear();
+                self.last_rows.extend(paint.rows.iter().map(Arc::clone));
                 self.last_dirty_rows = dirty.len();
                 self.last_upload_bytes = dirty.len() * cols * cell_stride;
             }
@@ -499,15 +949,22 @@ impl RetainedGridState {
             let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
             for &row_idx in &dirty {
                 let token = self.tokens_scratch[row_idx];
-                self.populate_row(paint, row_idx, cols, token, scale);
+                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
             }
             self.last_tokens.clear();
             self.last_tokens.extend_from_slice(&self.tokens_scratch);
+            self.last_rows.clear();
+            self.last_rows.extend(paint.rows.iter().map(Arc::clone));
             self.last_dirty_rows = dirty.len();
             self.last_upload_bytes = dirty.len() * cols * cell_stride;
         }
 
-        self.sync_decorations(paint, origin, scale);
+        self.sync_decorations(
+            paint,
+            origin,
+            scale,
+            target.as_ref().map(|w| w.text_system().as_ref()),
+        );
     }
 
     fn populate_row(
@@ -517,13 +974,20 @@ impl RetainedGridState {
         cols: usize,
         token: u64,
         scale: f32,
+        mut target: Option<&mut Window>,
     ) {
+        #[cfg(test)]
+        PAINTED_ROWS.with(|count| count.set(count.get() + 1));
+
         self.row_cells_scratch.clear();
         self.row_cells_scratch
             .resize(cols, GridCellInstance::default());
         self.grid.clear_overflow_row(row_idx);
 
         let Some(cells) = paint.rows.get(row_idx) else {
+            if let Some(slot) = self.row_has_geometry.get_mut(row_idx) {
+                *slot = false;
+            }
             self.grid.set_row(row_idx, token, &self.row_cells_scratch);
             return;
         };
@@ -534,69 +998,183 @@ impl RetainedGridState {
         let glyph_h = (f32::from(paint.cell_height) * scale)
             .round()
             .clamp(1.0, f32::from(u16::MAX)) as u16;
+        let has_below_background = paint.placements.has_below_background();
+        let mut has_geometry = false;
 
         for (cell, drawn) in cells.iter().zip(paint.resolve_row(row_idx, cells)) {
             let col = usize::from(cell.column);
             if col >= cols {
                 continue;
             }
-            let bg_rgba = drawn.background.map_or([0, 0, 0, 0], rgba_u8);
+            let bg_rgba = if has_below_background && !cell_has_explicit_background(cell, &drawn) {
+                [0, 0, 0, 0]
+            } else {
+                drawn.background.map_or([0, 0, 0, 0], rgba_u8)
+            };
             let fg_rgba = rgba_u8(drawn.foreground);
             let col_span = cell.columns.clamp(1, 3) as u8;
+            let kind = glyph_kind(cell);
+            if matches!(kind, GlyphKind::Block(_) | GlyphKind::Box(_)) {
+                has_geometry = true;
+            }
 
             let (glyph_rect, glyph_offset, atlas_page, polychrome) =
-                if paint.pass != RowPass::Background && glyph_kind(cell) == GlyphKind::Text {
+                if paint.pass != RowPass::Background && kind == GlyphKind::Text {
                     let mut chars = cell.text.chars();
-                    if let Some(primary) = chars.next() {
-                        let resolved = Self::resolve_cached_glyph(
-                            self.grid.glyph_cache_mut(),
-                            primary,
-                            cell.style.bold,
-                            cell.style.italic,
-                            glyph_w,
-                            glyph_h,
-                        );
-                        for extra_ch in chars {
-                            if let CachedCellGlyph::Resolved {
-                                glyph_rect,
-                                glyph_offset,
-                                atlas_page,
-                                polychrome,
-                                ..
-                            } = Self::resolve_cached_glyph(
-                                self.grid.glyph_cache_mut(),
-                                extra_ch,
-                                cell.style.bold,
-                                cell.style.italic,
-                                glyph_w,
-                                glyph_h,
-                            ) {
-                                self.grid.push_overflow_glyph(
-                                    row_idx,
-                                    OverflowGlyph {
-                                        row_slot: 0,
-                                        col: cell.column,
-                                        glyph_rect,
-                                        glyph_offset,
-                                        fg_rgba,
-                                        flags: pack_cell_flags(atlas_page, 1, polychrome),
-                                        reserved: 0,
-                                    },
+                    match (chars.next(), chars.next()) {
+                        (Some(primary), None) if !cell.hovered_link => {
+                            let resolved = if let Some(window) = target.as_deref_mut() {
+                                let text = Arc::clone(window.text_system());
+                                let primary_font_id = self.primary_font_id(
+                                    &paint.font_family,
+                                    cell.style.bold,
+                                    cell.style.italic,
+                                    &text,
                                 );
+                                let key = GlyphCacheKey::new(
+                                    primary_font_id,
+                                    primary,
+                                    cell.style.bold,
+                                    cell.style.italic,
+                                );
+                                self.grid.glyph_cache_mut().resolve_or_cache(key, |_| {
+                                    resolve_single_char_with_window(
+                                        window,
+                                        &paint.font_family,
+                                        paint.font_size,
+                                        paint.cell_height,
+                                        scale,
+                                        primary_font_id,
+                                        primary,
+                                        cell.style.bold,
+                                        cell.style.italic,
+                                    )
+                                })
+                            } else {
+                                Self::resolve_cached_glyph_headless(
+                                    self.grid.glyph_cache_mut(),
+                                    primary,
+                                    cell.style.bold,
+                                    cell.style.italic,
+                                    glyph_w,
+                                    glyph_h,
+                                )
+                            };
+                            match resolved {
+                                CachedCellGlyph::Resolved {
+                                    glyph_rect,
+                                    glyph_offset,
+                                    atlas_page,
+                                    polychrome,
+                                    ..
+                                } => (glyph_rect, glyph_offset, atlas_page, polychrome),
+                                CachedCellGlyph::Notdef => ([0, 0, 0, 0], [0, 0], 0, false),
                             }
                         }
-                        match resolved {
-                            CachedCellGlyph::Resolved {
-                                glyph_rect,
-                                glyph_offset,
-                                atlas_page,
-                                polychrome,
-                                ..
-                            } => (glyph_rect, glyph_offset, atlas_page, polychrome),
-                            CachedCellGlyph::Notdef => ([0, 0, 0, 0], [0, 0], 0, false),
+                        (Some(primary), second) => {
+                            if let Some(window) = target.as_deref_mut() {
+                                let cluster_key = ClusterCacheKey {
+                                    text: cell.text.clone(),
+                                    bold: cell.style.bold,
+                                    italic: cell.style.italic,
+                                    enlarged: cell.hovered_link,
+                                };
+                                let glyphs =
+                                    if let Some(cached) = self.cluster_cache.get(&cluster_key) {
+                                        cached.as_slice()
+                                    } else {
+                                        let font_size = if cell.hovered_link {
+                                            paint.font_size + px(1.0)
+                                        } else {
+                                            paint.font_size
+                                        };
+                                        let resolved = resolve_cluster_with_window(
+                                            window,
+                                            &paint.font_family,
+                                            cell.text.as_str(),
+                                            font_size,
+                                            paint.cell_height,
+                                            cell.style.bold,
+                                            cell.style.italic,
+                                        );
+                                        if self.cluster_cache.len() >= MAX_DISTINCT_SHAPES {
+                                            self.cluster_cache.clear();
+                                        }
+                                        self.cluster_cache
+                                            .entry(cluster_key)
+                                            .or_insert(resolved)
+                                            .as_slice()
+                                    };
+                                let mut iter = glyphs.iter().copied();
+                                let first = iter.next().unwrap_or(([0, 0, 0, 0], [0, 0], 0, false));
+                                for (o_rect, o_offset, o_page, o_poly) in iter {
+                                    self.grid.push_overflow_glyph(
+                                        row_idx,
+                                        OverflowGlyph {
+                                            row_slot: 0,
+                                            col: cell.column,
+                                            glyph_rect: o_rect,
+                                            glyph_offset: o_offset,
+                                            fg_rgba,
+                                            flags: pack_cell_flags(o_page, col_span, o_poly),
+                                            reserved: 0,
+                                        },
+                                    );
+                                }
+                                first
+                            } else {
+                                let resolved = Self::resolve_cached_glyph_headless(
+                                    self.grid.glyph_cache_mut(),
+                                    primary,
+                                    cell.style.bold,
+                                    cell.style.italic,
+                                    glyph_w,
+                                    glyph_h,
+                                );
+                                for extra_ch in second.into_iter().chain(chars) {
+                                    if let CachedCellGlyph::Resolved {
+                                        glyph_rect,
+                                        glyph_offset,
+                                        atlas_page,
+                                        polychrome,
+                                        ..
+                                    } = Self::resolve_cached_glyph_headless(
+                                        self.grid.glyph_cache_mut(),
+                                        extra_ch,
+                                        cell.style.bold,
+                                        cell.style.italic,
+                                        glyph_w,
+                                        glyph_h,
+                                    ) {
+                                        self.grid.push_overflow_glyph(
+                                            row_idx,
+                                            OverflowGlyph {
+                                                row_slot: 0,
+                                                col: cell.column,
+                                                glyph_rect,
+                                                glyph_offset,
+                                                fg_rgba,
+                                                flags: pack_cell_flags(
+                                                    atlas_page, col_span, polychrome,
+                                                ),
+                                                reserved: 0,
+                                            },
+                                        );
+                                    }
+                                }
+                                match resolved {
+                                    CachedCellGlyph::Resolved {
+                                        glyph_rect,
+                                        glyph_offset,
+                                        atlas_page,
+                                        polychrome,
+                                        ..
+                                    } => (glyph_rect, glyph_offset, atlas_page, polychrome),
+                                    CachedCellGlyph::Notdef => ([0, 0, 0, 0], [0, 0], 0, false),
+                                }
+                            }
                         }
-                    } else {
-                        ([0, 0, 0, 0], [0, 0], 0, false)
+                        (None, _) => ([0, 0, 0, 0], [0, 0], 0, false),
                     }
                 } else {
                     ([0, 0, 0, 0], [0, 0], 0, false)
@@ -620,10 +1198,13 @@ impl RetainedGridState {
             }
         }
 
+        if let Some(slot) = self.row_has_geometry.get_mut(row_idx) {
+            *slot = has_geometry;
+        }
         self.grid.set_row(row_idx, token, &self.row_cells_scratch);
     }
 
-    fn resolve_cached_glyph(
+    fn resolve_cached_glyph_headless(
         cache: &mut sprite_ui::CellGlyphCache,
         ch: char,
         bold: bool,
@@ -643,7 +1224,13 @@ impl RetainedGridState {
         })
     }
 
-    fn sync_decorations(&mut self, paint: &GridPaint, origin: Point<Pixels>, scale: f32) {
+    fn sync_decorations(
+        &mut self,
+        paint: &GridPaint,
+        origin: Point<Pixels>,
+        scale: f32,
+        text: Option<&TextSystem>,
+    ) {
         self.grid.clear_decorations();
         if paint.pass == RowPass::Background {
             return;
@@ -687,6 +1274,27 @@ impl RetainedGridState {
                 let right_px = f32::from(right.pixels()) * effective_scale;
                 let width_px = (right_px - left_px).max(1.0);
 
+                let deco_metrics = if (has_underline || has_strike)
+                    && let Some(text) = text
+                {
+                    let slot =
+                        decoration_slot(cell.style.bold, cell.style.italic, cell.hovered_link);
+                    Some(*self.decoration_metrics[slot].get_or_insert_with(|| {
+                        let font =
+                            terminal_font(&paint.font_family, cell.style.bold, cell.style.italic);
+                        let font_size =
+                            paint.font_size + if cell.hovered_link { px(1.0) } else { px(0.0) };
+                        let font_id = text.resolve_font(&font);
+                        DecorationMetrics {
+                            baseline: text.baseline_offset(font_id, font_size, paint.cell_height),
+                            descent: text.descent(font_id, font_size),
+                            ascent: text.ascent(font_id, font_size),
+                        }
+                    }))
+                } else {
+                    None
+                };
+
                 if has_underline && let Some(kind) = underline_decoration_kind(cell.style.underline)
                 {
                     let color = match cell.style.underline_color {
@@ -695,26 +1303,33 @@ impl RetainedGridState {
                             resolve(other, paint.default_fg, paint.palette.as_deref())
                         }
                     };
+                    let y_px = if let Some(m) = deco_metrics {
+                        let y_logical = f32::from(top.pixels())
+                            + f32::from(m.baseline)
+                            + f32::from(m.descent) * 0.618;
+                        (y_logical * effective_scale)
+                            .clamp(top_px, (bottom_px - thickness).max(top_px))
+                    } else {
+                        (bottom_px - thickness).max(top_px)
+                    };
                     self.grid.push_decoration(GridDecorationInstance {
-                        bounds: [
-                            left_px,
-                            (bottom_px - thickness).max(top_px),
-                            width_px,
-                            thickness,
-                        ],
+                        bounds: [left_px, y_px, width_px, thickness],
                         color_rgba: rgba_u8(color),
                         kind,
                     });
                 }
 
                 if has_strike {
+                    let y_px = if let Some(m) = deco_metrics {
+                        let y_logical = f32::from(top.pixels())
+                            + (f32::from(m.ascent) * 0.5 + f32::from(m.baseline)) * 0.5;
+                        (y_logical * effective_scale)
+                            .clamp(top_px, (bottom_px - thickness).max(top_px))
+                    } else {
+                        top_px + (row_h_px - thickness) * 0.5
+                    };
                     self.grid.push_decoration(GridDecorationInstance {
-                        bounds: [
-                            left_px,
-                            top_px + (row_h_px - thickness) * 0.5,
-                            width_px,
-                            thickness,
-                        ],
+                        bounds: [left_px, y_px, width_px, thickness],
                         color_rgba: rgba_u8(drawn.foreground),
                         kind: DECORATION_KIND_STRIKETHROUGH,
                     });
@@ -757,24 +1372,10 @@ impl RetainedGridState {
     }
 }
 
-/// Rows painted in earlier frames, kept so an unchanged row is replayed
-/// rather than painted cell by cell again, alongside the pane's retained GPU
-/// [`RetainedGrid`].
-///
-/// One per pane, holding at most the rows on screen.
-///
-/// Keeping a row costs a copy of what it painted, which only pays if the row
-/// is still there next frame. While most of the screen changes from one frame
-/// to the next — output scrolling, a full-screen program redrawing — nothing
-/// is kept; rows are kept again from the first frame where most stay put.
+/// Persistent per-pane retained GPU grid state kept across frames so unchanged
+/// rows reuse their GPU slots and cached atlas rects.
 #[derive(Default)]
 pub(crate) struct RowPaints {
-    frame: Option<RowFrame>,
-    rows: Vec<Option<KeptRow>>,
-    /// The rows the last frame drew, to tell how much of the screen changed.
-    last: Vec<Arc<Vec<PositionedCell>>>,
-    /// Whether this frame keeps the rows it paints.
-    keeping: bool,
     /// Retained GPU grid state updated on every frame.
     retained: RetainedGridState,
 }
@@ -783,50 +1384,6 @@ impl RowPaints {
     #[cfg(test)]
     pub(crate) fn retained(&self) -> &RetainedGridState {
         &self.retained
-    }
-    /// Starts a frame of `rows` painted under `frame`, dropping every kept
-    /// row if anything they were all painted under changed, and deciding
-    /// whether rows painted this frame are kept.
-    fn begin_frame(&mut self, frame: RowFrame, rows: &[Arc<Vec<PositionedCell>>]) {
-        if self.frame.as_ref() != Some(&frame) {
-            self.frame = Some(frame);
-            self.rows.clear();
-        }
-        self.rows.truncate(rows.len());
-        self.rows.resize_with(rows.len(), || None);
-        let changed = rows
-            .iter()
-            .enumerate()
-            .filter(|(index, row)| {
-                self.last
-                    .get(*index)
-                    .is_none_or(|last| !Arc::ptr_eq(last, row))
-            })
-            .count();
-        self.keeping = changed * 2 <= rows.len();
-        self.last.clear();
-        self.last.extend(rows.iter().cloned());
-    }
-
-    /// Row `index` as last painted, if it held `cells` under `cursor` then.
-    fn unchanged(
-        &self,
-        index: usize,
-        cells: &Arc<Vec<PositionedCell>>,
-        cursor: Option<CursorSnapshot>,
-    ) -> Option<&KeptRow> {
-        self.rows[index]
-            .as_ref()
-            .filter(|row| Arc::ptr_eq(&row.cells, cells) && row.cursor == cursor)
-    }
-
-    fn keep(&mut self, index: usize, row: KeptRow) {
-        self.rows[index] = Some(row);
-    }
-
-    /// Forgets row `index`, which this frame painted without keeping.
-    fn forget(&mut self, index: usize) {
-        self.rows[index] = None;
     }
 }
 
@@ -1001,6 +1558,7 @@ pub(crate) struct GridPaint {
     font_size: Pixels,
     shapes: Rc<RefCell<ShapeCache>>,
     row_paints: Option<Rc<RefCell<RowPaints>>>,
+    placements: GridPlacements,
 }
 
 /// Everything one row pass needs to paint itself.
@@ -1128,11 +1686,14 @@ impl GridPaint {
         &self,
         state: &mut RetainedGridState,
         origin: Point<Pixels>,
-        placements: &[sprite_ui::TexturePlacement],
+        placements: &[TexturePlacement],
         window: &mut Window,
+        cx: &mut App,
     ) {
-        state.sync(self, origin, window.scale_factor());
+        let scale = window.scale_factor();
+        state.sync_with_window(self, origin, scale, Some(window));
         window.paint_retained_grid(origin, state.grid(), placements);
+        let _ = cx;
     }
 
     /// Walks every glyph live painting would hand to the text system, through
@@ -1194,7 +1755,15 @@ impl GridPaint {
             font_size: spec.font_size,
             shapes: spec.shapes,
             row_paints: spec.row_paints,
+            placements: GridPlacements::default(),
         }
+    }
+
+    /// Attaches live Kitty/image placements to be submitted alongside this
+    /// grid in a single [`Window::paint_retained_grid`] call.
+    pub(crate) fn with_placements(mut self, placements: GridPlacements) -> Self {
+        self.placements = placements;
+        self
     }
 
     /// What the shapes this element paints depend on, at `scale`.
@@ -1223,24 +1792,6 @@ type DecorationMetricsCache = [Option<DecorationMetrics>; 8];
 
 fn decoration_slot(bold: bool, italic: bool, enlarged: bool) -> usize {
     usize::from(bold) | usize::from(italic) << 1 | usize::from(enlarged) << 2
-}
-
-/// What a pass draws over its grounds and glyphs: the shapes that must sit on
-/// top of a glyph, which a layer would put beneath it.
-#[derive(Clone, Default)]
-struct Overlay {
-    decorations: Vec<(PositionedCell, Drawn, CellBounds)>,
-    cursor: Option<(Drawn, CellBounds)>,
-}
-
-impl Overlay {
-    /// Adds this row's share of what is drawn over the grid to the frame's.
-    fn add_to(&self, frame: &mut Overlay) {
-        frame.decorations.extend(self.decorations.iter().cloned());
-        if self.cursor.is_some() {
-            frame.cursor.clone_from(&self.cursor);
-        }
-    }
 }
 
 /// What one cell contributes to the frame, resolved once and used by both
@@ -1411,17 +1962,10 @@ fn stroke_widths(cell_width: Pixels, cell_height: Pixels, scale: f32) -> box_dra
     }
 }
 
-/// One stretch of cells sharing a background colour.
-struct Run {
-    start: u32,
-    end: u32,
-    color: Rgba,
-}
-
 /// The snapped rectangle one cell occupies.
 ///
-/// Bundled rather than passed as four separate lengths: the glyph and cursor
-/// passes both need a cell's edges, and four positional `Pixels` at a call
+/// Bundled rather than passed as four separate lengths: the block and box
+/// geometry passes need a cell's edges, and four positional `Pixels` at a call
 /// site is exactly the kind of argument list a transposition hides in.
 #[derive(Clone, Copy)]
 struct CellBounds {
@@ -1429,17 +1973,6 @@ struct CellBounds {
     right: Snapped,
     top: Snapped,
     bottom: Snapped,
-}
-
-/// Which laid-out cell a glyph is, and the cache its shape is kept in.
-///
-/// One argument rather than four: the cache keys a shape by the row's
-/// allocation and the cell's place in it, and those travel together.
-struct GlyphTarget<'a> {
-    row: usize,
-    cells: &'a Arc<Vec<PositionedCell>>,
-    column: usize,
-    shapes: &'a mut ShapeCache,
 }
 
 impl Element for GridPaint {
@@ -1503,20 +2036,18 @@ impl Element for GridPaint {
         cx: &mut App,
     ) {
         let started = crate::diagnostics::perf_enabled().then(std::time::Instant::now);
-        // Every cell's ground and glyph go in one layer, which gives them one
-        // draw order. Outside a layer GPUI orders each primitive by searching
-        // for every earlier one it overlaps, and every glyph overlaps the
-        // ground beneath it, so a full grid cost a search per glyph through
-        // most of the frame. Inside, it draws quads before glyphs, so a shape
-        // that belongs on top of a glyph is painted after the layer instead.
-        let overlay = window.paint_layer(bounds, |window| self.paint_rows(bounds, window, cx));
-        let mut decoration_metrics: DecorationMetricsCache = [None; 8];
-        for (cell, drawn, bounds) in &overlay.decorations {
-            self.paint_decorations(cell, drawn, *bounds, &mut decoration_metrics, window);
+        let width = f32::from(self.cell_width);
+        let height = f32::from(self.cell_height);
+        if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+            if let Some(kept) = self.row_paints.clone() {
+                let mut kept = kept.borrow_mut();
+                kept.retained.paint(self, bounds, window);
+            } else {
+                let mut state = RetainedGridState::new_ephemeral();
+                state.paint(self, bounds, window);
+            }
         }
-        if let Some((drawn, cell)) = overlay.cursor {
-            self.paint_cursor(&drawn, cell, window.scale_factor(), window);
-        }
+        let _ = cx;
         let slow = started
             .map(|started| started.elapsed())
             .filter(|elapsed| *elapsed >= slow_paint());
@@ -1527,204 +2058,50 @@ impl Element for GridPaint {
 }
 
 impl GridPaint {
-    /// Paints the pass's grounds and glyphs, and returns what is drawn over
-    /// them for the caller to paint once they are done.
-    ///
-    /// A row painted in an earlier frame under the same conditions, and
-    /// unchanged since, is replayed from what it painted then instead of
-    /// being painted cell by cell: a status line redrawn forty times a second
-    /// over a screen of text would otherwise paint the whole screen each time.
-    fn paint_rows(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Overlay {
-        let scale = window.scale_factor();
-        let width = f32::from(self.cell_width);
-        let height = f32::from(self.cell_height);
-        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-            return Overlay::default();
-        }
-
-        let rows = Arc::clone(&self.rows);
-        let shapes = Rc::clone(&self.shapes);
-        let mut shapes = shapes.borrow_mut();
-        if self.pass != RowPass::Background {
-            shapes.begin_frame(self.shape_context(scale), rows.len());
-        }
-        let kept = self.row_paints.clone();
-        let mut kept = kept.as_ref().map(|kept| kept.borrow_mut());
-        if let Some(kept) = kept.as_deref_mut() {
-            kept.begin_frame(
-                RowFrame {
-                    bounds,
-                    mask: window.content_mask(),
-                    shapes: self.shape_context(scale),
-                    cell_width: self.cell_width,
-                    cell_height: self.cell_height,
-                    stroke_height: self.stroke_height,
-                    cursor_color: self.cursor_color,
-                    pass: self.pass,
-                },
-                &rows,
-            );
-        }
-        let mut overlay = Overlay::default();
-        for (index, cells) in rows.iter().enumerate() {
-            let Some(kept) = kept.as_deref_mut() else {
-                self.paint_row(
-                    index,
-                    cells,
-                    bounds,
-                    scale,
-                    &mut shapes,
-                    &mut overlay,
-                    window,
-                    cx,
-                );
-                continue;
-            };
-            let cursor = self.row_cursor(index);
-            if let Some(row) = kept.unchanged(index, cells, cursor)
-                && window.replay_paint(&row.paint)
-            {
-                row.overlay.add_to(&mut overlay);
-                continue;
-            }
-            if !kept.keeping {
-                kept.forget(index);
-                self.paint_row(
-                    index,
-                    cells,
-                    bounds,
-                    scale,
-                    &mut shapes,
-                    &mut overlay,
-                    window,
-                    cx,
-                );
-                continue;
-            }
-            let mut row_overlay = Overlay::default();
-            let ((), paint) = window.record_paint(|window| {
-                self.paint_row(
-                    index,
-                    cells,
-                    bounds,
-                    scale,
-                    &mut shapes,
-                    &mut row_overlay,
-                    window,
-                    cx,
-                );
-            });
-            row_overlay.add_to(&mut overlay);
-            kept.keep(
-                index,
-                KeptRow {
-                    cells: Arc::clone(cells),
-                    cursor,
-                    paint,
-                    overlay: row_overlay,
-                },
-            );
-        }
-        overlay
-    }
-
     /// The cursor on row `index`, if it is drawn there.
     fn row_cursor(&self, index: usize) -> Option<CursorSnapshot> {
         self.cursor
             .filter(|cursor| cursor.visible && usize::from(cursor.row) == index)
     }
 
-    /// Paints one row's grounds and glyphs, adding what is drawn over them to
-    /// `overlay`.
-    #[allow(clippy::too_many_arguments)]
-    fn paint_row(
+    /// Paints any block-element or box-drawing geometry cells on rows flagged
+    /// during retained grid sync.
+    fn paint_geometry_cells(
         &self,
-        index: usize,
-        cells: &Arc<Vec<PositionedCell>>,
         bounds: Bounds<Pixels>,
         scale: f32,
-        shapes: &mut ShapeCache,
-        overlay: &mut Overlay,
+        row_has_geometry: &[bool],
         window: &mut Window,
-        cx: &mut App,
     ) {
-        #[cfg(test)]
-        PAINTED_ROWS.with(|count| count.set(count.get() + 1));
         let edge = |column: Col| column_edge(bounds.origin.x, self.cell_width, column, scale);
         let row_edge = |row: Row| row_edge(bounds.origin.y, self.cell_height, row, scale);
-        let top = row_edge(Row(index));
-        let bottom = row_edge(Row(index + 1));
-
-        // Resolving colors twice avoids allocating scratch storage for every ephemeral element.
-        let resolved = self.resolve_row(index, cells);
-
-        // The ground first, for the whole row, so that a glyph is never
-        // covered by the cell painted after it.
-        let mut run: Option<Run> = None;
-        let flush = |run: Option<Run>, window: &mut Window| {
-            let Some(run) = run else { return };
-            window.paint_quad(fill(
-                Bounds::from_corners(
-                    point(edge(Col(run.start)).pixels(), top.pixels()),
-                    point(edge(Col(run.end)).pixels(), bottom.pixels()),
-                ),
-                run.color,
-            ));
-        };
-        for (cell, drawn) in cells.iter().zip(resolved.clone()) {
-            let span = cell.span();
-            let (start, end) = (span.start, span.end);
-            match drawn.background {
-                Some(color) => match run.take() {
-                    // Neighbours in the same colour become one quad, which
-                    // is both fewer quads and one less edge to get wrong:
-                    // the seam this element exists to remove cannot happen
-                    // where there is no boundary.
-                    Some(open) if open.end == start && open.color == color => {
-                        run = Some(Run {
-                            start: open.start,
-                            end,
-                            color,
-                        });
-                    }
-                    other => {
-                        flush(other, window);
-                        run = Some(Run { start, end, color });
-                    }
-                },
-                None => {
-                    flush(run.take(), window);
+        for (index, cells) in self.rows.iter().enumerate() {
+            if !row_has_geometry.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let top = row_edge(Row(index));
+            let bottom = row_edge(Row(index + 1));
+            for (cell, drawn) in cells.iter().zip(self.resolve_row(index, cells)) {
+                let kind = glyph_kind(cell);
+                if !matches!(kind, GlyphKind::Block(_) | GlyphKind::Box(_)) {
+                    continue;
                 }
-            }
-        }
-        flush(run.take(), window);
-
-        if self.pass == RowPass::Background {
-            return;
-        }
-
-        for (column, (cell, drawn)) in cells.iter().zip(resolved).enumerate() {
-            let span = cell.span();
-            let bounds = CellBounds {
-                left: edge(Col(span.start)),
-                right: edge(Col(span.end)),
-                top,
-                bottom,
-            };
-            let target = GlyphTarget {
-                row: index,
-                cells,
-                column,
-                shapes: &mut *shapes,
-            };
-            self.paint_glyph(target, &drawn, bounds, scale, window, cx);
-            if drawn.underline.is_some() || drawn.strikethrough.is_some() {
-                overlay
-                    .decorations
-                    .push((cell.clone(), drawn.clone(), bounds));
-            }
-            if drawn.cursor.is_some() {
-                overlay.cursor = Some((drawn, bounds));
+                let span = cell.span();
+                let cell_bounds = CellBounds {
+                    left: edge(Col(span.start)),
+                    right: edge(Col(span.end)),
+                    top,
+                    bottom,
+                };
+                match kind {
+                    GlyphKind::Block(shape) => {
+                        self.paint_block(shape, &drawn, cell_bounds, scale, window);
+                    }
+                    GlyphKind::Box(glyph) => {
+                        self.paint_box(glyph, &drawn, cell_bounds, scale, window);
+                    }
+                    GlyphKind::Blank | GlyphKind::Text => {}
+                }
             }
         }
     }
@@ -1777,146 +2154,6 @@ pub(crate) fn glyph_kind(cell: &PositionedCell) -> GlyphKind {
 }
 
 impl GridPaint {
-    /// Draws one cell's text on its own pixel, clipped to its own column.
-    fn paint_glyph(
-        &self,
-        target: GlyphTarget<'_>,
-        drawn: &Drawn,
-        bounds: CellBounds,
-        scale: f32,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let cell = &target.cells[target.column];
-        match glyph_kind(cell) {
-            GlyphKind::Blank => return,
-            GlyphKind::Block(shape) => {
-                return self.paint_block(shape, drawn, bounds, scale, window);
-            }
-            GlyphKind::Box(glyph) => return self.paint_box(glyph, drawn, bounds, scale, window),
-            GlyphKind::Text => {}
-        }
-
-        // Shaped once for the colour it is drawn in and kept with its row: a
-        // frame that changes nothing about this cell reuses the shape, so an
-        // idle or blinking pane asks the text system for nothing.
-        let line = target.shapes.shaped(
-            target.row,
-            target.cells,
-            target.column,
-            drawn.foreground,
-            || {
-                #[cfg(test)]
-                SHAPED_CELLS.with(|count| count.set(count.get() + 1));
-                let run = TextRun {
-                    len: cell.text.len(),
-                    font: terminal_font(&self.font_family, cell.style.bold, cell.style.italic),
-                    color: drawn.foreground.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let font_size = if cell.hovered_link {
-                    self.font_size + px(1.0)
-                } else {
-                    self.font_size
-                };
-                // The text system takes its own string type. Making it here,
-                // only when the pool has no shape for this cell, keeps the copy
-                // off the layout and frame paths.
-                window.text_system().shape_line(
-                    SharedString::new(cell.text.as_str()),
-                    font_size,
-                    &[run],
-                    None,
-                )
-            },
-        );
-
-        // The origin is the cell's snapped corner, the same one its background
-        // and its neighbours use. The text system rasterises a glyph at one of
-        // four subpixel offsets, so a column whose position lands on a
-        // different fraction in each of five cells gets a differently
-        // rasterised glyph in each — and a rule or a block, which is meant to
-        // meet the one beside it, joins imperfectly wherever the two chosen
-        // offsets disagree. Every cell starting on a whole device pixel gets
-        // the same rasterisation of the same character, and a run of them is
-        // continuous. The cell *width* is still the font's own 8.4, so the
-        // columns do not drift: only where each one starts is rounded, by less
-        // than half a device pixel.
-        let origin = point(bounds.left.pixels(), bounds.top.pixels());
-
-        // Every cell is clipped to its own column, not only the ones holding a
-        // glyph too wide for it. A character that fills its cell — a rule, a
-        // block — carries ink a little past its own advance so that a run of
-        // them joins up; two neighbours both painting that overlap composite to
-        // something brighter than either, and a bead appears at every join.
-        //
-        // The bounds are the snapped ones, so the mask follows the glyph rather
-        // than cutting across it, and two neighbouring masks divide the pixels
-        // between them exactly.
-        let mask = ContentMask {
-            bounds: Bounds::from_corners(
-                point(bounds.left.pixels(), bounds.top.pixels()),
-                point(bounds.right.pixels(), bounds.bottom.pixels()),
-            ),
-        };
-        window.with_content_mask(Some(mask), |window| {
-            line.paint(origin, self.cell_height, window, cx).ok();
-        });
-    }
-
-    fn paint_decorations(
-        &self,
-        cell: &PositionedCell,
-        drawn: &Drawn,
-        bounds: CellBounds,
-        metrics: &mut DecorationMetricsCache,
-        window: &mut Window,
-    ) {
-        if drawn.underline.is_none() && drawn.strikethrough.is_none() {
-            return;
-        }
-        let slot = decoration_slot(cell.style.bold, cell.style.italic, cell.hovered_link);
-        let DecorationMetrics {
-            baseline,
-            descent,
-            ascent,
-        } = *metrics[slot].get_or_insert_with(|| {
-            // Decorations span the cell even when its glyph has no ink or uses geometry.
-            let font = terminal_font(&self.font_family, cell.style.bold, cell.style.italic);
-            let font_size = self.font_size + if cell.hovered_link { px(1.0) } else { px(0.0) };
-            let text = window.text_system();
-            let font_id = text.resolve_font(&font);
-            DecorationMetrics {
-                baseline: text.baseline_offset(font_id, font_size, self.cell_height),
-                descent: text.descent(font_id, font_size),
-                ascent: text.ascent(font_id, font_size),
-            }
-        });
-        let left = bounds.left.pixels();
-        let top = bounds.top.pixels();
-        let width = bounds.right.pixels() - left;
-        let mask = ContentMask {
-            bounds: Bounds::from_corners(
-                point(left, top),
-                point(bounds.right.pixels(), bounds.bottom.pixels()),
-            ),
-        };
-        window.with_content_mask(Some(mask), |window| {
-            if let Some(style) = drawn.underline.as_ref() {
-                window.paint_underline(point(left, top + baseline + descent * 0.618), width, style);
-            }
-            if let Some(style) = drawn.strikethrough.as_ref() {
-                window.paint_strikethrough(
-                    point(left, top + (ascent * 0.5 + baseline) * 0.5),
-                    width,
-                    style,
-                );
-            }
-        });
-    }
-
     /// Fills a Block Elements character as rectangles.
     fn paint_block(
         &self,
@@ -1987,64 +2224,6 @@ impl GridPaint {
             }
             window.paint_path(path, color);
         });
-    }
-
-    /// Draws the mark a non-block cursor leaves on the cell it sits on.
-    ///
-    /// A block is not drawn here: it is the cell's background, painted with the
-    /// rest of the row. Everything else goes over the glyph, which is what
-    /// makes a bar between two characters visible at all.
-    fn paint_cursor(&self, drawn: &Drawn, bounds: CellBounds, scale: f32, window: &mut Window) {
-        let Some(cursor) = drawn.cursor else { return };
-        let CellBounds {
-            left,
-            right,
-            top,
-            bottom,
-        } = bounds;
-        let (left, right, top, bottom) =
-            (left.pixels(), right.pixels(), top.pixels(), bottom.pixels());
-        // At least one logical pixel: a stroke that rounds to nothing is a
-        // cursor nobody can find.
-        let stroke = |extent: Pixels| px((f32::from(extent) * CURSOR_STROKE).max(1.0));
-
-        let quad = match cursor.style {
-            CursorStyle::Block => return,
-            CursorStyle::Bar => fill(
-                Bounds::from_corners(
-                    point(left, top),
-                    point(
-                        snap(
-                            px(f32::from(left) + f32::from(stroke(self.cell_width))),
-                            scale,
-                        ),
-                        bottom,
-                    ),
-                ),
-                drawn.cursor_paint,
-            ),
-            CursorStyle::Underline => fill(
-                Bounds::from_corners(
-                    point(
-                        left,
-                        snap(
-                            px(f32::from(bottom) - f32::from(stroke(self.stroke_height))),
-                            scale,
-                        ),
-                    ),
-                    point(right, bottom),
-                ),
-                drawn.cursor_paint,
-            ),
-            // An outline: the shape a terminal shows for an unfocused cursor,
-            // and the one DECSCUSR cannot ask for.
-            CursorStyle::BlockHollow => outline(
-                Bounds::from_corners(point(left, top), point(right, bottom)),
-                drawn.cursor_paint,
-                sprite_ui::BorderStyle::Solid,
-            ),
-        };
-        window.paint_quad(quad);
     }
 }
 

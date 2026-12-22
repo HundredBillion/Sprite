@@ -75,6 +75,18 @@ pub(crate) type ModifiersChangedListener =
     Rc<RefCell<dyn FnMut(&ModifiersChangedEvent, DispatchPhase, &mut Window, &mut App)>>;
 pub(crate) type FrameFocusCallback = Rc<RefCell<dyn FnMut(&mut Window, &mut App)>>;
 
+/// A glyph rasterized directly into a [`Window`]'s GPU glyph atlas, along with its
+/// device-pixel bearing offset relative to the line's `(0, 0)` origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RasterizedGlyph {
+    /// Atlas tile allocated in the window's monochrome or polychrome glyph atlas.
+    pub tile: AtlasTile,
+    /// Glyph origin in device pixels relative to the line's `(0, 0)` origin.
+    pub device_offset: Point<f32>,
+    /// `true` if rasterized into the polychrome (color emoji) atlas.
+    pub polychrome: bool,
+}
+
 /// Type-erased pointer listener registered for a hitbox or window.
 #[derive(Clone)]
 pub(crate) enum AnyMouseListener {
@@ -1939,6 +1951,44 @@ impl Window {
         Some((tile, raster_bounds))
     }
 
+    /// Rasterizes every visible glyph in `line` directly into this window's GPU glyph
+    /// atlas without inserting any scene primitives, returning each glyph's [`AtlasTile`]
+    /// and device-pixel offset relative to the line's `(0, 0)` origin.
+    pub fn rasterize_shaped_line_glyphs(
+        &mut self,
+        line: &crate::platform::ShapedLine,
+        line_height: Pixels,
+    ) -> Vec<RasterizedGlyph> {
+        let layout = &line.layout;
+        let scale = self.scale_factor();
+        let padding_top = ((line_height.0 - layout.ascent.0 - layout.descent.0) * 0.5).max(0.0);
+        let mut out = Vec::new();
+        for run in &layout.runs {
+            for glyph in &run.glyphs {
+                let params = RenderGlyphParams {
+                    font_id: run.font_id,
+                    glyph_id: glyph.id,
+                    font_size: layout.font_size,
+                    subpixel_variant: point(0, 0),
+                    scale_factor: scale,
+                    is_emoji: glyph.is_emoji,
+                };
+                if let Some((tile, raster_bounds)) = self.get_or_rasterize_glyph(&params) {
+                    let baseline_y = padding_top + layout.ascent.0 + glyph.position.y.0;
+                    let dev_x =
+                        (glyph.position.x.0 * scale).round() + raster_bounds.origin.x.0 as f32;
+                    let dev_y = (baseline_y * scale).round() + raster_bounds.origin.y.0 as f32;
+                    out.push(RasterizedGlyph {
+                        tile,
+                        device_offset: point(dev_x, dev_y),
+                        polychrome: glyph.is_emoji,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Paints a monochrome glyph tile tinted by `color`.
     pub fn paint_glyph(&mut self, bounds: Bounds<Pixels>, tile: AtlasTile, color: Hsla) {
         let scale = self.scale_factor;
@@ -2036,10 +2086,12 @@ impl Window {
         placements: Vec<TexturePlacementRef>,
     ) {
         self.paint_surface_with_details(
+            crate::id::GridId::INVALID,
             bounds,
             size(px(8.0), px(16.0)),
             row_slots,
             cells,
+            Vec::new(),
             Vec::new(),
             decorations,
             placements,
@@ -2049,10 +2101,12 @@ impl Window {
     #[allow(clippy::too_many_arguments)]
     fn paint_surface_with_details(
         &mut self,
+        grid_id: crate::id::GridId,
         bounds: Bounds<Pixels>,
         cell_size: Size<Pixels>,
         row_slots: Vec<u32>,
         cells: Vec<GridCellInstance>,
+        slot_generations: Vec<u64>,
         overflow_glyphs: Vec<crate::retained::OverflowGlyph>,
         decorations: Vec<GridDecorationInstance>,
         placements: Vec<TexturePlacementRef>,
@@ -2060,11 +2114,13 @@ impl Window {
         let scale = self.scale_factor;
         self.next_frame.scene.insert_primitive(PaintSurface {
             order: 0,
+            grid_id,
             bounds: bounds.scale(scale),
             content_mask: self.content_mask().scale(scale),
             cell_size: cell_size.scale(scale),
             row_slots,
             cells,
+            slot_generations,
             overflow_glyphs,
             decorations,
             placements,
@@ -2109,10 +2165,12 @@ impl Window {
         }
 
         self.paint_surface_with_details(
+            grid.id(),
             surface_bounds,
             grid.cell_size(),
             grid.row_slots().to_vec(),
             grid.cells().to_vec(),
+            grid.slot_generations().to_vec(),
             grid.overflow_glyphs(),
             grid.decorations().to_vec(),
             placement_refs,

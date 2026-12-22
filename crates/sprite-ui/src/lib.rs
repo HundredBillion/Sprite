@@ -122,7 +122,7 @@ pub use widgets::{
     UniformListScrollHandle, UniformListScrollState, VirtualList, VirtualListScrollHandle,
     WrapBoundary, WrappedLine, WrappedLineLayout, canvas, div, img, uniform_list, virtual_list,
 };
-pub use window::{PrepaintIndex, PrepaintRange, Window};
+pub use window::{PrepaintIndex, PrepaintRange, RasterizedGlyph, Window};
 
 /// Commonly used traits and core types for convenient glob imports.
 pub mod prelude {
