@@ -1925,8 +1925,10 @@ impl TextBackend for NoopTextBackend {
         #[cfg(any(test, feature = "test-support"))]
         if test_glyphs_inked() {
             let px_size = (params.font_size.0 * params.scale_factor).ceil().max(1.0) as i32;
+            let descent = (px_size / 4).max(1);
+            let ascent = px_size - descent;
             return Ok(Bounds::new(
-                point(DevicePixels(0), DevicePixels(0)),
+                point(DevicePixels(0), DevicePixels(-ascent)),
                 size(DevicePixels(px_size), DevicePixels(px_size)),
             ));
         }

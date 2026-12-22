@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::hash::Hash;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use etagere::{AllocId, AtlasAllocator, size2};
 use rustc_hash::FxHashMap;
@@ -112,6 +114,7 @@ where
     eviction_count: u64,
     dealloc_count: u64,
     completed_frame: u64,
+    completed_frame_source: Option<Arc<AtomicU64>>,
 }
 
 impl<K> BoundedAtlas<K>
@@ -145,7 +148,22 @@ where
             eviction_count: 0,
             dealloc_count: 0,
             completed_frame: 0,
+            completed_frame_source: None,
         }
+    }
+
+    /// Wires an external GPU completion frame counter so [`BoundedAtlas`] can consult
+    /// the real GPU fence automatically during slot allocation under cap pressure.
+    pub fn set_completed_frame_source(&mut self, source: Arc<AtomicU64>) {
+        self.completed_frame_source = Some(source);
+    }
+
+    fn effective_completed_frame(&mut self) -> u64 {
+        if let Some(source) = &self.completed_frame_source {
+            let observed = source.load(Ordering::Acquire);
+            self.completed_frame = self.completed_frame.max(observed);
+        }
+        self.completed_frame
     }
 
     /// Returns the texture format kind (`Monochrome` or `Polychrome`).
@@ -407,9 +425,9 @@ where
         }
 
         // 3. Under 64 MiB cap pressure: reclaim any previously retired tiles past the real GPU fence,
-        //    then evict and immediately reclaim LRU tiles whose `last_used_frame <= self.completed_frame`.
+        //    then evict and immediately reclaim LRU tiles whose `last_used_frame <= safe_reclaim_frame`.
         //    Never advance `self.completed_frame` past actual GPU completion or evict in-flight tiles.
-        let safe_reclaim_frame = self.completed_frame;
+        let safe_reclaim_frame = self.effective_completed_frame();
         if self.reclaim_retired(safe_reclaim_frame) > 0 {
             for (idx, page) in self.pages.iter_mut().enumerate() {
                 if let Some(alloc) = page.allocator.allocate(req_size)
@@ -1384,5 +1402,43 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_ne!(r1, r2);
         assert_eq!(set.cell_cache.font_size_and_scale(), (14.0, 2.0));
+    }
+
+    #[test]
+    fn bounded_atlas_consults_completed_frame_source_atomic_under_cap_pressure() {
+        let gpu_fence = Arc::new(AtomicU64::new(0));
+        let mut atlas = MonochromeAtlas::<u32>::with_page_size_and_cap(32, 32 * 32);
+        atlas
+            .inner_mut()
+            .set_completed_frame_source(Arc::clone(&gpu_fence));
+
+        let full_tile = size(DevicePixels(32), DevicePixels(32));
+        let pixels = vec![0xAA_u8; 32 * 32];
+        assert!(
+            atlas
+                .inner_mut()
+                .insert_with_pixels(1, 5, full_tile, &pixels)
+                .is_ok()
+        );
+
+        // With GPU fence still at 4 (< 5), tile 1 is in-flight and cannot be evicted.
+        gpu_fence.store(4, Ordering::Release);
+        assert!(
+            atlas
+                .inner_mut()
+                .insert_with_pixels(2, 6, full_tile, &pixels)
+                .is_err()
+        );
+
+        // Once GPU fence advances to 5, allocate_slot consults the atomic automatically and reclaims.
+        gpu_fence.store(5, Ordering::Release);
+        assert!(
+            atlas
+                .inner_mut()
+                .insert_with_pixels(2, 6, full_tile, &pixels)
+                .is_ok()
+        );
+        assert_eq!(atlas.inner().eviction_count(), 1);
+        assert_eq!(atlas.inner().dealloc_count(), 1);
     }
 }

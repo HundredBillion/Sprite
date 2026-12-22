@@ -7,9 +7,8 @@ use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSClearLineFunctionKey, NSDeleteFunctionKey, NSDownArrowFunctionKey, NSEndFunctionKey, NSEvent,
     NSEventModifierFlags, NSEventPhase, NSF1FunctionKey, NSF35FunctionKey, NSHelpFunctionKey,
-    NSHomeFunctionKey, NSInsertFunctionKey, NSLeftArrowFunctionKey, NSModeSwitchFunctionKey,
-    NSPageDownFunctionKey, NSPageUpFunctionKey, NSRightArrowFunctionKey, NSUpArrowFunctionKey,
-    NSView, NSWindow,
+    NSHomeFunctionKey, NSInsertFunctionKey, NSLeftArrowFunctionKey, NSPageDownFunctionKey,
+    NSPageUpFunctionKey, NSRightArrowFunctionKey, NSUpArrowFunctionKey, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSAttributedString, NSInteger, NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString,
@@ -19,7 +18,7 @@ use objc2_foundation::{
 use crate::geometry::{Pixels, Point, point, px};
 use crate::input::{
     Capslock, Keystroke, Modifiers, MouseButton, NavigationDirection, PlatformInputHandler,
-    ScrollDelta, TouchPhase, checked_utf16_range,
+    RawKeyInput, ScrollDelta, TouchPhase, checked_utf16_range, normalize_keystroke,
 };
 
 /// Translates `NSEventModifierFlags` into [`Modifiers`].
@@ -40,37 +39,106 @@ pub(crate) fn parse_capslock(flags: NSEventModifierFlags) -> Capslock {
     }
 }
 
-fn map_special_key(code: u32) -> Option<String> {
+const FUNCTION_KEY_NAMES: [&str; 35] = [
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15",
+    "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25", "f26", "f27", "f28",
+    "f29", "f30", "f31", "f32", "f33", "f34", "f35",
+];
+
+fn map_macos_keycode(key_code: u16) -> Option<&'static str> {
+    match key_code {
+        36 | 76 => Some("enter"),
+        48 => Some("tab"),
+        49 => Some("space"),
+        51 => Some("backspace"),
+        53 => Some("escape"),
+        71 => Some("clear"),
+        114 => Some("insert"),
+        115 => Some("home"),
+        116 => Some("pageup"),
+        117 => Some("delete"),
+        119 => Some("end"),
+        121 => Some("pagedown"),
+        123 => Some("left"),
+        124 => Some("right"),
+        125 => Some("down"),
+        126 => Some("up"),
+        122 => Some("f1"),
+        120 => Some("f2"),
+        99 => Some("f3"),
+        118 => Some("f4"),
+        96 => Some("f5"),
+        97 => Some("f6"),
+        98 => Some("f7"),
+        100 => Some("f8"),
+        101 => Some("f9"),
+        109 => Some("f10"),
+        103 => Some("f11"),
+        111 => Some("f12"),
+        _ => None,
+    }
+}
+
+fn is_macos_function_keycode(key_code: u16) -> bool {
+    matches!(
+        key_code,
+        71 | 114
+            | 115
+            | 116
+            | 117
+            | 119
+            | 121
+            | 123
+            | 124
+            | 125
+            | 126
+            | 122
+            | 120
+            | 99
+            | 118
+            | 96
+            | 97
+            | 98
+            | 100
+            | 101
+            | 109
+            | 103
+            | 111
+    )
+}
+
+fn map_special_key(code: u32) -> Option<&'static str> {
     match code {
-        0x20 => Some("space".to_owned()),
-        0x09 | 0x19 => Some("tab".to_owned()),
-        0x0D | 0x0A | 0x03 => Some("enter".to_owned()),
-        0x08 | 0x7F => Some("backspace".to_owned()),
-        0x1B => Some("escape".to_owned()),
-        0x1E => Some("up".to_owned()),
-        0x1F => Some("down".to_owned()),
-        0x1C => Some("left".to_owned()),
-        0x1D => Some("right".to_owned()),
-        x if x == NSUpArrowFunctionKey => Some("up".to_owned()),
-        x if x == NSDownArrowFunctionKey => Some("down".to_owned()),
-        x if x == NSLeftArrowFunctionKey => Some("left".to_owned()),
-        x if x == NSRightArrowFunctionKey => Some("right".to_owned()),
-        x if (NSF1FunctionKey..=NSF35FunctionKey).contains(&x) => {
-            Some(format!("f{}", (x - NSF1FunctionKey) + 1))
-        }
-        x if x == NSDeleteFunctionKey => Some("delete".to_owned()),
-        x if x == NSHomeFunctionKey => Some("home".to_owned()),
-        x if x == NSEndFunctionKey => Some("end".to_owned()),
-        x if x == NSPageUpFunctionKey => Some("pageup".to_owned()),
-        x if x == NSPageDownFunctionKey => Some("pagedown".to_owned()),
-        x if x == NSInsertFunctionKey || x == NSHelpFunctionKey => Some("insert".to_owned()),
-        x if x == NSClearLineFunctionKey => Some("clear".to_owned()),
+        0x20 => Some("space"),
+        0x09 | 0x19 => Some("tab"),
+        0x0D | 0x0A | 0x03 => Some("enter"),
+        0x08 | 0x7F => Some("backspace"),
+        0x1B => Some("escape"),
+        0x1E => Some("up"),
+        0x1F => Some("down"),
+        0x1C => Some("left"),
+        0x1D => Some("right"),
+        x if x == NSUpArrowFunctionKey => Some("up"),
+        x if x == NSDownArrowFunctionKey => Some("down"),
+        x if x == NSLeftArrowFunctionKey => Some("left"),
+        x if x == NSRightArrowFunctionKey => Some("right"),
+        x if (NSF1FunctionKey..=NSF35FunctionKey).contains(&x) => FUNCTION_KEY_NAMES
+            .get((x - NSF1FunctionKey) as usize)
+            .copied(),
+        x if x == NSDeleteFunctionKey => Some("delete"),
+        x if x == NSHomeFunctionKey => Some("home"),
+        x if x == NSEndFunctionKey => Some("end"),
+        x if x == NSPageUpFunctionKey => Some("pageup"),
+        x if x == NSPageDownFunctionKey => Some("pagedown"),
+        x if x == NSInsertFunctionKey || x == NSHelpFunctionKey => Some("insert"),
+        x if x == NSClearLineFunctionKey => Some("clear"),
         _ => None,
     }
 }
 
 /// Translates an AppKit key event into a `sprite-ui` [`Keystroke`].
 pub(crate) fn parse_keystroke(event: &NSEvent) -> Keystroke {
+    let key_code = event.keyCode();
     let flags = event.modifierFlags();
     let ignoring_modifiers = event
         .charactersIgnoringModifiers()
@@ -96,6 +164,7 @@ pub(crate) fn parse_keystroke(event: &NSEvent) -> Keystroke {
         .charactersByApplyingModifiers(printable_flags)
         .map(|s| s.to_string());
     parse_keystroke_parts(
+        Some(key_code),
         flags,
         ignoring_modifiers,
         unmodified,
@@ -106,6 +175,7 @@ pub(crate) fn parse_keystroke(event: &NSEvent) -> Keystroke {
 }
 
 fn parse_keystroke_parts(
+    key_code: Option<u16>,
     flags: NSEventModifierFlags,
     ignoring_modifiers: String,
     unmodified: String,
@@ -122,64 +192,25 @@ fn parse_keystroke_parts(
         .or_else(|| characters.chars().next())
         .map(u32::from);
 
-    if let Some(code) = first_code
-        && ((NSUpArrowFunctionKey..=NSModeSwitchFunctionKey).contains(&code)
-            || (0x1C..=0x1F).contains(&code))
+    if key_code.is_some_and(is_macos_function_keycode)
+        || first_code
+            .is_some_and(|code| (0x1C..=0x1F).contains(&code) || (0xF700..=0xF8FF).contains(&code))
     {
         modifiers.function = false;
     }
 
-    if let Some(code) = first_code
-        && let Some(special) = map_special_key(code)
-    {
-        let key_char = if code == 0x20 && !modifiers.control && !modifiers.platform {
-            Some(" ".to_owned())
-        } else {
-            None
-        };
-        return Keystroke {
-            modifiers,
-            key: special,
-            key_char,
-        };
-    }
+    let named_key = key_code
+        .and_then(map_macos_keycode)
+        .or_else(|| first_code.and_then(map_special_key));
 
-    let is_caseless_shifted = modifiers.control
-        && modifiers.shift
-        && !with_shift.is_empty()
-        && with_shift != unmodified
-        && !unmodified.chars().any(char::is_alphabetic);
-    let mut key = if is_caseless_shifted {
-        modifiers.shift = false;
-        with_shift
-    } else if !unmodified.is_empty() {
-        unmodified
-    } else {
-        characters
-    };
-
-    if key.len() == 1 && key.is_ascii() {
-        key = key.to_ascii_lowercase();
-    }
-
-    let key_char = if !modifiers.control && !modifiers.platform {
-        printable.filter(|s| {
-            !s.is_empty()
-                && !s.chars().any(|c| {
-                    c.is_control()
-                        || (u32::from(c) >= NSUpArrowFunctionKey
-                            && u32::from(c) <= NSModeSwitchFunctionKey)
-                })
-        })
-    } else {
-        None
-    };
-
-    Keystroke {
+    normalize_keystroke(RawKeyInput {
         modifiers,
-        key,
-        key_char,
-    }
+        named_key,
+        unmodified: &unmodified,
+        with_shift: &with_shift,
+        characters: &characters,
+        printable: printable.as_deref(),
+    })
 }
 
 /// Converts an AppKit `NSEvent::buttonNumber` to a [`MouseButton`].
@@ -352,28 +383,66 @@ mod tests {
     }
 
     #[test]
+    fn macos_keycode_table_covers_special_nav_and_function_keys() {
+        let cases = [
+            (36, "enter"),
+            (76, "enter"),
+            (48, "tab"),
+            (49, "space"),
+            (51, "backspace"),
+            (53, "escape"),
+            (71, "clear"),
+            (114, "insert"),
+            (115, "home"),
+            (116, "pageup"),
+            (117, "delete"),
+            (119, "end"),
+            (121, "pagedown"),
+            (123, "left"),
+            (124, "right"),
+            (125, "down"),
+            (126, "up"),
+            (122, "f1"),
+            (120, "f2"),
+            (99, "f3"),
+            (118, "f4"),
+            (96, "f5"),
+            (97, "f6"),
+            (98, "f7"),
+            (100, "f8"),
+            (101, "f9"),
+            (109, "f10"),
+            (103, "f11"),
+            (111, "f12"),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(
+                map_macos_keycode(code),
+                Some(expected),
+                "keycode {code} should map to {expected}"
+            );
+        }
+        assert_eq!(map_macos_keycode(0), None);
+        assert_eq!(map_macos_keycode(17), None);
+    }
+
+    #[test]
     fn special_key_mapping_and_buttons() {
-        assert_eq!(map_special_key(0x20).as_deref(), Some("space"));
-        assert_eq!(map_special_key(0x09).as_deref(), Some("tab"));
-        assert_eq!(map_special_key(0x0D).as_deref(), Some("enter"));
-        assert_eq!(map_special_key(0x08).as_deref(), Some("backspace"));
-        assert_eq!(map_special_key(0x7F).as_deref(), Some("backspace"));
-        assert_eq!(map_special_key(0x1B).as_deref(), Some("escape"));
-        assert_eq!(map_special_key(0x1E).as_deref(), Some("up"));
-        assert_eq!(map_special_key(0x1F).as_deref(), Some("down"));
-        assert_eq!(map_special_key(0x1C).as_deref(), Some("left"));
-        assert_eq!(map_special_key(0x1D).as_deref(), Some("right"));
-        assert_eq!(map_special_key(NSUpArrowFunctionKey).as_deref(), Some("up"));
-        assert_eq!(map_special_key(NSF1FunctionKey).as_deref(), Some("f1"));
-        assert_eq!(map_special_key(NSF35FunctionKey).as_deref(), Some("f35"));
-        assert_eq!(
-            map_special_key(NSDeleteFunctionKey).as_deref(),
-            Some("delete")
-        );
-        assert_eq!(
-            map_special_key(NSHelpFunctionKey).as_deref(),
-            Some("insert")
-        );
+        assert_eq!(map_special_key(0x20), Some("space"));
+        assert_eq!(map_special_key(0x09), Some("tab"));
+        assert_eq!(map_special_key(0x0D), Some("enter"));
+        assert_eq!(map_special_key(0x08), Some("backspace"));
+        assert_eq!(map_special_key(0x7F), Some("backspace"));
+        assert_eq!(map_special_key(0x1B), Some("escape"));
+        assert_eq!(map_special_key(0x1E), Some("up"));
+        assert_eq!(map_special_key(0x1F), Some("down"));
+        assert_eq!(map_special_key(0x1C), Some("left"));
+        assert_eq!(map_special_key(0x1D), Some("right"));
+        assert_eq!(map_special_key(NSUpArrowFunctionKey), Some("up"));
+        assert_eq!(map_special_key(NSF1FunctionKey), Some("f1"));
+        assert_eq!(map_special_key(NSF35FunctionKey), Some("f35"));
+        assert_eq!(map_special_key(NSDeleteFunctionKey), Some("delete"));
+        assert_eq!(map_special_key(NSHelpFunctionKey), Some("insert"));
 
         assert_eq!(mouse_button_from_number(0), Some(MouseButton::Left));
         assert_eq!(mouse_button_from_number(1), Some(MouseButton::Right));
@@ -391,8 +460,40 @@ mod tests {
 
     #[test]
     fn parse_keystroke_handles_real_macos_arrows_backspace_and_shortcuts() {
-        // macOS arrow keys carry Function | NumericPad flags; `charactersIgnoringModifiers`
-        // returns 0xF700..=0xF703 while `charactersByApplyingModifiers(empty)` returns 0x1C..=0x1F.
+        // Hardware keycode-first: arrow & F-key keycodes resolve directly and clear `function`
+        // even when character strings are empty or non-standard.
+        let fn_flags = NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad;
+        for (keycode, expected) in [
+            (126, "up"),
+            (125, "down"),
+            (123, "left"),
+            (124, "right"),
+            (115, "home"),
+            (119, "end"),
+            (116, "pageup"),
+            (121, "pagedown"),
+            (117, "delete"),
+            (122, "f1"),
+            (111, "f12"),
+        ] {
+            let ks = parse_keystroke_parts(
+                Some(keycode),
+                fn_flags,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                None,
+            );
+            assert_eq!(ks.key, expected);
+            assert!(
+                !ks.modifiers.function,
+                "keycode {keycode} ({expected}) must clear function flag"
+            );
+            assert_eq!(ks.key_char, None);
+        }
+
+        // Character-code fallback when key_code is None: macOS arrow keys carry Function | NumericPad.
         let arrow_flags = NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad;
         for (ignoring, unmodified, expected) in [
             ("\u{f700}", "\u{1e}", "up"),
@@ -402,6 +503,7 @@ mod tests {
             ("", "\u{1e}", "up"),
         ] {
             let ks = parse_keystroke_parts(
+                None,
                 arrow_flags,
                 ignoring.to_owned(),
                 unmodified.to_owned(),
@@ -417,9 +519,22 @@ mod tests {
             assert_eq!(ks.key_char, None);
         }
 
-        // Backspace: macOS reports 0x08 from `charactersByApplyingModifiers(empty)` and 0x7F from `characters`.
+        // Backspace via hardware keycode 51 and via fallback characters.
+        let ks_bs_hw = parse_keystroke_parts(
+            Some(51),
+            NSEventModifierFlags::empty(),
+            "\u{7f}".to_owned(),
+            "\u{08}".to_owned(),
+            "\u{08}".to_owned(),
+            "\u{7f}".to_owned(),
+            Some("\u{08}".to_owned()),
+        );
+        assert_eq!(ks_bs_hw.key, "backspace");
+        assert_eq!(ks_bs_hw.key_char, None);
+
         for (ignoring, unmodified) in [("\u{7f}", "\u{08}"), ("", "\u{08}")] {
             let ks = parse_keystroke_parts(
+                None,
                 NSEventModifierFlags::empty(),
                 ignoring.to_owned(),
                 unmodified.to_owned(),
@@ -431,9 +546,50 @@ mod tests {
             assert_eq!(ks.key_char, None);
         }
 
+        // Space vs Ctrl+Space via hardware keycode 49.
+        let ks_space = parse_keystroke_parts(
+            Some(49),
+            NSEventModifierFlags::empty(),
+            " ".to_owned(),
+            " ".to_owned(),
+            " ".to_owned(),
+            " ".to_owned(),
+            Some(" ".to_owned()),
+        );
+        assert_eq!(ks_space.key, "space");
+        assert_eq!(ks_space.key_char.as_deref(), Some(" "));
+
+        let ks_ctrl_space = parse_keystroke_parts(
+            Some(49),
+            NSEventModifierFlags::Control,
+            " ".to_owned(),
+            " ".to_owned(),
+            " ".to_owned(),
+            "\0".to_owned(),
+            Some(" ".to_owned()),
+        );
+        assert_eq!(ks_ctrl_space.key, "space");
+        assert!(ks_ctrl_space.modifiers.control);
+        assert_eq!(ks_ctrl_space.key_char, None);
+
+        // Shift+Tab via hardware keycode 48 preserves shift.
+        let ks_shift_tab = parse_keystroke_parts(
+            Some(48),
+            NSEventModifierFlags::Shift,
+            "\u{19}".to_owned(),
+            "\t".to_owned(),
+            "\u{19}".to_owned(),
+            "\u{19}".to_owned(),
+            Some("\u{19}".to_owned()),
+        );
+        assert_eq!(ks_shift_tab.key, "tab");
+        assert!(ks_shift_tab.modifiers.shift);
+        assert_eq!(ks_shift_tab.key_char, None);
+
         // Ctrl+Shift+T preserves shift on ASCII letters (NewTab).
         let ctrl_shift = NSEventModifierFlags::Control | NSEventModifierFlags::Shift;
         let ks_cst = parse_keystroke_parts(
+            Some(17),
             ctrl_shift,
             "T".to_owned(),
             "t".to_owned(),
@@ -447,6 +603,7 @@ mod tests {
 
         // Ctrl+Shift+- clears shift and reports shifted punctuation "_" (FontSmaller).
         let ks_minus = parse_keystroke_parts(
+            Some(27),
             ctrl_shift,
             "_".to_owned(),
             "-".to_owned(),
@@ -460,6 +617,7 @@ mod tests {
 
         // Cmd+V produces platform=true, key="v".
         let ks_cv = parse_keystroke_parts(
+            Some(9),
             NSEventModifierFlags::Command,
             "v".to_owned(),
             "v".to_owned(),

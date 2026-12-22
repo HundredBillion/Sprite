@@ -1,7 +1,4 @@
-#include <metal_stdlib>
-#include <simd/simd.h>
-
-using namespace metal;
+#include "common.metal"
 
 // Exact 32-byte layout matching Rust #[repr(C)] GridCellInstance.
 struct GridCellInstance {
@@ -71,34 +68,6 @@ static inline float4 grid_unpack_rgba(uchar4 raw) {
     return float4(raw) / 255.0f;
 }
 
-static inline float grid_srgb_channel_to_linear(float c) {
-    c = clamp(c, 0.0f, 1.0f);
-    return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
-static inline float3 grid_srgb_to_linear(float3 color) {
-    return float3(
-        grid_srgb_channel_to_linear(color.r),
-        grid_srgb_channel_to_linear(color.g),
-        grid_srgb_channel_to_linear(color.b)
-    );
-}
-
-// Sprite v0.9.1 macOS text gamma and contrast correction curve.
-static inline float grid_apply_gamma_contrast(
-    float sample_alpha,
-    float3 rgb,
-    float enhanced_contrast_factor,
-    float4 g
-) {
-    float brightness = dot(rgb, float3(0.30f, 0.59f, 0.11f));
-    float enhanced = enhanced_contrast_factor * clamp(4.0f * (0.75f - brightness), 0.0f, 1.0f);
-    float contrasted = (sample_alpha * (enhanced + 1.0f)) / max(sample_alpha * enhanced + 1.0f, 1e-5f);
-    float b_adj = g.x * brightness + g.y;
-    float corr = b_adj * contrasted + (g.z * brightness + g.w);
-    return clamp(contrasted + contrasted * (1.0f - contrasted) * corr, 0.0f, 1.0f);
-}
-
 struct GridBgOut {
     float4 position [[position]];
     float4 color [[flat]];
@@ -163,7 +132,7 @@ vertex GridBgOut grid_bg_vertex(
 
     out.position = float4(ndc, 0.0f, 1.0f);
     float4 bg_srgb = grid_unpack_rgba(uchar4(cell.bg_rgba[0], cell.bg_rgba[1], cell.bg_rgba[2], cell.bg_rgba[3]));
-    out.color = float4(grid_srgb_to_linear(bg_srgb.rgb), bg_srgb.a);
+    out.color = float4(srgb_to_linear(bg_srgb.rgb) * bg_srgb.a, bg_srgb.a);
     out.valid = 1u;
     out.clip_distance[0] = pos.x - uniforms.clip[0];
     out.clip_distance[1] = (uniforms.clip[0] + c_size.x) - pos.x;
@@ -300,11 +269,7 @@ fragment float4 grid_fg_fragment(
             return float4(0.0f);
         }
         uint safe_page = min(in.atlas_page, uniforms.poly_atlas_pages - 1u);
-        float4 c = poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
-        if (c.a > 1e-4f) {
-            c.rgb /= c.a;
-        }
-        return c;
+        return poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
     }
 
     if (uniforms.mono_atlas_pages == 0u || in.atlas_page >= uniforms.mono_atlas_pages) {
@@ -318,13 +283,14 @@ fragment float4 grid_fg_fragment(
         uniforms.gamma_ratios[2],
         uniforms.gamma_ratios[3]
     );
-    float corrected_a = grid_apply_gamma_contrast(
+    float corrected_a = apply_gamma_contrast(
         raw_a,
         in.color.rgb,
         uniforms.grayscale_enhanced_contrast,
         g_ratios
     );
-    return float4(grid_srgb_to_linear(in.color.rgb), in.color.a * corrected_a);
+    float a = in.color.a * corrected_a;
+    return float4(srgb_to_linear(in.color.rgb) * a, a);
 }
 
 vertex GridFgOut grid_overflow_vertex(
@@ -470,7 +436,7 @@ vertex GridDecorationOut grid_decoration_vertex(
 
     out.position = float4(ndc, 0.0f, 1.0f);
     float4 deco_srgb = grid_unpack_rgba(uchar4(d.color_rgba[0], d.color_rgba[1], d.color_rgba[2], d.color_rgba[3]));
-    out.color = float4(grid_srgb_to_linear(deco_srgb.rgb), deco_srgb.a);
+    out.color = float4(srgb_to_linear(deco_srgb.rgb) * deco_srgb.a, deco_srgb.a);
     out.valid = 1u;
     out.clip_distance[0] = pos.x - uniforms.clip[0];
     out.clip_distance[1] = (uniforms.clip[0] + c_size.x) - pos.x;
@@ -511,7 +477,7 @@ fragment float4 grid_decoration_fragment(
         float dsine = cos(st.x * freq) * amp * freq;
         float dist_px = ((st.y - sine) / sqrt(1.0f + dsine * dsine)) * h;
         float alpha = clamp(0.5f - max(-(dist_px + half_t), dist_px - half_t), 0.0f, 1.0f);
-        return float4(in.color.rgb, in.color.a * alpha);
+        return in.color * alpha;
     } else if (d.kind == 3u) {
         // Dotted underline.
         float period = max(2.0f, h * 2.0f);

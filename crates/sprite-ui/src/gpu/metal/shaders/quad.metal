@@ -1,7 +1,4 @@
-#include <metal_stdlib>
-#include <simd/simd.h>
-
-using namespace metal;
+#include "common.metal"
 
 struct MetalQuadUniforms {
     float viewport_width;
@@ -46,83 +43,6 @@ static inline float2 quad_unit_vertex(uint vid) {
     }
 }
 
-static inline float4 quad_hsla_to_rgba(float h_in, float s_in, float l_in, float a_in) {
-    float h = fmod(max(h_in, 0.0f), 1.0f) * 6.0f;
-    float s = clamp(s_in, 0.0f, 1.0f);
-    float l = clamp(l_in, 0.0f, 1.0f);
-    float a = clamp(a_in, 0.0f, 1.0f);
-
-    float c = (1.0f - fabs(2.0f * l - 1.0f)) * s;
-    float x = c * (1.0f - fabs(fmod(h, 2.0f) - 1.0f));
-    float m = l - c * 0.5f;
-
-    float r = 0.0f;
-    float g = 0.0f;
-    float b = 0.0f;
-    if (h >= 0.0f && h < 1.0f) {
-        r = c; g = x;
-    } else if (h >= 1.0f && h < 2.0f) {
-        r = x; g = c;
-    } else if (h >= 2.0f && h < 3.0f) {
-        g = c; b = x;
-    } else if (h >= 3.0f && h < 4.0f) {
-        g = x; b = c;
-    } else if (h >= 4.0f && h < 5.0f) {
-        r = x; b = c;
-    } else {
-        r = c; b = x;
-    }
-    return float4(r + m, g + m, b + m, a);
-}
-
-static inline float quad_srgb_channel_to_linear(float c) {
-    c = clamp(c, 0.0f, 1.0f);
-    return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
-static inline float3 quad_srgb_to_linear(float3 color) {
-    return float3(
-        quad_srgb_channel_to_linear(color.r),
-        quad_srgb_channel_to_linear(color.g),
-        quad_srgb_channel_to_linear(color.b)
-    );
-}
-
-static inline float4 quad_srgb_to_oklab(float4 color) {
-    float3 lin = quad_srgb_to_linear(color.rgb);
-    float l = 0.4122214708f * lin.r + 0.5363325363f * lin.g + 0.0514459929f * lin.b;
-    float m = 0.2119034982f * lin.r + 0.6806995451f * lin.g + 0.1073969566f * lin.b;
-    float s = 0.0883024619f * lin.r + 0.2817188376f * lin.g + 0.6299787005f * lin.b;
-
-    float l_ = pow(max(l, 0.0f), 1.0f / 3.0f);
-    float m_ = pow(max(m, 0.0f), 1.0f / 3.0f);
-    float s_ = pow(max(s, 0.0f), 1.0f / 3.0f);
-
-    return float4(
-        0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_,
-        1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_,
-        0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_,
-        color.a
-    );
-}
-
-static inline float4 quad_oklab_to_linear(float4 color) {
-    float l_ = color.r + 0.3963377774f * color.g + 0.2158037573f * color.b;
-    float m_ = color.r - 0.1055613458f * color.g - 0.0638541728f * color.b;
-    float s_ = color.r - 0.0894841775f * color.g - 1.2914855480f * color.b;
-
-    float l = l_ * l_ * l_;
-    float m = m_ * m_ * m_;
-    float s = s_ * s_ * s_;
-
-    float3 linear_rgb = float3(
-         4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s,
-        -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s,
-        -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s
-    );
-    return float4(max(linear_rgb, float3(0.0f)), color.a);
-}
-
 static inline float quad_pick_corner_radius(float2 center_to_point, float4 radii) {
     if (center_to_point.x < 0.0f) {
         return center_to_point.y < 0.0f ? radii.x : radii.w;
@@ -151,12 +71,7 @@ static inline float quad_quarter_ellipse_sdf(float2 pt, float2 radii) {
 }
 
 static inline float4 quad_over(float4 below, float4 above) {
-    float alpha = above.a + below.a * (1.0f - above.a);
-    if (alpha <= 1e-6f) {
-        return float4(0.0f);
-    }
-    float3 rgb = (above.rgb * above.a + below.rgb * below.a * (1.0f - above.a)) / alpha;
-    return float4(rgb, alpha);
+    return above + below * (1.0f - above.a);
 }
 
 struct QuadVertexOut {
@@ -218,15 +133,13 @@ vertex QuadVertexOut quad_vertex(
 
     out.position = float4(ndc, 0.0f, 1.0f);
     out.valid = 1u;
-    float4 border_rgba = quad_hsla_to_rgba(q.border_hsla[0], q.border_hsla[1], q.border_hsla[2], q.border_hsla[3]);
-    out.border_color = float4(quad_srgb_to_linear(border_rgba.rgb), border_rgba.a);
-    float4 solid_rgba = quad_hsla_to_rgba(q.solid_hsla[0], q.solid_hsla[1], q.solid_hsla[2], q.solid_hsla[3]);
-    out.solid_color = float4(quad_srgb_to_linear(solid_rgba.rgb), solid_rgba.a);
-    float4 c0 = quad_hsla_to_rgba(q.stop0_hsla[0], q.stop0_hsla[1], q.stop0_hsla[2], q.stop0_hsla[3]);
-    float4 c1 = quad_hsla_to_rgba(q.stop1_hsla[0], q.stop1_hsla[1], q.stop1_hsla[2], q.stop1_hsla[3]);
+    out.border_color = hsla_to_linear_premul(q.border_hsla[0], q.border_hsla[1], q.border_hsla[2], q.border_hsla[3]);
+    out.solid_color = hsla_to_linear_premul(q.solid_hsla[0], q.solid_hsla[1], q.solid_hsla[2], q.solid_hsla[3]);
+    float4 c0 = hsla_to_srgb(q.stop0_hsla[0], q.stop0_hsla[1], q.stop0_hsla[2], q.stop0_hsla[3]);
+    float4 c1 = hsla_to_srgb(q.stop1_hsla[0], q.stop1_hsla[1], q.stop1_hsla[2], q.stop1_hsla[3]);
     if (q.background_tag == 1u && q.color_space == 1u) {
-        c0 = quad_srgb_to_oklab(c0);
-        c1 = quad_srgb_to_oklab(c1);
+        c0 = srgb_to_oklab(c0);
+        c1 = srgb_to_oklab(c1);
     }
     out.stop0_color = c0;
     out.stop1_color = c1;
@@ -277,9 +190,10 @@ fragment float4 quad_fragment(
             t = clamp(t, 0.0f, 1.0f);
         }
         float4 mixed = mix(in.stop0_color, in.stop1_color, t);
-        bg = (q.color_space == 1u)
-            ? quad_oklab_to_linear(mixed)
-            : float4(quad_srgb_to_linear(mixed.rgb), mixed.a);
+        float4 bg_lin = (q.color_space == 1u)
+            ? oklab_to_linear(mixed)
+            : float4(srgb_to_linear(mixed.rgb), mixed.a);
+        bg = float4(bg_lin.rgb * bg_lin.a, bg_lin.a);
     } else if (q.background_tag == 2u) {
         float h_enc = max(q.gradient_angle, 1.0f);
         float pattern_w = max((h_enc / 65535.0f) / 255.0f, 1.0f);
@@ -293,7 +207,7 @@ fragment float4 quad_fragment(
         float rx = c * rel.x - s * rel.y;
         float pat = fmod(fabs(rx), period);
         float dist = min(pat, period - pat) - period * (pattern_w / pattern_h) * 0.5f;
-        bg.a *= clamp(0.5f - dist, 0.0f, 1.0f);
+        bg *= clamp(0.5f - dist, 0.0f, 1.0f);
     }
 
     float max_r = 0.5f * min(q_size.x, q_size.y);
@@ -350,20 +264,20 @@ fragment float4 quad_fragment(
             float bw = max(max(border.x, border.y), 1.0f);
             float t = fmod(in.position.x + in.position.y, bw * 3.0f);
             if (t > bw * 2.0f) {
-                bc.a = 0.0f;
+                bc = float4(0.0f);
             }
         }
         if (bc.a > 0.0f) {
             float2 d = float2(outer_sdf, border_sdf);
             float2 b_aa = clamp(0.5f - d, 0.0f, 1.0f);
-            bc.a *= b_aa.y;
+            bc *= b_aa.y;
             color = quad_over(color, bc);
-            return color * float4(1.0f, 1.0f, 1.0f, b_aa.x);
+            return color * b_aa.x;
         }
     }
 
     float outer_alpha = clamp(0.5f - outer_sdf, 0.0f, 1.0f);
-    return color * float4(1.0f, 1.0f, 1.0f, outer_alpha);
+    return color * outer_alpha;
 }
 
 struct UnderlineVertexOut {
@@ -416,8 +330,7 @@ vertex UnderlineVertexOut underline_vertex(
 
     out.position = float4(ndc, 0.0f, 1.0f);
     out.valid = 1u;
-    float4 u_rgba = quad_hsla_to_rgba(u.color_hsla[0], u.color_hsla[1], u.color_hsla[2], u.color_hsla[3]);
-    out.color = float4(quad_srgb_to_linear(u_rgba.rgb), u_rgba.a);
+    out.color = hsla_to_linear_premul(u.color_hsla[0], u.color_hsla[1], u.color_hsla[2], u.color_hsla[3]);
     out.clip_distance[0] = pos.x - u.clip[0];
     out.clip_distance[1] = (u.clip[0] + c_size.x) - pos.x;
     out.clip_distance[2] = pos.y - u.clip[1];
@@ -450,5 +363,5 @@ fragment float4 underline_fragment(
     float dist = (st.y - sine) / sqrt(1.0f + dsine * dsine);
     float dist_px = dist * h;
     float alpha = clamp(0.5f - max(-(dist_px + half_t), dist_px - half_t), 0.0f, 1.0f);
-    return float4(in.color.rgb, in.color.a * alpha);
+    return in.color * alpha;
 }

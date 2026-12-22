@@ -192,6 +192,7 @@ pub struct AtlasTextureId {
 
 /// A packed rectangle inside a glyph atlas page.
 #[repr(C)]
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AtlasTile {
     /// Atlas page containing this tile.
@@ -202,6 +203,23 @@ pub struct AtlasTile {
     pub padding: u32,
     /// Texel bounds inside the atlas texture.
     pub bounds: Bounds<DevicePixels>,
+}
+
+impl AtlasTile {
+    /// Creates a new [`AtlasTile`] descriptor.
+    pub const fn new(
+        texture_id: AtlasTextureId,
+        tile_id: u32,
+        padding: u32,
+        bounds: Bounds<DevicePixels>,
+    ) -> Self {
+        Self {
+            texture_id,
+            tile_id,
+            padding,
+            bounds,
+        }
+    }
 }
 
 /// Layer ordering for retained texture placements relative to terminal grid text.
@@ -347,6 +365,29 @@ impl VramBudget {
     }
 }
 
+/// Monotonic GPU frame sequence token tagging deferred [`RetirementRing`] entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FrameToken(pub u64);
+
+impl FrameToken {
+    /// Returns the raw monotonic frame sequence number.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for FrameToken {
+    fn from(frame: u64) -> Self {
+        Self(frame)
+    }
+}
+
+impl From<FrameToken> for u64 {
+    fn from(token: FrameToken) -> Self {
+        token.0
+    }
+}
+
 /// Entry waiting in a [`RetirementRing`] until its referencing GPU frame completes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetiredEntry<T> {
@@ -377,19 +418,24 @@ impl<T> RetirementRing<T> {
     }
 
     /// Enqueues `item` for release once the GPU has completed `retired_at_frame`.
-    pub fn retire(&mut self, retired_at_frame: u64, item: T) {
+    pub fn retire(&mut self, retired_at_frame: impl Into<FrameToken>, item: T) {
         self.queue.push_back(RetiredEntry {
-            retired_at_frame,
+            retired_at_frame: retired_at_frame.into().0,
             item,
         });
     }
 
     /// Reclaims all items whose `retired_at_frame <= completed_frame`, invoking `on_reclaim`.
-    pub fn reclaim(&mut self, completed_frame: u64, mut on_reclaim: impl FnMut(T)) -> usize {
+    pub fn reclaim(
+        &mut self,
+        completed_frame: impl Into<FrameToken>,
+        mut on_reclaim: impl FnMut(T),
+    ) -> usize {
+        let completed = completed_frame.into().0;
         let mut reclaimed = 0;
         let mut remaining = VecDeque::with_capacity(self.queue.len());
         while let Some(entry) = self.queue.pop_front() {
-            if entry.retired_at_frame <= completed_frame {
+            if entry.retired_at_frame <= completed {
                 on_reclaim(entry.item);
                 reclaimed += 1;
             } else {
@@ -537,6 +583,11 @@ pub trait GpuBackend {
 
     /// Returns the total live texture memory bytes tracked by this backend.
     fn live_texture_bytes(&self) -> usize;
+
+    /// Returns the highest GPU frame sequence number known to have completed execution.
+    fn completed_frame(&self) -> u64 {
+        0
+    }
 
     /// Returns primitives recorded in the current/last frame for headless visual assertions.
     #[cfg(any(test, feature = "test-support"))]

@@ -2253,14 +2253,16 @@ impl Window {
     /// Submits the last rendered scene to the platform window's GPU backend, if present.
     pub fn present_to_platform(&mut self) {
         let viewport_dev = self.viewport_size.to_device_pixels(self.scale_factor);
-        if let Some(gpu) = self.platform_window.gpu_backend_mut() {
+        let completed = if let Some(gpu) = self.platform_window.gpu_backend_mut() {
             self.rendered_frame
                 .scene
                 .submit_to_gpu(gpu, viewport_dev, self.scale_factor);
-        }
+            gpu.completed_frame()
+        } else {
+            self.glyph_frame_index
+        };
         self.platform_window.completed_frame();
         self.glyph_frame_index = self.glyph_frame_index.wrapping_add(1);
-        let completed = self.glyph_frame_index.saturating_sub(4);
         let _reclaimed_mono = self.glyph_atlas_mono.reclaim_retired(completed);
         let _reclaimed_poly = self.glyph_atlas_poly.reclaim_retired(completed);
     }
@@ -3830,5 +3832,415 @@ mod tests {
             "ab",
             "replayed IME input handler must remain functional"
         );
+    }
+
+    #[test]
+    fn cached_view_matches_uncached_frame_state() {
+        use crate::input::{InputHandler, UTF16Selection};
+        use crate::style::StyleRefinement;
+
+        struct NoopIme {
+            committed: Rc<RefCell<String>>,
+        }
+        impl InputHandler for NoopIme {
+            fn selected_text_range(
+                &mut self,
+                _: bool,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<UTF16Selection> {
+                None
+            }
+            fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+                None
+            }
+            fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+            fn text_for_range(
+                &mut self,
+                _: Range<usize>,
+                _: &mut Option<Range<usize>>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<String> {
+                None
+            }
+            fn replace_text_in_range(
+                &mut self,
+                _: Option<Range<usize>>,
+                text: &str,
+                _: &mut Window,
+                _: &mut App,
+            ) {
+                self.committed.borrow_mut().push_str(text);
+            }
+            fn replace_and_mark_text_in_range(
+                &mut self,
+                _: Option<Range<usize>>,
+                _: &str,
+                _: Option<Range<usize>>,
+                _: &mut Window,
+                _: &mut App,
+            ) {
+            }
+            fn bounds_for_range(
+                &mut self,
+                _: Range<usize>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<Bounds<Pixels>> {
+                None
+            }
+            fn character_index_for_point(
+                &mut self,
+                _: Point<Pixels>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<usize> {
+                None
+            }
+        }
+
+        struct RichChild {
+            child_focus: FocusHandle,
+            render_count: Rc<Cell<usize>>,
+            mouse_downs: Rc<Cell<usize>>,
+            key_downs: Rc<Cell<usize>>,
+            focus_events: Rc<Cell<usize>>,
+            committed: Rc<RefCell<String>>,
+        }
+        impl Render for RichChild {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) -> impl crate::element::IntoElement {
+                self.render_count.set(self.render_count.get() + 1);
+                window.handle_input(
+                    &self.child_focus,
+                    NoopIme {
+                        committed: Rc::clone(&self.committed),
+                    },
+                    cx,
+                );
+                let md = Rc::clone(&self.mouse_downs);
+                let kd = Rc::clone(&self.key_downs);
+                let fe = Rc::clone(&self.focus_events);
+                div()
+                    .id("rich-child")
+                    .w(px(120.0))
+                    .h(px(60.0))
+                    .bg(rgb(0x224466))
+                    .track_focus(&self.child_focus)
+                    .on_focus(move |_, _| fe.set(fe.get() + 1))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| md.set(md.get() + 1))
+                    .on_key_down(move |_, _, _| kd.set(kd.get() + 1))
+            }
+        }
+
+        struct Host {
+            parent_focus: FocusHandle,
+            child: AnyView,
+            use_cache: bool,
+        }
+        impl Render for Host {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> impl crate::element::IntoElement {
+                let child_el = if self.use_cache {
+                    self.child
+                        .clone()
+                        .cached(StyleRefinement::default().w(px(120.0)).h(px(60.0)))
+                } else {
+                    self.child.clone()
+                };
+                div()
+                    .size_full()
+                    .track_focus(&self.parent_focus)
+                    .child(child_el)
+            }
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct FrameSnapshot {
+            primitive_count: usize,
+            hitbox_count: usize,
+            focus_contained: bool,
+            input_handler_count: usize,
+            has_last_input_handler: bool,
+            mouse_downs: usize,
+            key_downs: usize,
+            committed: String,
+        }
+
+        let run_scenario = |use_cache: bool| -> (FrameSnapshot, FrameSnapshot, usize) {
+            let app_cell = App::new_for_test(Rc::new(HeadlessPlatform::new()));
+            let render_count = Rc::new(Cell::new(0));
+            let mouse_downs = Rc::new(Cell::new(0));
+            let key_downs = Rc::new(Cell::new(0));
+            let focus_events = Rc::new(Cell::new(0));
+            let committed = Rc::new(RefCell::new(String::new()));
+
+            let (win, parent_id, child_id) = {
+                let mut app = app_cell.borrow_mut();
+                let rc = Rc::clone(&render_count);
+                let md = Rc::clone(&mouse_downs);
+                let kd = Rc::clone(&key_downs);
+                let fe = Rc::clone(&focus_events);
+                let cm = Rc::clone(&committed);
+                let mut ids = None;
+                let win = app
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(0.0), px(0.0)),
+                                size(px(200.0), px(100.0)),
+                            ))),
+                            ..WindowOptions::default()
+                        },
+                        |window, cx| {
+                            let parent_focus = cx.focus_handle();
+                            let child_focus = cx.focus_handle();
+                            ids = Some((parent_focus.focus_id(), child_focus.focus_id()));
+                            window.focus(&child_focus);
+                            let child: AnyView = cx
+                                .new(|_| RichChild {
+                                    child_focus,
+                                    render_count: rc,
+                                    mouse_downs: md,
+                                    key_downs: kd,
+                                    focus_events: fe,
+                                    committed: cm,
+                                })
+                                .into();
+                            cx.new(|_| Host {
+                                parent_focus,
+                                child,
+                                use_cache,
+                            })
+                        },
+                    )
+                    .expect("open window");
+                let (p, c) = ids.expect("focus ids");
+                (win, p, c)
+            };
+
+            let snap_frame = |text: &str| -> FrameSnapshot {
+                let (mut ih_opt, prim_count, hb_count, focus_ok, ih_count) = {
+                    let mut app = app_cell.borrow_mut();
+                    win.into_any()
+                        .update(&mut *app, |_, window, cx| {
+                            window.draw(cx);
+                            let prim_count = window.drawn_primitives().len();
+                            let hb_count = window.rendered_frame.hitboxes.len();
+                            let focus_ok = window.focus_tree_contains(parent_id, child_id);
+                            let ih_count = window.rendered_frame.input_handlers.len();
+                            window.dispatch_event(
+                                PlatformInput::MouseDown(MouseDownEvent {
+                                    button: MouseButton::Left,
+                                    position: point(px(20.0), px(20.0)),
+                                    modifiers: Modifiers::none(),
+                                    click_count: 1,
+                                    first_mouse: false,
+                                }),
+                                cx,
+                            );
+                            window.dispatch_keystroke(Keystroke::parse("a").unwrap(), cx);
+                            let ih = window.take_last_input_handler();
+                            (ih, prim_count, hb_count, focus_ok, ih_count)
+                        })
+                        .expect("draw frame")
+                };
+                let has_last_input_handler = ih_opt.is_some();
+                if let Some(ih) = ih_opt.as_mut() {
+                    ih.replace_text_in_range(None, text);
+                }
+                FrameSnapshot {
+                    primitive_count: prim_count,
+                    hitbox_count: hb_count,
+                    focus_contained: focus_ok,
+                    input_handler_count: ih_count,
+                    has_last_input_handler,
+                    mouse_downs: mouse_downs.get(),
+                    key_downs: key_downs.get(),
+                    committed: committed.borrow().clone(),
+                }
+            };
+
+            let f1 = snap_frame("x");
+            let f2 = snap_frame("y");
+            (f1, f2, render_count.get())
+        };
+
+        let (uncached_f1, uncached_f2, uncached_renders) = run_scenario(false);
+        let (cached_f1, cached_f2, cached_renders) = run_scenario(true);
+
+        assert_eq!(uncached_renders, 2, "uncached child renders every frame");
+        assert_eq!(cached_renders, 1, "cached child must hit cache on frame 2");
+        assert_eq!(cached_f1, uncached_f1, "frame 1 state must match");
+        assert_eq!(cached_f2, uncached_f2, "frame 2 cached state must match");
+        assert!(cached_f2.focus_contained);
+        assert!(cached_f2.has_last_input_handler);
+        assert!(cached_f2.primitive_count > 0);
+        assert!(cached_f2.hitbox_count > 0);
+        assert_eq!(cached_f2.mouse_downs, 2);
+        assert_eq!(cached_f2.key_downs, 2);
+        assert_eq!(cached_f2.committed, "xy");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_text_and_render_image_produce_lit_metal_pixels() {
+        use crate::gpu::MetalGpu;
+        use crate::id::WindowId;
+        use crate::platform::macos::CoreTextBackend;
+        use crate::platform::{TextRun, font};
+        use crate::widgets::RenderImage;
+
+        struct OffscreenMetalWindow {
+            bounds: Bounds<Pixels>,
+            scale_factor: f32,
+            gpu: MetalGpu,
+            input_handler: Option<PlatformInputHandler>,
+        }
+
+        impl PlatformWindow for OffscreenMetalWindow {
+            fn bounds(&self) -> Bounds<Pixels> {
+                self.bounds
+            }
+            fn content_size(&self) -> Size<Pixels> {
+                self.bounds.size
+            }
+            fn resize(&mut self, size: Size<Pixels>) {
+                self.bounds.size = size;
+            }
+            fn scale_factor(&self) -> f32 {
+                self.scale_factor
+            }
+            fn mouse_position(&self) -> Point<Pixels> {
+                Point::default()
+            }
+            fn modifiers(&self) -> Modifiers {
+                Modifiers::none()
+            }
+            fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+                self.input_handler = Some(input_handler);
+            }
+            fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+                self.input_handler.take()
+            }
+            fn activate(&self) {}
+            fn is_active(&self) -> bool {
+                true
+            }
+            fn set_title(&mut self, _: &str) {}
+            fn gpu_backend_mut(&mut self) -> Option<&mut dyn GpuBackend> {
+                Some(&mut self.gpu)
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+        }
+
+        const DEV_W: u32 = 160;
+        const DEV_H: u32 = 64;
+        const SCALE: f32 = 2.0;
+
+        let gpu = MetalGpu::new_offscreen(DEV_W, DEV_H, SCALE).expect("offscreen MetalGpu");
+        let platform_window = OffscreenMetalWindow {
+            bounds: Bounds::new(
+                Point::default(),
+                size(px(DEV_W as f32 / SCALE), px(DEV_H as f32 / SCALE)),
+            ),
+            scale_factor: SCALE,
+            gpu,
+            input_handler: None,
+        };
+        let text_system = Arc::new(TextSystem::new(Arc::new(CoreTextBackend::new())));
+        let mut window = Window::new(
+            AnyWindowHandle::new(WindowId::from(1), TypeId::of::<crate::view::EmptyView>()),
+            Box::new(platform_window),
+            Arc::clone(&text_system),
+            Rc::new(WindowInvalidator::new()),
+        );
+
+        let app_cell = App::new_for_test(Rc::new(HeadlessPlatform::new()));
+        let mut app_guard = app_cell.borrow_mut();
+        let app: &mut App = &mut app_guard;
+
+        window.next_frame.clear();
+
+        // 1. Shape and paint white text in the left half (logical x: 4..44, y: 4..24).
+        let text = SharedString::from("Hg");
+        let run = TextRun {
+            len: text.len(),
+            font: font("Helvetica"),
+            color: crate::geometry::white(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = text_system.shape_line(text, px(16.0), &[run], None);
+        shaped
+            .paint(point(px(4.0), px(4.0)), px(20.0), &mut window, app)
+            .expect("ShapedLine::paint");
+
+        // 2. Paint a 16x16 solid red RenderImage in the right half (logical x: 56..72, y: 8..24).
+        let red_rgba: Vec<u8> = [255_u8, 0, 0, 255].repeat(16 * 16);
+        let red_image = RenderImage::from_rgba(16, 16, red_rgba).expect("RenderImage::from_rgba");
+        window.paint_image(
+            Bounds::new(point(px(56.0), px(8.0)), size(px(16.0), px(16.0))),
+            Corners::all(px(0.0)),
+            &red_image,
+            false,
+        );
+
+        window.next_frame.scene.finish();
+        std::mem::swap(&mut window.rendered_frame, &mut window.next_frame);
+        window.present_to_platform();
+
+        let pw = window
+            .platform_window
+            .as_any_mut()
+            .downcast_mut::<OffscreenMetalWindow>()
+            .expect("OffscreenMetalWindow");
+        let bgra = pw
+            .gpu
+            .readback_offscreen_bgra()
+            .expect("readback_offscreen_bgra");
+        assert_eq!(bgra.len(), (DEV_W * DEV_H * 4) as usize);
+
+        // Inspect text region (device x: 4..96, y: 4..56).
+        let mut lit_text_pixels = 0_usize;
+        for y in 4..56_u32 {
+            for x in 4..96_u32 {
+                let idx = ((y * DEV_W + x) * 4) as usize;
+                let (b, g, r) = (bgra[idx], bgra[idx + 1], bgra[idx + 2]);
+                if r > 20 || g > 20 || b > 20 {
+                    lit_text_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            lit_text_pixels > 0,
+            "expected non-zero lit glyph pixels in text region"
+        );
+
+        // Inspect RenderImage region (device x: 114..142, y: 18..46).
+        let mut red_image_pixels = 0_usize;
+        for y in 18..46_u32 {
+            for x in 114..142_u32 {
+                let idx = ((y * DEV_W + x) * 4) as usize;
+                let (b, g, r) = (bgra[idx], bgra[idx + 1], bgra[idx + 2]);
+                assert!(
+                    r > 200 && g < 30 && b < 30,
+                    "expected red pixel at ({x},{y}), got RGBA=({r},{g},{b},{})",
+                    bgra[idx + 3]
+                );
+                red_image_pixels += 1;
+            }
+        }
+        assert!(red_image_pixels > 0);
     }
 }

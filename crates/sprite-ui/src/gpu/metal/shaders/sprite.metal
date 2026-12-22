@@ -1,7 +1,4 @@
-#include <metal_stdlib>
-#include <simd/simd.h>
-
-using namespace metal;
+#include "common.metal"
 
 struct MetalSpriteUniforms {
     float viewport_width;
@@ -147,6 +144,7 @@ fragment float4 sprite_fragment(
         radii
     );
     float opacity = clamp(s.opacity, 0.0f, 1.0f);
-    color.a *= opacity * clamp(0.5f - sdf, 0.0f, 1.0f);
-    return color;
+    float mask = clamp(0.5f - sdf, 0.0f, 1.0f);
+    float eff_alpha = color.a * opacity * mask;
+    return float4(color.rgb * eff_alpha, eff_alpha);
 }

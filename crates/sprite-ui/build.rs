@@ -99,6 +99,7 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=src/gpu/metal/shaders");
+    println!("cargo:rerun-if-changed=src/gpu/metal/shaders/common.metal");
     for shader in SHADERS {
         println!("cargo:rerun-if-changed=src/gpu/metal/shaders/{shader}.metal");
     }
@@ -146,7 +147,11 @@ fn main() {
         let air_path = out_dir.join(format!("{shader}.air"));
 
         let mut cmd = Command::new("xcrun");
-        cmd.args(&metal_prefix).arg("metal").arg("-c");
+        cmd.args(&metal_prefix)
+            .arg("metal")
+            .arg("-I")
+            .arg(shader_dir)
+            .arg("-c");
         if is_debug {
             cmd.arg("-gline-tables-only").arg("-frecord-sources");
         }

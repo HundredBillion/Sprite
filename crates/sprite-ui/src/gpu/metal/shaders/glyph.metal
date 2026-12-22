@@ -1,7 +1,4 @@
-#include <metal_stdlib>
-#include <simd/simd.h>
-
-using namespace metal;
+#include "common.metal"
 
 struct MetalGlyphUniforms {
     float viewport_width;
@@ -35,63 +32,6 @@ static inline float2 glyph_unit_vertex(uint vid) {
         case 4u: return float2(1.0f, 1.0f);
         default: return float2(0.0f, 1.0f);
     }
-}
-
-static inline float4 glyph_hsla_to_rgba(float h_in, float s_in, float l_in, float a_in) {
-    float h = fmod(max(h_in, 0.0f), 1.0f) * 6.0f;
-    float s = clamp(s_in, 0.0f, 1.0f);
-    float l = clamp(l_in, 0.0f, 1.0f);
-    float a = clamp(a_in, 0.0f, 1.0f);
-
-    float c = (1.0f - fabs(2.0f * l - 1.0f)) * s;
-    float x = c * (1.0f - fabs(fmod(h, 2.0f) - 1.0f));
-    float m = l - c * 0.5f;
-
-    float r = 0.0f;
-    float g = 0.0f;
-    float b = 0.0f;
-    if (h >= 0.0f && h < 1.0f) {
-        r = c; g = x;
-    } else if (h >= 1.0f && h < 2.0f) {
-        r = x; g = c;
-    } else if (h >= 2.0f && h < 3.0f) {
-        g = c; b = x;
-    } else if (h >= 3.0f && h < 4.0f) {
-        g = x; b = c;
-    } else if (h >= 4.0f && h < 5.0f) {
-        r = x; b = c;
-    } else {
-        r = c; b = x;
-    }
-    return float4(r + m, g + m, b + m, a);
-}
-
-static inline float glyph_srgb_channel_to_linear(float c) {
-    c = clamp(c, 0.0f, 1.0f);
-    return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
-static inline float3 glyph_srgb_to_linear(float3 color) {
-    return float3(
-        glyph_srgb_channel_to_linear(color.r),
-        glyph_srgb_channel_to_linear(color.g),
-        glyph_srgb_channel_to_linear(color.b)
-    );
-}
-
-// Sprite v0.9.1 macOS text gamma and contrast correction curve.
-static inline float glyph_apply_gamma_contrast(
-    float sample_alpha,
-    float3 rgb,
-    float enhanced_contrast_factor,
-    float4 g
-) {
-    float brightness = dot(rgb, float3(0.30f, 0.59f, 0.11f));
-    float enhanced = enhanced_contrast_factor * clamp(4.0f * (0.75f - brightness), 0.0f, 1.0f);
-    float contrasted = (sample_alpha * (enhanced + 1.0f)) / max(sample_alpha * enhanced + 1.0f, 1e-5f);
-    float b_adj = g.x * brightness + g.y;
-    float corr = b_adj * contrasted + (g.z * brightness + g.w);
-    return clamp(contrasted + contrasted * (1.0f - contrasted) * corr, 0.0f, 1.0f);
 }
 
 struct GlyphVertexOut {
@@ -163,7 +103,7 @@ vertex GlyphVertexOut glyph_vertex(
 
     out.position = float4(ndc, 0.0f, 1.0f);
     out.uv = clamp(tile_uv, float2(0.0f), float2(1.0f));
-    out.color = glyph_hsla_to_rgba(g.color_hsla[0], g.color_hsla[1], g.color_hsla[2], g.color_hsla[3]);
+    out.color = hsla_to_srgb(g.color_hsla[0], g.color_hsla[1], g.color_hsla[2], g.color_hsla[3]);
     out.atlas_page = min(g.atlas_page, page_cap - 1u);
     out.polychrome = g.polychrome;
     out.valid = 1u;
@@ -193,11 +133,7 @@ fragment float4 glyph_fragment(
             return float4(0.0f);
         }
         uint safe_page = min(in.atlas_page, uniforms.poly_atlas_pages - 1u);
-        float4 c = poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
-        if (c.a > 1e-4f) {
-            c.rgb /= c.a;
-        }
-        return c;
+        return poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
     }
 
     if (uniforms.mono_atlas_pages == 0u || in.atlas_page >= uniforms.mono_atlas_pages) {
@@ -211,11 +147,12 @@ fragment float4 glyph_fragment(
         uniforms.gamma_ratios[2],
         uniforms.gamma_ratios[3]
     );
-    float corrected_a = glyph_apply_gamma_contrast(
+    float corrected_a = apply_gamma_contrast(
         raw_a,
         in.color.rgb,
         uniforms.grayscale_enhanced_contrast,
         g_ratios
     );
-    return float4(glyph_srgb_to_linear(in.color.rgb), in.color.a * corrected_a);
+    float a = in.color.a * corrected_a;
+    return float4(srgb_to_linear(in.color.rgb) * a, a);
 }

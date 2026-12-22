@@ -28,7 +28,7 @@ use crate::geometry::{
 };
 use crate::gpu::atlas::{AtlasSet, PendingAtlasUpload};
 use crate::gpu::{
-    AtlasTextureKind, DEFAULT_VRAM_BUDGET_BYTES, GlyphPrimitive, GpuBackend, GpuError,
+    AtlasTextureKind, DEFAULT_VRAM_BUDGET_BYTES, FrameToken, GlyphPrimitive, GpuBackend, GpuError,
     GridCellInstance, GridDecorationInstance, MAX_TEXTURE_DIMENSION, PathPrimitive, PathVertex,
     QuadPrimitive, RetirementRing, SpritePrimitive, TextureLayer, TexturePlacementRef,
     UnderlinePrimitive, VramBudget,
@@ -423,7 +423,7 @@ fn build_pipeline(
     let attachment0 = unsafe { color_attachments.objectAtIndexedSubscript(0) };
     attachment0.setPixelFormat(MTLPixelFormat::BGRA8Unorm_sRGB);
     attachment0.setBlendingEnabled(true);
-    attachment0.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+    attachment0.setSourceRGBBlendFactor(MTLBlendFactor::One);
     attachment0.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     attachment0.setRgbBlendOperation(MTLBlendOperation::Add);
     attachment0.setSourceAlphaBlendFactor(MTLBlendFactor::One);
@@ -679,7 +679,16 @@ impl MetalGpu {
             staging_cursor: 0,
         };
 
-        let atlases = AtlasSet::new();
+        let completed_frame = Arc::new(AtomicU64::new(0));
+        let mut atlases = AtlasSet::new();
+        atlases
+            .monochrome
+            .inner_mut()
+            .set_completed_frame_source(Arc::clone(&completed_frame));
+        atlases
+            .polychrome
+            .inner_mut()
+            .set_completed_frame_source(Arc::clone(&completed_frame));
         let mono_page_sz = atlases.monochrome.inner().page_size();
         let poly_page_sz = atlases.polychrome.inner().page_size();
         let mono_tex =
@@ -697,7 +706,7 @@ impl MetalGpu {
             max_texture_dim: MAX_TEXTURE_DIMENSION,
             frame_slots: [slot0, slot1, slot2],
             semaphore: DispatchSemaphore::new(MAX_FRAMES_IN_FLIGHT as isize),
-            completed_frame: Arc::new(AtomicU64::new(0)),
+            completed_frame,
             last_command_buffer: None,
             frame_index: 0,
             atlases,
@@ -731,6 +740,11 @@ impl MetalGpu {
     /// Returns the total submitted GPU frame count.
     pub const fn frame_index(&self) -> u64 {
         self.frame_index
+    }
+
+    /// Returns the typestate [`FrameToken`] for the current GPU frame sequence.
+    pub const fn current_frame_token(&self) -> FrameToken {
+        FrameToken(self.frame_index)
     }
 
     /// Returns the number of retired resources waiting on GPU completion.
@@ -774,6 +788,7 @@ impl MetalGpu {
                 .set_font_size_and_scale(font_size, new_scale);
         }
         self.scale_factor = new_scale;
+        let frame_token = self.current_frame_token();
         match &mut self.target {
             RenderTarget::Offscreen {
                 texture,
@@ -784,7 +799,7 @@ impl MetalGpu {
                     let new_tex = create_offscreen_texture(&self.device, w, h)?;
                     let old_tex = std::mem::replace(texture, new_tex);
                     self.retirement_ring
-                        .retire(self.frame_index, RetiredGpuResource::Texture(old_tex));
+                        .retire(frame_token, RetiredGpuResource::Texture(old_tex));
                     *cur_w = w;
                     *cur_h = h;
                 }
@@ -891,7 +906,7 @@ impl MetalGpu {
         device: &ProtocolObject<dyn MTLDevice>,
         slot: &mut FrameSlot,
         retirement: &mut RetirementRing<RetiredGpuResource>,
-        frame_index: u64,
+        frame_token: FrameToken,
         bytes: &[u8],
     ) -> Result<(Retained<ProtocolObject<dyn MTLBuffer>>, usize), GpuError> {
         if let Some(offset) =
@@ -916,10 +931,7 @@ impl MetalGpu {
         }
         let old_buf = std::mem::replace(&mut slot.geometry_buffer, new_buf);
         slot.geometry_capacity = new_cap;
-        retirement.retire(
-            frame_index.saturating_add(1),
-            RetiredGpuResource::Buffer(old_buf),
-        );
+        retirement.retire(frame_token, RetiredGpuResource::Buffer(old_buf));
 
         let offset =
             write_to_shared_buffer(&slot.geometry_buffer, &mut slot.geometry_cursor, bytes)
@@ -933,7 +945,7 @@ impl MetalGpu {
         device: &ProtocolObject<dyn MTLDevice>,
         slot: &mut FrameSlot,
         retirement: &mut RetirementRing<RetiredGpuResource>,
-        frame_index: u64,
+        frame_token: FrameToken,
         bytes: &[u8],
     ) -> Result<usize, GpuError> {
         if let Some(offset) =
@@ -958,10 +970,7 @@ impl MetalGpu {
         }
         let old_buf = std::mem::replace(&mut slot.staging_buffer, new_buf);
         slot.staging_capacity = new_cap;
-        retirement.retire(
-            frame_index.saturating_add(1),
-            RetiredGpuResource::Buffer(old_buf),
-        );
+        retirement.retire(frame_token, RetiredGpuResource::Buffer(old_buf));
 
         write_to_shared_buffer(&slot.staging_buffer, &mut slot.staging_cursor, bytes)
             .ok_or_else(|| GpuError::Backend("staging ring buffer growth insufficient".into()))
@@ -997,7 +1006,7 @@ impl MetalGpu {
             Some(rec) => rec.width != snap.width || rec.height != snap.height,
             None => true,
         };
-        let retire_frame = self.frame_index.saturating_add(1);
+        let retire_token = self.current_frame_token();
         let dst_texture = if needs_new {
             let new_tex = create_private_rgba_texture(&self.device, snap.width, snap.height)?;
             if let Some(old_rec) = self.textures.insert(
@@ -1014,7 +1023,7 @@ impl MetalGpu {
             ) {
                 if old_rec.owned_by_backend {
                     self.retirement_ring.retire(
-                        retire_frame,
+                        retire_token,
                         RetiredGpuResource::OwnedTexture {
                             id,
                             texture: old_rec.texture,
@@ -1023,7 +1032,7 @@ impl MetalGpu {
                     );
                 } else {
                     self.retirement_ring
-                        .retire(retire_frame, RetiredGpuResource::Texture(old_rec.texture));
+                        .retire(retire_token, RetiredGpuResource::Texture(old_rec.texture));
                 }
             }
             new_tex
@@ -1037,7 +1046,7 @@ impl MetalGpu {
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            retire_token,
             &snap.pixels,
         )?;
         if let Some(rec) = self.textures.get_mut(&id) {
@@ -1062,12 +1071,13 @@ impl MetalGpu {
         }
         let pending = std::mem::take(&mut self.pending_texture_uploads);
         let mut staged = Vec::with_capacity(pending.len());
+        let frame_token = self.current_frame_token();
         for upload in &pending {
             let staging_offset = match Self::alloc_staging(
                 &self.device,
                 &mut self.frame_slots[slot_idx],
                 &mut self.retirement_ring,
-                self.frame_index,
+                frame_token,
                 &upload.pixels,
             ) {
                 Ok(off) => off,
@@ -1126,6 +1136,7 @@ impl MetalGpu {
 
     fn commit_with_completion(
         &mut self,
+        frame_token: FrameToken,
         cmd_buf: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
         drawable_opt: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>,
         sem_guard: SemaphoreGuard,
@@ -1133,11 +1144,11 @@ impl MetalGpu {
         if let Some(drawable) = drawable_opt {
             cmd_buf.presentDrawable(ProtocolObject::from_ref(&*drawable));
         }
-        let next_seq = self.frame_index + 1;
+        let seq = frame_token.get();
         let sem = self.semaphore.clone();
         let completed_atomic = Arc::clone(&self.completed_frame);
         let handler = RcBlock::new(move |_cmd: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
-            completed_atomic.fetch_max(next_seq, Ordering::AcqRel);
+            completed_atomic.fetch_max(seq, Ordering::AcqRel);
             let _sig = sem.signal();
         });
         // SAFETY: `handler` is copied/retained by Metal until command buffer completion.
@@ -1147,7 +1158,6 @@ impl MetalGpu {
         sem_guard.disarm();
         self.last_command_buffer = Some(cmd_buf.clone());
         cmd_buf.commit();
-        self.frame_index = next_seq;
     }
 
     fn sync_atlas_arrays(
@@ -1219,7 +1229,7 @@ impl MetalGpu {
             }
             self.mono_array.page_count = max_mono_page;
             self.retirement_ring.retire(
-                self.frame_index.saturating_add(1),
+                self.current_frame_token(),
                 RetiredGpuResource::Texture(old_tex),
             );
         }
@@ -1283,7 +1293,7 @@ impl MetalGpu {
             }
             self.poly_array.page_count = max_poly_page;
             self.retirement_ring.retire(
-                self.frame_index.saturating_add(1),
+                self.current_frame_token(),
                 RetiredGpuResource::Texture(old_tex),
             );
         }
@@ -1308,11 +1318,12 @@ impl MetalGpu {
                 continue;
             }
             let dst_texture = array.texture.clone();
+            let frame_token = self.current_frame_token();
             let staging_offset = match Self::alloc_staging(
                 &self.device,
                 &mut self.frame_slots[slot_idx],
                 &mut self.retirement_ring,
-                self.frame_index,
+                frame_token,
                 &upload.pixels,
             ) {
                 Ok(off) => off,
@@ -1349,6 +1360,8 @@ impl MetalGpu {
         self.pending_atlas_uploads.extend(uploads);
         let slot_idx = (self.frame_index as usize) % MAX_FRAMES_IN_FLIGHT;
         let sem_guard = SemaphoreGuard::acquire(self.semaphore.clone());
+        self.frame_index = self.frame_index.saturating_add(1);
+        let frame_token = self.current_frame_token();
         self.frame_slots[slot_idx].staging_cursor = 0;
 
         self.stage_pending_texture_uploads(slot_idx)?;
@@ -1381,7 +1394,7 @@ impl MetalGpu {
         }
         blit_res?;
 
-        self.commit_with_completion(cmd_buf, None, sem_guard);
+        self.commit_with_completion(frame_token, cmd_buf, None, sem_guard);
         Ok(())
     }
 
@@ -1392,8 +1405,10 @@ impl MetalGpu {
                 && !rec.owned_by_backend
                 && let Some(rec) = self.textures.remove(&id)
             {
-                self.retirement_ring
-                    .retire(self.frame_index, RetiredGpuResource::Texture(rec.texture));
+                self.retirement_ring.retire(
+                    self.current_frame_token(),
+                    RetiredGpuResource::Texture(rec.texture),
+                );
             }
         }
         let stale_mutable_ids: Vec<TextureId> = self
@@ -1405,8 +1420,10 @@ impl MetalGpu {
             .collect();
         for id in stale_mutable_ids {
             if let Some(rec) = self.textures.remove(&id) {
-                self.retirement_ring
-                    .retire(self.frame_index, RetiredGpuResource::Texture(rec.texture));
+                self.retirement_ring.retire(
+                    self.current_frame_token(),
+                    RetiredGpuResource::Texture(rec.texture),
+                );
             }
         }
 
@@ -1435,8 +1452,9 @@ impl MetalGpu {
         self.frame_slots[slot_idx].geometry_cursor = 0;
         self.frame_slots[slot_idx].staging_cursor = 0;
 
-        // Acquire target/drawable BEFORE draining queued_draws, pending_texture_uploads,
-        // sync_mutable_texture, or sync_atlas_arrays so `nextDrawable() == None` never loses uploads.
+        // Acquire target/drawable BEFORE incrementing frame_index or draining queued_draws,
+        // pending_texture_uploads, sync_mutable_texture, or sync_atlas_arrays so
+        // `nextDrawable() == None` never loses uploads or advances the frame sequence.
         let (target_tex, drawable_opt, target_w, target_h) = match &self.target {
             RenderTarget::Offscreen {
                 texture,
@@ -1454,6 +1472,11 @@ impl MetalGpu {
                 (tex, Some(drawable), w, h)
             }
         };
+
+        // Advance frame sequence at the START of encoding so every mid-frame retirement
+        // uses `self.current_frame_token()` with zero off-by-one arithmetic.
+        self.frame_index = self.frame_index.saturating_add(1);
+        let frame_token = self.current_frame_token();
 
         let draws = std::mem::take(&mut self.queued_draws);
         let mut referenced_textures: Vec<TextureId> = Vec::new();
@@ -1565,7 +1588,7 @@ impl MetalGpu {
         encoder.endEncoding();
         encode_res?;
 
-        self.commit_with_completion(cmd_buf, drawable_opt, sem_guard);
+        self.commit_with_completion(frame_token, cmd_buf, drawable_opt, sem_guard);
         Ok(())
     }
 
@@ -1652,18 +1675,19 @@ impl MetalGpu {
             _pad: 0,
         };
 
+        let frame_token = self.current_frame_token();
         let (inst_buf, inst_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&inst),
         )?;
         let (uni_buf, uni_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&uniforms),
         )?;
 
@@ -1719,18 +1743,19 @@ impl MetalGpu {
             count: 1,
             _pad: 0,
         };
+        let frame_token = self.current_frame_token();
         let (inst_buf, inst_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&inst),
         )?;
         let (uni_buf, uni_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&uniforms),
         )?;
 
@@ -1799,18 +1824,19 @@ impl MetalGpu {
             grayscale_enhanced_contrast: DEFAULT_GRAYSCALE_ENHANCED_CONTRAST,
             gamma_ratios: DEFAULT_GAMMA_RATIOS,
         };
+        let frame_token = self.current_frame_token();
         let (inst_buf, inst_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&inst),
         )?;
         let (uni_buf, uni_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&uniforms),
         )?;
 
@@ -1883,18 +1909,19 @@ impl MetalGpu {
             count: 1,
             _pad: 0,
         };
+        let frame_token = self.current_frame_token();
         let (inst_buf, inst_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&inst),
         )?;
         let (uni_buf, uni_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&uniforms),
         )?;
 
@@ -1974,18 +2001,19 @@ impl MetalGpu {
             color_hsla: [p.color.h, p.color.s, p.color.l, p.color.a],
         };
         let vertex_bytes: &[u8] = bytemuck::cast_slice::<PathVertex, u8>(&p.vertices);
+        let frame_token = self.current_frame_token();
         let (vert_buf, vert_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             vertex_bytes,
         )?;
         let (uni_buf, uni_off) = Self::alloc_geometry(
             &self.device,
             &mut self.frame_slots[slot_idx],
             &mut self.retirement_ring,
-            self.frame_index,
+            frame_token,
             bytemuck::bytes_of(&uniforms),
         )?;
 
@@ -2082,6 +2110,7 @@ impl MetalGpu {
             (0.0, 0.0, 8.0, 16.0)
         };
 
+        let frame_token = self.current_frame_token();
         let uni_buf_opt = if let Some(scissor) = grid_scissor
             && (grid_valid || !valid_decorations.is_empty())
         {
@@ -2111,7 +2140,7 @@ impl MetalGpu {
                 &self.device,
                 &mut self.frame_slots[slot_idx],
                 &mut self.retirement_ring,
-                self.frame_index,
+                frame_token,
                 bytemuck::bytes_of(&uniforms),
             )?;
             Some((scissor, ub, uo))
@@ -2127,14 +2156,14 @@ impl MetalGpu {
                     &self.device,
                     &mut self.frame_slots[slot_idx],
                     &mut self.retirement_ring,
-                    self.frame_index,
+                    frame_token,
                     cells_bytes,
                 )?;
                 let (sb, so) = Self::alloc_geometry(
                     &self.device,
                     &mut self.frame_slots[slot_idx],
                     &mut self.retirement_ring,
-                    self.frame_index,
+                    frame_token,
                     slots_bytes,
                 )?;
                 Some((cb, co, sb, so))
@@ -2208,7 +2237,7 @@ impl MetalGpu {
                         &self.device,
                         &mut self.frame_slots[slot_idx],
                         &mut self.retirement_ring,
-                        self.frame_index,
+                        frame_token,
                         ov_bytes,
                     )?;
                     encoder.setRenderPipelineState(&self.pipelines.grid_overflow);
@@ -2238,7 +2267,7 @@ impl MetalGpu {
                     &self.device,
                     &mut self.frame_slots[slot_idx],
                     &mut self.retirement_ring,
-                    self.frame_index,
+                    frame_token,
                     deco_bytes,
                 )?;
                 encoder.setRenderPipelineState(&self.pipelines.grid_decoration);
@@ -2558,7 +2587,7 @@ impl GpuBackend for MetalGpu {
         rec.retired = true;
         if rec.owned_by_backend {
             self.retirement_ring.retire(
-                self.frame_index,
+                self.current_frame_token(),
                 RetiredGpuResource::OwnedTexture {
                     id,
                     texture: rec.texture,
@@ -2566,8 +2595,10 @@ impl GpuBackend for MetalGpu {
                 },
             );
         } else {
-            self.retirement_ring
-                .retire(self.frame_index, RetiredGpuResource::Texture(rec.texture));
+            self.retirement_ring.retire(
+                self.current_frame_token(),
+                RetiredGpuResource::Texture(rec.texture),
+            );
         }
     }
 
@@ -2627,6 +2658,10 @@ impl GpuBackend for MetalGpu {
 
     fn live_texture_bytes(&self) -> usize {
         self.vram_budget.used_bytes() + total_live_mutable_texture_bytes()
+    }
+
+    fn completed_frame(&self) -> u64 {
+        self.completed_frame.load(Ordering::Acquire)
     }
 }
 
@@ -3496,5 +3531,109 @@ mod tests {
         assert_bgra_near(px_at(8, 16), [0x40, 0x80, 0xC0]);
         assert_bgra_near(px_at(24, 16), [0x80, 0x40, 0x20]);
         assert_bgra_near(px_at(40, 16), [0x30, 0x70, 0xB0]);
+    }
+
+    #[test]
+    fn metal_premultiplied_alpha_blending_and_completed_frame_trait() {
+        let mut gpu = MetalGpu::new_offscreen(48, 16, 1.0).expect("offscreen MetalGpu");
+        let clip = sp_bounds(0.0, 0.0, 48.0, 16.0);
+
+        // Straight-alpha 50% red sprite texture.
+        let mut red_half = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..(4 * 4) {
+            red_half.extend_from_slice(&[255, 0, 0, 128]);
+        }
+        let sprite_tex = gpu
+            .create_texture(4, 4, &red_half)
+            .expect("create 50% alpha red sprite");
+
+        // Premultiplied polychrome emoji tile (CoreGraphics premul: 50% red = (188, 0, 0, 128) in sRGB).
+        let mut poly_pixels = Vec::with_capacity(8 * 8 * 4);
+        for _ in 0..(8 * 8) {
+            poly_pixels.extend_from_slice(&[188, 0, 0, 128]);
+        }
+        let poly_tile = gpu
+            .atlases_mut()
+            .polychrome
+            .inner_mut()
+            .insert_with_pixels(
+                crate::gpu::atlas::AtlasGlyphKey::new(
+                    crate::id::FontId::INVALID,
+                    crate::platform::GlyphId(42),
+                    [0, 0],
+                    14.0,
+                    1.0,
+                ),
+                1,
+                size(DevicePixels(8), DevicePixels(8)),
+                &poly_pixels,
+            )
+            .expect("poly tile");
+
+        gpu.begin_frame(size(DevicePixels(48), DevicePixels(16)), 1.0);
+        // Opaque blue backdrop across entire target.
+        gpu.draw_quad(&QuadPrimitive {
+            bounds: clip,
+            clip,
+            corner_radii: Corners::default(),
+            border_widths: Edges::default(),
+            background: Background::from(rgb(0x0000FF)),
+            border_color: Hsla::default(),
+            border_style: BorderStyle::Solid,
+        });
+        // Left: 50% alpha red quad over blue.
+        let mut red_50 = Hsla::from(rgb(0xFF0000));
+        red_50.a = 0.5;
+        gpu.draw_quad(&QuadPrimitive {
+            bounds: sp_bounds(0.0, 0.0, 16.0, 16.0),
+            clip,
+            corner_radii: Corners::default(),
+            border_widths: Edges::default(),
+            background: Background::from(red_50),
+            border_color: Hsla::default(),
+            border_style: BorderStyle::Solid,
+        });
+        // Middle: 50% alpha straight-alpha red sprite over blue.
+        gpu.draw_sprite(&SpritePrimitive {
+            bounds: sp_bounds(16.0, 0.0, 16.0, 16.0),
+            clip,
+            texture: sprite_tex,
+            source_uv: bounds(point(0.0, 0.0), size(1.0, 1.0)),
+            opacity: 1.0,
+        });
+        // Right: premultiplied polychrome glyph tile over blue.
+        gpu.draw_glyph(&GlyphPrimitive {
+            bounds: sp_bounds(32.0, 0.0, 16.0, 16.0),
+            clip,
+            tile: poly_tile,
+            color: Hsla::from(rgb(0xFFFFFF)),
+        });
+        gpu.end_frame();
+        gpu.wait_idle();
+
+        // Verify GpuBackend::completed_frame trait method reflects real GPU completion.
+        let backend: &dyn GpuBackend = &gpu;
+        assert!(backend.completed_frame() >= 1);
+
+        let bgra = gpu.readback_offscreen_bgra().expect("readback");
+        let px_at = |x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * 48 + x) * 4;
+            [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]
+        };
+        // In linear space, 0.5 * 1.0 = 0.5 -> sRGB ~188 for both R and B channels.
+        let left = px_at(8, 8);
+        assert!(left[2].abs_diff(188) <= 3, "left R={}", left[2]);
+        assert!(left[0].abs_diff(188) <= 3, "left B={}", left[0]);
+        assert_eq!(left[3], 255);
+
+        let mid = px_at(24, 8);
+        assert!(mid[2].abs_diff(188) <= 3, "mid R={}", mid[2]);
+        assert!(mid[0].abs_diff(188) <= 3, "mid B={}", mid[0]);
+        assert_eq!(mid[3], 255);
+
+        let right = px_at(40, 8);
+        assert!(right[2].abs_diff(188) <= 3, "right R={}", right[2]);
+        assert!(right[0].abs_diff(188) <= 3, "right B={}", right[0]);
+        assert_eq!(right[3], 255);
     }
 }

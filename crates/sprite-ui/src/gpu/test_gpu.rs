@@ -535,6 +535,10 @@ impl GpuBackend for TestGpu {
         own + referenced
     }
 
+    fn completed_frame(&self) -> u64 {
+        self.completed_frame
+    }
+
     fn drawn_primitives(&self) -> &[DrawnPrimitive] {
         &self.drawn_primitives
     }

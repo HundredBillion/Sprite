@@ -572,6 +572,94 @@ impl Keystroke {
     }
 }
 
+/// Platform-independent raw keyboard event inputs fed into [`normalize_keystroke`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RawKeyInput<'a> {
+    /// Active modifier keys reported by the platform event.
+    pub modifiers: Modifiers,
+    /// Named/special key resolved from OS hardware keycode (e.g. `"enter"`, `"tab"`,
+    /// `"space"`, `"up"`, `"f1"`), taking precedence over character strings.
+    pub named_key: Option<&'static str>,
+    /// Unmodified character string for the physical key (e.g. layout base key without Shift).
+    pub unmodified: &'a str,
+    /// Character string with Shift applied.
+    pub with_shift: &'a str,
+    /// Fallback character string from the platform event.
+    pub characters: &'a str,
+    /// Printable text produced by the keystroke with layout modifiers applied.
+    pub printable: Option<&'a str>,
+}
+
+const FUNCTION_KEY_PUA_START: u32 = 0xF700;
+const FUNCTION_KEY_PUA_END: u32 = 0xF8FF;
+
+/// Normalizes platform-independent [`RawKeyInput`] into a canonical [`Keystroke`].
+///
+/// Rules:
+/// 1. When `named_key` is `Some`, it takes precedence without consulting character strings;
+///    for `"space"`, `key_char` is `Some(" ")` only when `!control && !platform`.
+/// 2. Under `Ctrl+Shift`, consumes `shift` and uses `with_shift` only for non-alphabetic
+///    keys where `with_shift != unmodified` (preserving `shift = true` for `Ctrl+Shift+T/D/E`).
+/// 3. Lowercases single ASCII characters for `key`.
+/// 4. Filters `key_char` to non-empty printable strings when `!control && !platform`,
+///    rejecting control characters and the `0xF700..=0xF8FF` function key range.
+pub fn normalize_keystroke(raw: RawKeyInput<'_>) -> Keystroke {
+    let mut modifiers = raw.modifiers;
+
+    if let Some(named) = raw.named_key {
+        let key_char = if named == "space" && !modifiers.control && !modifiers.platform {
+            Some(" ".to_owned())
+        } else {
+            None
+        };
+        return Keystroke {
+            modifiers,
+            key: named.to_owned(),
+            key_char,
+        };
+    }
+
+    let is_caseless_shifted = modifiers.control
+        && modifiers.shift
+        && !raw.with_shift.is_empty()
+        && raw.with_shift != raw.unmodified
+        && !raw.unmodified.chars().any(char::is_alphabetic);
+
+    let mut key = if is_caseless_shifted {
+        modifiers.shift = false;
+        raw.with_shift.to_owned()
+    } else if !raw.unmodified.is_empty() {
+        raw.unmodified.to_owned()
+    } else {
+        raw.characters.to_owned()
+    };
+
+    if key.len() == 1 && key.is_ascii() {
+        key.make_ascii_lowercase();
+    }
+
+    let key_char = if !modifiers.control && !modifiers.platform {
+        raw.printable
+            .filter(|s| {
+                !s.is_empty()
+                    && !s.chars().any(|c| {
+                        c.is_control()
+                            || (FUNCTION_KEY_PUA_START..=FUNCTION_KEY_PUA_END)
+                                .contains(&u32::from(c))
+                    })
+            })
+            .map(str::to_owned)
+    } else {
+        None
+    };
+
+    Keystroke {
+        modifiers,
+        key,
+        key_char,
+    }
+}
+
 fn display_modifiers(modifiers: &Modifiers, f: &mut Formatter<'_>) -> fmt::Result {
     if modifiers.control {
         if cfg!(target_os = "macos") {
@@ -1876,6 +1964,209 @@ mod tests {
     use proptest::prelude::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn key_normalizer_contract() {
+        // 1. All named/special keys take precedence over character strings.
+        for special in [
+            "enter",
+            "tab",
+            "backspace",
+            "escape",
+            "delete",
+            "left",
+            "right",
+            "up",
+            "down",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "insert",
+            "clear",
+            "f1",
+            "f2",
+            "f3",
+            "f4",
+            "f5",
+            "f6",
+            "f7",
+            "f8",
+            "f9",
+            "f10",
+            "f11",
+            "f12",
+        ] {
+            let ks = normalize_keystroke(RawKeyInput {
+                modifiers: Modifiers::none(),
+                named_key: Some(special),
+                unmodified: "x",
+                with_shift: "X",
+                characters: "x",
+                printable: Some("x"),
+            });
+            assert_eq!(ks.key, special, "named_key must take precedence");
+            assert_eq!(ks.key_char, None, "{special} must not emit key_char");
+        }
+
+        // 2. Shift+Tab preserves shift modifier and uses named_key.
+        let shift_tab = normalize_keystroke(RawKeyInput {
+            modifiers: Modifiers::shift(),
+            named_key: Some("tab"),
+            unmodified: "\t",
+            with_shift: "\u{19}",
+            characters: "\u{19}",
+            printable: Some("\u{19}"),
+        });
+        assert_eq!(shift_tab.key, "tab");
+        assert!(shift_tab.modifiers.shift);
+        assert_eq!(shift_tab.key_char, None);
+
+        // 3. Space vs Ctrl+Space vs Cmd+Space.
+        let space = normalize_keystroke(RawKeyInput {
+            modifiers: Modifiers::none(),
+            named_key: Some("space"),
+            unmodified: " ",
+            with_shift: " ",
+            characters: " ",
+            printable: Some(" "),
+        });
+        assert_eq!(space.key, "space");
+        assert_eq!(space.key_char.as_deref(), Some(" "));
+
+        let ctrl_space = normalize_keystroke(RawKeyInput {
+            modifiers: Modifiers::control(),
+            named_key: Some("space"),
+            unmodified: " ",
+            with_shift: " ",
+            characters: "\0",
+            printable: Some(" "),
+        });
+        assert_eq!(ctrl_space.key, "space");
+        assert!(ctrl_space.modifiers.control);
+        assert_eq!(ctrl_space.key_char, None);
+
+        let cmd_space = normalize_keystroke(RawKeyInput {
+            modifiers: Modifiers::command(),
+            named_key: Some("space"),
+            unmodified: " ",
+            with_shift: " ",
+            characters: " ",
+            printable: Some(" "),
+        });
+        assert_eq!(cmd_space.key, "space");
+        assert!(cmd_space.modifiers.platform);
+        assert_eq!(cmd_space.key_char, None);
+
+        // 4. Ctrl+Shift+T / D / E preserve shift = true and lowercase ASCII letter.
+        for (lower, upper, ctrl_char) in [
+            ("t", "T", "\u{14}"),
+            ("d", "D", "\u{04}"),
+            ("e", "E", "\u{05}"),
+        ] {
+            let ks = normalize_keystroke(RawKeyInput {
+                modifiers: Modifiers::control_shift(),
+                named_key: None,
+                unmodified: lower,
+                with_shift: upper,
+                characters: ctrl_char,
+                printable: Some(upper),
+            });
+            assert_eq!(ks.key, lower);
+            assert!(ks.modifiers.control);
+            assert!(ks.modifiers.shift, "Ctrl+Shift+{upper} must preserve shift");
+            assert_eq!(ks.key_char, None);
+        }
+
+        // 5. Ctrl+Shift+- / = / 0 consume shift and produce shifted punctuation.
+        for (unmod, shifted, ctrl_char) in [("-", "_", "\u{1f}"), ("=", "+", "="), ("0", ")", "0")]
+        {
+            let ks = normalize_keystroke(RawKeyInput {
+                modifiers: Modifiers::control_shift(),
+                named_key: None,
+                unmodified: unmod,
+                with_shift: shifted,
+                characters: ctrl_char,
+                printable: Some(shifted),
+            });
+            assert_eq!(ks.key, shifted);
+            assert!(ks.modifiers.control);
+            assert!(
+                !ks.modifiers.shift,
+                "Ctrl+Shift+{unmod} must consume shift and yield {shifted:?}"
+            );
+            assert_eq!(ks.key_char, None);
+        }
+
+        // 6. Cmd+C / V / Q / [ / ].
+        for (unmod, shifted) in [("c", "C"), ("v", "V"), ("q", "Q"), ("[", "{"), ("]", "}")] {
+            let ks = normalize_keystroke(RawKeyInput {
+                modifiers: Modifiers::command(),
+                named_key: None,
+                unmodified: unmod,
+                with_shift: shifted,
+                characters: unmod,
+                printable: Some(unmod),
+            });
+            assert_eq!(ks.key, unmod);
+            assert!(ks.modifiers.platform);
+            assert!(!ks.modifiers.control);
+            assert!(!ks.modifiers.shift);
+            assert_eq!(ks.key_char, None);
+        }
+
+        // 7. ASCII single-char lowercasing & printable key_char filtering.
+        let shift_a = normalize_keystroke(RawKeyInput {
+            modifiers: Modifiers::shift(),
+            named_key: None,
+            unmodified: "A",
+            with_shift: "A",
+            characters: "A",
+            printable: Some("A"),
+        });
+        assert_eq!(shift_a.key, "a");
+        assert!(shift_a.modifiers.shift);
+        assert_eq!(shift_a.key_char.as_deref(), Some("A"));
+
+        let ctrl_filtered = normalize_keystroke(RawKeyInput {
+            modifiers: Modifiers::none(),
+            named_key: None,
+            unmodified: "a",
+            with_shift: "A",
+            characters: "a",
+            printable: Some("\u{07}"),
+        });
+        assert_eq!(ctrl_filtered.key_char, None);
+
+        for pua in ["\u{f700}", "\u{f704}", "\u{f8ff}"] {
+            let pua_filtered = normalize_keystroke(RawKeyInput {
+                modifiers: Modifiers::none(),
+                named_key: None,
+                unmodified: "a",
+                with_shift: "A",
+                characters: "a",
+                printable: Some(pua),
+            });
+            assert_eq!(
+                pua_filtered.key_char, None,
+                "0xF700..=0xF8FF must be filtered out of key_char"
+            );
+        }
+
+        // 8. Unicode text passes through with printable key_char intact.
+        for text in ["é", "ß", "日", "🦀"] {
+            let ks = normalize_keystroke(RawKeyInput {
+                modifiers: Modifiers::none(),
+                named_key: None,
+                unmodified: text,
+                with_shift: text,
+                characters: text,
+                printable: Some(text),
+            });
+            assert_eq!(ks.key, text);
+            assert_eq!(ks.key_char.as_deref(), Some(text));
+        }
+    }
 
     #[test]
     fn keystroke_parse_shift_and_punctuation_rules() {
