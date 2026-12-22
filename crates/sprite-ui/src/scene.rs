@@ -10,8 +10,8 @@ use crate::geometry::{
 };
 use crate::gpu::{
     AtlasTile, GlyphPrimitive, GpuBackend, GridCellInstance, GridDecorationInstance, PathPrimitive,
-    PathVertex as GpuPathVertex, QuadPrimitive, SpritePrimitive, TexturePlacementRef,
-    UnderlinePrimitive,
+    PathVertex as GpuPathVertex, QuadPrimitive, ShadowPrimitive, SpritePrimitive,
+    TexturePlacementRef, UnderlinePrimitive,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::gpu::{DrawnKind, DrawnPrimitive, TextureLayer};
@@ -930,14 +930,12 @@ impl Scene {
         for (_, _, prim) in ordered {
             match prim {
                 Primitive::Shadow(s) => {
-                    gpu.draw_quad(&QuadPrimitive {
+                    gpu.draw_shadow(&ShadowPrimitive {
                         bounds: s.bounds,
                         clip: s.content_mask.bounds,
                         corner_radii: s.corner_radii,
-                        border_widths: Edges::all(ScaledPixels::ZERO),
-                        background: Background::from(s.color),
-                        border_color: crate::geometry::transparent_black(),
-                        border_style: BorderStyle::Solid,
+                        color: s.color,
+                        blur_radius: s.blur_radius,
                     });
                 }
                 Primitive::Quad(q) => {

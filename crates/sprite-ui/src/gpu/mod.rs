@@ -106,6 +106,21 @@ pub struct QuadPrimitive {
     pub border_style: BorderStyle,
 }
 
+/// Drop-shadow draw payload submitted to [`GpuBackend::draw_shadow`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowPrimitive {
+    /// Unblurred shadow box bounds in scaled pixels.
+    pub bounds: Bounds<ScaledPixels>,
+    /// Clip bounds in scaled pixels.
+    pub clip: Bounds<ScaledPixels>,
+    /// Corner radii in scaled pixels.
+    pub corner_radii: Corners<ScaledPixels>,
+    /// Shadow color.
+    pub color: Hsla,
+    /// Gaussian blur radius in scaled pixels.
+    pub blur_radius: ScaledPixels,
+}
+
 /// Glyph draw payload submitted to [`GpuBackend::draw_glyph`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphPrimitive {
@@ -474,6 +489,21 @@ pub trait GpuBackend {
 
     /// Draws a quad primitive.
     fn draw_quad(&mut self, quad: &QuadPrimitive);
+
+    /// Draws a Gaussian-blurred drop shadow primitive.
+    ///
+    /// Default implementation falls back to [`Self::draw_quad`].
+    fn draw_shadow(&mut self, shadow: &ShadowPrimitive) {
+        self.draw_quad(&QuadPrimitive {
+            bounds: shadow.bounds,
+            clip: shadow.clip,
+            corner_radii: shadow.corner_radii,
+            border_widths: Edges::all(ScaledPixels::ZERO),
+            background: Background::from(shadow.color),
+            border_color: crate::geometry::transparent_black(),
+            border_style: BorderStyle::Solid,
+        });
+    }
 
     /// Draws a rasterized glyph tile.
     fn draw_glyph(&mut self, glyph: &GlyphPrimitive);

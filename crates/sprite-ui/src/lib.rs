@@ -59,7 +59,7 @@ pub use gpu::MetalGpu;
 pub use gpu::{
     AtlasTextureId, AtlasTextureKind, AtlasTile, DEFAULT_VRAM_BUDGET_BYTES, GpuBackend, GpuError,
     GridCellInstance, GridDecorationInstance, MAX_TEXTURE_DIMENSION, PathPrimitive, PathVertex,
-    QuadPrimitive, RetiredEntry, RetirementRing, SpritePrimitive, TextureLayer,
+    QuadPrimitive, RetiredEntry, RetirementRing, ShadowPrimitive, SpritePrimitive, TextureLayer,
     TexturePlacementRef, UnderlinePrimitive, VramBudget, VramBudgetError,
 };
 #[cfg(any(test, feature = "test-support"))]

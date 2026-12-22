@@ -30,8 +30,8 @@ use crate::gpu::atlas::{AtlasSet, PendingAtlasUpload};
 use crate::gpu::{
     AtlasTextureKind, DEFAULT_VRAM_BUDGET_BYTES, FrameToken, GlyphPrimitive, GpuBackend, GpuError,
     GridCellInstance, GridDecorationInstance, MAX_TEXTURE_DIMENSION, PathPrimitive, PathVertex,
-    QuadPrimitive, RetirementRing, SpritePrimitive, TextureLayer, TexturePlacementRef,
-    UnderlinePrimitive, VramBudget,
+    QuadPrimitive, RetirementRing, ShadowPrimitive, SpritePrimitive, TextureLayer,
+    TexturePlacementRef, UnderlinePrimitive, VramBudget,
 };
 use crate::id::TextureId;
 use crate::retained::{
@@ -95,6 +95,17 @@ struct MetalUnderlineInstance {
     color_hsla: [f32; 4],
     thickness: f32,
     wavy: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct MetalShadowInstance {
+    bounds: [f32; 4],
+    clip: [f32; 4],
+    corner_radii: [f32; 4],
+    color_hsla: [f32; 4],
+    blur_radius: f32,
+    _pad: [f32; 3],
 }
 
 #[repr(C)]
@@ -286,6 +297,7 @@ struct QueuedGrid {
 
 enum QueuedDraw {
     Quad(QuadPrimitive),
+    Shadow(ShadowPrimitive),
     Underline(UnderlinePrimitive),
     Glyph(GlyphPrimitive),
     Sprite(SpritePrimitive),
@@ -295,6 +307,7 @@ enum QueuedDraw {
 
 struct Pipelines {
     quad: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    shadow: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     underline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     glyph: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     sprite: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -603,6 +616,12 @@ impl MetalGpu {
                 &library,
                 ns_string!("quad_vertex"),
                 ns_string!("quad_fragment"),
+            )?,
+            shadow: build_pipeline(
+                &device,
+                &library,
+                ns_string!("shadow_vertex"),
+                ns_string!("shadow_fragment"),
             )?,
             underline: build_pipeline(
                 &device,
@@ -1489,6 +1508,7 @@ impl MetalGpu {
                     }
                 }
                 QueuedDraw::Quad(_)
+                | QueuedDraw::Shadow(_)
                 | QueuedDraw::Underline(_)
                 | QueuedDraw::Glyph(_)
                 | QueuedDraw::Path(_) => {}
@@ -1563,6 +1583,9 @@ impl MetalGpu {
             let step = match draw {
                 QueuedDraw::Quad(q) => {
                     self.encode_quad(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &q)
+                }
+                QueuedDraw::Shadow(s) => {
+                    self.encode_shadow(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &s)
                 }
                 QueuedDraw::Underline(u) => {
                     self.encode_underline(&encoder, slot_idx, target_w, target_h, vp_w, vp_h, &u)
@@ -1694,6 +1717,80 @@ impl MetalGpu {
         encoder.setRenderPipelineState(&self.pipelines.quad);
         encoder.setScissorRect(scissor);
         // SAFETY: offsets and buffers remain live through `endEncoding` / command buffer completion.
+        unsafe {
+            encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+            encoder.setVertexBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
+            encoder.setFragmentBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
+            encoder.setFragmentBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
+            encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                objc2_metal::MTLPrimitiveType::Triangle,
+                0,
+                6,
+                1,
+            );
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_shadow(
+        &mut self,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        slot_idx: usize,
+        target_w: u32,
+        target_h: u32,
+        vp_w: f32,
+        vp_h: f32,
+        s: &ShadowPrimitive,
+    ) -> Result<(), GpuError> {
+        let Some(scissor) = clamp_scissor_rect(s.clip, target_w, target_h) else {
+            return Ok(());
+        };
+        if !is_valid_nonempty_bounds(s.bounds) {
+            return Ok(());
+        }
+        let inst = MetalShadowInstance {
+            bounds: bounds_to_array(s.bounds),
+            clip: bounds_to_array(s.clip),
+            corner_radii: [
+                s.corner_radii.top_left.0,
+                s.corner_radii.top_right.0,
+                s.corner_radii.bottom_right.0,
+                s.corner_radii.bottom_left.0,
+            ],
+            color_hsla: [s.color.h, s.color.s, s.color.l, s.color.a],
+            blur_radius: if s.blur_radius.0.is_finite() {
+                s.blur_radius.0.max(0.0)
+            } else {
+                0.0
+            },
+            _pad: [0.0; 3],
+        };
+        let uniforms = MetalQuadUniforms {
+            viewport_width: vp_w,
+            viewport_height: vp_h,
+            count: 1,
+            _pad: 0,
+        };
+        let frame_token = self.current_frame_token();
+        let (inst_buf, inst_off) = Self::alloc_geometry(
+            &self.device,
+            &mut self.frame_slots[slot_idx],
+            &mut self.retirement_ring,
+            frame_token,
+            bytemuck::bytes_of(&inst),
+        )?;
+        let (uni_buf, uni_off) = Self::alloc_geometry(
+            &self.device,
+            &mut self.frame_slots[slot_idx],
+            &mut self.retirement_ring,
+            frame_token,
+            bytemuck::bytes_of(&uniforms),
+        )?;
+
+        encoder.setRenderPipelineState(&self.pipelines.shadow);
+        encoder.setScissorRect(scissor);
+        // SAFETY: offsets and buffers remain live through command buffer completion.
         unsafe {
             encoder.setVertexBuffer_offset_atIndex(Some(&inst_buf), inst_off, 0);
             encoder.setVertexBuffer_offset_atIndex(Some(&uni_buf), uni_off, 1);
@@ -2350,6 +2447,10 @@ impl GpuBackend for MetalGpu {
 
     fn draw_quad(&mut self, quad: &QuadPrimitive) {
         self.queued_draws.push(QueuedDraw::Quad(quad.clone()));
+    }
+
+    fn draw_shadow(&mut self, shadow: &ShadowPrimitive) {
+        self.queued_draws.push(QueuedDraw::Shadow(shadow.clone()));
     }
 
     fn draw_glyph(&mut self, glyph: &GlyphPrimitive) {
@@ -3635,5 +3736,44 @@ mod tests {
         assert!(right[2].abs_diff(188) <= 3, "right R={}", right[2]);
         assert!(right[0].abs_diff(188) <= 3, "right B={}", right[0]);
         assert_eq!(right[3], 255);
+    }
+
+    #[test]
+    fn shadow_renders_soft_gaussian_falloff() {
+        let mut gpu = MetalGpu::new_offscreen(64, 64, 1.0).expect("MetalGpu::new_offscreen");
+        let clip = sp_bounds(0.0, 0.0, 64.0, 64.0);
+
+        gpu.begin_frame(Size::new(DevicePixels(64), DevicePixels(64)), 1.0);
+        gpu.draw_shadow(&ShadowPrimitive {
+            bounds: sp_bounds(20.0, 20.0, 24.0, 24.0),
+            clip,
+            corner_radii: Corners::all(ScaledPixels(4.0)),
+            color: Hsla::from(rgb(0x000000)),
+            blur_radius: ScaledPixels(4.0),
+        });
+        gpu.end_frame();
+        gpu.wait_idle();
+
+        let bgra = gpu.readback_offscreen_bgra().expect("readback");
+        let alpha_at = |x: usize, y: usize| -> u8 { bgra[(y * 64 + x) * 4 + 3] };
+
+        let center = alpha_at(32, 32);
+        let edge = alpha_at(44, 32);
+        let halo = alpha_at(47, 32);
+        let far = alpha_at(62, 32);
+
+        assert!(
+            center >= 245,
+            "center alpha should be near-opaque: {center}"
+        );
+        assert!(
+            edge > 80 && edge < 180,
+            "edge alpha should be ~50% Gaussian falloff: {edge}"
+        );
+        assert!(
+            halo > 10 && halo < edge,
+            "halo outside box should decay smoothly: halo={halo}, edge={edge}"
+        );
+        assert_eq!(far, 0, "far pixel outside 3*sigma must be transparent");
     }
 }

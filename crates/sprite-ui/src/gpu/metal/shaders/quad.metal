@@ -32,6 +32,15 @@ struct MetalUnderlineInstance {
     uint wavy;
 };
 
+struct MetalShadowInstance {
+    float bounds[4];
+    float clip[4];
+    float corner_radii[4];
+    float color_hsla[4];
+    float blur_radius;
+    float _pad[3];
+};
+
 static inline float2 quad_unit_vertex(uint vid) {
     switch (vid) {
         case 0u: return float2(0.0f, 0.0f);
@@ -364,4 +373,129 @@ fragment float4 underline_fragment(
     float dist_px = dist * h;
     float alpha = clamp(0.5f - max(-(dist_px + half_t), dist_px - half_t), 0.0f, 1.0f);
     return in.color * alpha;
+}
+
+// Analytical Gaussian-blurred rounded rectangle shadow (Evan Wallace / GPUI formulation).
+static inline float2 shadow_erf(float2 x) {
+    float2 s = sign(x);
+    float2 a = fabs(x);
+    float2 t = 1.0f + (0.278393f + (0.230389f + 0.078108f * (a * a)) * a) * a;
+    float2 t2 = t * t;
+    return s - s / (t2 * t2);
+}
+
+static inline float shadow_blur_along_x(float x, float y, float sigma, float corner, float2 half_size) {
+    float delta = min(half_size.y - corner - fabs(y), 0.0f);
+    float curved = half_size.x - corner + sqrt(max(0.0f, corner * corner - delta * delta));
+    float2 integral = 0.5f + 0.5f * shadow_erf((x + float2(-curved, curved)) * (sqrt(0.5f) / sigma));
+    return integral.y - integral.x;
+}
+
+struct ShadowVertexOut {
+    float4 position [[position]];
+    uint shadow_id [[flat]];
+    uint valid [[flat]];
+    float4 color [[flat]];
+    float clip_distance [[clip_distance]][4];
+};
+
+struct ShadowFragmentIn {
+    float4 position [[position]];
+    uint shadow_id [[flat]];
+    uint valid [[flat]];
+    float4 color [[flat]];
+};
+
+vertex ShadowVertexOut shadow_vertex(
+    uint vertex_id [[vertex_id]],
+    uint instance_id [[instance_id]],
+    constant MetalShadowInstance *shadows [[buffer(0)]],
+    constant MetalQuadUniforms &uniforms [[buffer(1)]]
+) {
+    ShadowVertexOut out;
+    out.shadow_id = instance_id;
+    out.valid = 0u;
+    out.color = float4(0.0f);
+    out.clip_distance[0] = -1.0f;
+    out.clip_distance[1] = -1.0f;
+    out.clip_distance[2] = -1.0f;
+    out.clip_distance[3] = -1.0f;
+
+    if (instance_id >= uniforms.count || vertex_id >= 6u) {
+        out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
+        return out;
+    }
+
+    MetalShadowInstance s = shadows[instance_id];
+    float2 s_size = max(float2(s.bounds[2], s.bounds[3]), float2(0.0f));
+    float2 c_size = max(float2(s.clip[2], s.clip[3]), float2(0.0f));
+    if (s_size.x <= 0.0f || s_size.y <= 0.0f || c_size.x <= 0.0f || c_size.y <= 0.0f) {
+        out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
+        return out;
+    }
+
+    float margin = 3.0f * max(s.blur_radius, 0.0f);
+    float2 expanded_origin = float2(s.bounds[0], s.bounds[1]) - float2(margin);
+    float2 expanded_size = s_size + float2(margin * 2.0f);
+
+    float2 unit = quad_unit_vertex(vertex_id);
+    float2 pos = expanded_origin + unit * expanded_size;
+    float2 vp = max(float2(uniforms.viewport_width, uniforms.viewport_height), float2(1.0f));
+    float2 ndc = (pos / vp) * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f);
+
+    out.position = float4(ndc, 0.0f, 1.0f);
+    out.valid = 1u;
+    out.color = hsla_to_linear_premul(s.color_hsla[0], s.color_hsla[1], s.color_hsla[2], s.color_hsla[3]);
+
+    out.clip_distance[0] = pos.x - s.clip[0];
+    out.clip_distance[1] = (s.clip[0] + c_size.x) - pos.x;
+    out.clip_distance[2] = pos.y - s.clip[1];
+    out.clip_distance[3] = (s.clip[1] + c_size.y) - pos.y;
+    return out;
+}
+
+fragment float4 shadow_fragment(
+    ShadowFragmentIn in [[stage_in]],
+    constant MetalShadowInstance *shadows [[buffer(0)]],
+    constant MetalQuadUniforms &uniforms [[buffer(1)]]
+) {
+    if (in.valid == 0u || in.shadow_id >= uniforms.count) {
+        return float4(0.0f);
+    }
+
+    MetalShadowInstance s = shadows[in.shadow_id];
+    float2 origin = float2(s.bounds[0], s.bounds[1]);
+    float2 sz = float2(s.bounds[2], s.bounds[3]);
+    float2 half_size = sz * 0.5f;
+    float2 center = origin + half_size;
+    float2 center_to_point = in.position.xy - center;
+
+    float4 radii = float4(s.corner_radii[0], s.corner_radii[1], s.corner_radii[2], s.corner_radii[3]);
+    float corner_radius = clamp(quad_pick_corner_radius(center_to_point, radii), 0.0f, min(half_size.x, half_size.y));
+
+    float sigma = max(s.blur_radius, 0.0f);
+    if (sigma <= 0.5f) {
+        float2 corner_to_point = fabs(center_to_point) - half_size + float2(corner_radius);
+        float outer_sdf = quad_sdf_impl(corner_to_point, corner_radius);
+        float alpha = clamp(0.5f - outer_sdf, 0.0f, 1.0f);
+        return in.color * alpha;
+    }
+
+    float low = max(center_to_point.y - 3.0f * sigma, -half_size.y);
+    float high = min(center_to_point.y + 3.0f * sigma, half_size.y);
+    if (low >= high) {
+        return float4(0.0f);
+    }
+
+    float step = (high - low) / 12.0f;
+    float inv_2sigma2 = 0.5f / (sigma * sigma);
+    float norm = 1.0f / (sqrt(2.0f * M_PI_F) * sigma);
+    float sum = 0.0f;
+    for (int i = 0; i < 12; ++i) {
+        float y = low + (float(i) + 0.5f) * step;
+        float dy = center_to_point.y - y;
+        float weight = exp(-(dy * dy) * inv_2sigma2) * norm * step;
+        sum += shadow_blur_along_x(center_to_point.x, y, sigma, corner_radius, half_size) * weight;
+    }
+    return in.color * clamp(sum, 0.0f, 1.0f);
 }

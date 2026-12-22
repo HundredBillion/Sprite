@@ -8,8 +8,8 @@ use crate::geometry::{
 use crate::gpu::{
     AtlasTextureId, AtlasTextureKind, DEFAULT_VRAM_BUDGET_BYTES, DrawnKind, DrawnPrimitive,
     GlyphPrimitive, GpuBackend, GpuError, GridCellInstance, GridDecorationInstance,
-    MAX_TEXTURE_DIMENSION, PathPrimitive, QuadPrimitive, RetirementRing, SpritePrimitive,
-    TextureLayer, TexturePlacementRef, UnderlinePrimitive, VramBudget,
+    MAX_TEXTURE_DIMENSION, PathPrimitive, QuadPrimitive, RetirementRing, ShadowPrimitive,
+    SpritePrimitive, TextureLayer, TexturePlacementRef, UnderlinePrimitive, VramBudget,
 };
 use crate::id::TextureId;
 use crate::retained::{alloc_texture_id, free_texture_id, live_bytes_for_handle};
@@ -238,6 +238,15 @@ impl GpuBackend for TestGpu {
             bounds: quad.bounds,
             background: Some(quad.background),
             clip: quad.clip,
+        });
+    }
+
+    fn draw_shadow(&mut self, shadow: &ShadowPrimitive) {
+        self.drawn_primitives.push(DrawnPrimitive {
+            kind: DrawnKind::Shadow,
+            bounds: shadow.bounds,
+            background: Some(Background::from(shadow.color)),
+            clip: shadow.clip,
         });
     }
 
