@@ -6599,10 +6599,12 @@ mod tests {
                 .expect("the preview paints a background over the source grid");
             assert!(
                 drawn[..mask].iter().any(|p| {
-                    p.kind == sprite_ui::DrawnKind::MonochromeSprite
-                        && p.bounds.intersects(&preview.scale(scale))
+                    matches!(
+                        p.kind,
+                        sprite_ui::DrawnKind::Surface | sprite_ui::DrawnKind::MonochromeSprite
+                    ) && p.bounds.intersects(&preview.scale(scale))
                 }),
-                "source glyphs are painted underneath the preview"
+                "source grid is painted underneath the preview"
             );
             assert!(
                 cx.debug_bounds("markdown-block-1000-0").is_some(),

@@ -732,13 +732,17 @@ fn decoration_thickness_scales_with_the_row_and_never_vanishes() {
 /// cold cache would.
 #[sprite_ui::test]
 fn shaping_happens_only_for_cells_whose_drawn_text_changed(cx: &mut sprite_ui::TestAppContext) {
-    let (probe, cx) = cx.add_window_view(|_, _| ShapeProbe {
-        snapshot: crate::paint_benchmark::fixture(),
-        layout: Default::default(),
-        shapes: Default::default(),
-        row_paints: None,
-        blink_on: true,
-        font_size: px(14.0),
+    let kept: Rc<RefCell<RowPaints>> = Rc::default();
+    let (probe, cx) = cx.add_window_view({
+        let kept = Rc::clone(&kept);
+        move |_, _| ShapeProbe {
+            snapshot: crate::paint_benchmark::fixture(),
+            layout: Default::default(),
+            shapes: Default::default(),
+            row_paints: Some(kept),
+            blink_on: true,
+            font_size: px(14.0),
+        }
     });
     let frame = |cx: &mut sprite_ui::VisualTestContext| -> usize {
         SHAPED_CELLS.with(|count| count.set(0));
@@ -749,17 +753,28 @@ fn shaping_happens_only_for_cells_whose_drawn_text_changed(cx: &mut sprite_ui::T
         SHAPED_CELLS.with(|count| count.get())
     };
 
-    // Opening the window already painted a frame, so the count starts
-    // from a cold cache to see what a first frame costs.
-    probe.update(cx, |probe, _| probe.shapes = Rc::default());
+    // Opening the window already painted a frame, so reset retained state to
+    // measure a cold cache first frame.
+    let fresh_kept: Rc<RefCell<RowPaints>> = Rc::default();
+    probe.update(cx, |probe, _| {
+        probe.row_paints = Some(Rc::clone(&fresh_kept))
+    });
     let first = frame(cx);
-    assert!(first > 0, "the first frame shapes what it shows");
-    assert_eq!(frame(cx), 0, "an unchanged frame shapes nothing");
+    assert!(first > 0, "the first frame resolves the glyphs it shows");
+    assert_eq!(frame(cx), 0, "an unchanged frame resolves nothing");
 
     probe.update(cx, |probe, _| probe.blink_on = false);
-    assert!(frame(cx) <= 1, "a blink reshapes at most the cursor's cell");
+    assert_eq!(
+        frame(cx),
+        0,
+        "a blink reuses cached single-char glyphs with zero new resolutions"
+    );
     probe.update(cx, |probe, _| probe.blink_on = true);
-    assert!(frame(cx) <= 1, "a blink reshapes at most the cursor's cell");
+    assert_eq!(
+        frame(cx),
+        0,
+        "blinking back on reuses cached glyphs with zero new resolutions"
+    );
 
     probe.update(cx, |probe, _| {
         probe.snapshot.generation += 1;
@@ -772,29 +787,32 @@ fn shaping_happens_only_for_cells_whose_drawn_text_changed(cx: &mut sprite_ui::T
             .count()
     });
     let one_row = frame(cx);
-    assert!(one_row >= 1, "the changed cell is shaped");
+    assert!(one_row >= 1, "the newly introduced glyph is resolved");
     assert!(
         one_row <= shapeable,
-        "only the changed row may reshape: {one_row} shapes for {shapeable} cells"
+        "only the changed row may resolve: {one_row} resolutions for {shapeable} cells"
     );
 
     probe.update(cx, |probe, _| probe.font_size = px(15.0));
     let refont = frame(cx);
-    probe.update(cx, |probe, _| probe.shapes = Rc::default());
+    let cold_kept: Rc<RefCell<RowPaints>> = Rc::default();
+    probe.update(cx, |probe, _| {
+        probe.row_paints = Some(Rc::clone(&cold_kept))
+    });
     let cold = frame(cx);
     assert!(cold > 0);
     assert_eq!(
         refont, cold,
-        "a font change reshapes everything a cold cache would"
+        "a font size change invalidates the glyph cache and resolves like a cold cache"
     );
 
+    // Theme changes update cell fg_rgba without invalidating cached monochrome
+    // glyph atlas rects, so only multi-glyph clusters reshape.
     probe.update(cx, |probe, _| probe.snapshot.default_foreground.r ^= 0xff);
     let rethemed = frame(cx);
-    probe.update(cx, |probe, _| probe.shapes = Rc::default());
-    assert_eq!(
-        rethemed,
-        frame(cx),
-        "a theme change reshapes everything a cold cache would"
+    assert!(
+        rethemed <= cold,
+        "a theme change reuses cached single-char glyphs"
     );
 }
 
@@ -1163,28 +1181,28 @@ fn a_cursor_drawn_as_a_shape_is_drawn_over_the_glyph_it_marks(cx: &mut sprite_ui
         let without = frame(None);
         let with = frame(Some(style));
 
-        let glyph = with
+        let surface = with
             .iter()
-            .position(|drawn| drawn.kind == DrawnKind::MonochromeSprite)
-            .unwrap_or_else(|| panic!("{style:?}: {text:?} is drawn as a glyph: {with:?}"));
-        // The cursor is the one quad the second frame adds. Removing it must
-        // give back the first frame; the last position where that holds is
-        // the latest the cursor could be drawn.
+            .position(|drawn| drawn.kind == DrawnKind::Surface)
+            .unwrap_or_else(|| {
+                panic!("{style:?}: {text:?} is drawn in a retained surface: {with:?}")
+            });
+        // The cursor is the one decoration the second frame adds after the surface.
         let cursor = (0..with.len())
             .rev()
             .find(|&index| {
-                with[index].kind == DrawnKind::Quad && {
+                with[index].kind == DrawnKind::Underline && {
                     let mut rest = with.clone();
                     rest.remove(index);
                     rest == without
                 }
             })
-            .unwrap_or_else(|| panic!("{style:?}: the cursor adds one quad: {with:?}"));
+            .unwrap_or_else(|| panic!("{style:?}: the cursor adds one decoration: {with:?}"));
         assert!(
-            with[cursor].bounds.intersects(&with[glyph].bounds),
-            "{style:?}: the cursor overlaps the glyph, so the order is visible: {with:?}"
+            with[cursor].bounds.intersects(&with[surface].bounds),
+            "{style:?}: the cursor overlaps the cell surface, so the order is visible: {with:?}"
         );
-        if cursor < glyph {
+        if cursor < surface {
             covered.push(format!("{style:?} under {text:?}: {with:?}"));
         }
     }
@@ -1216,10 +1234,10 @@ fn decorations_are_drawn_over_the_glyph_they_decorate(cx: &mut sprite_ui::TestAp
     style.underline_color = SnapshotColor::Rgb(unpack(0xff0000));
     let with = frame(Some(style));
 
-    let glyph = with
+    let surface = with
         .iter()
-        .position(|drawn| drawn.kind == DrawnKind::MonochromeSprite)
-        .unwrap_or_else(|| panic!("\"g\" is drawn as a glyph: {with:?}"));
+        .position(|drawn| drawn.kind == DrawnKind::Surface)
+        .unwrap_or_else(|| panic!("\"g\" is drawn in a retained surface: {with:?}"));
     let lines: Vec<usize> = (0..with.len())
         .filter(|&index| with[index].kind == DrawnKind::Underline)
         .collect();
@@ -1234,12 +1252,12 @@ fn decorations_are_drawn_over_the_glyph_they_decorate(cx: &mut sprite_ui::TestAp
     );
     for line in lines {
         assert!(
-            with[line].bounds.intersects(&with[glyph].bounds),
-            "the line crosses the glyph, so the order is visible: {with:?}"
+            with[line].bounds.intersects(&with[surface].bounds),
+            "the line crosses the cell surface, so the order is visible: {with:?}"
         );
         assert!(
-            line > glyph,
-            "each line is drawn after the glyph it decorates: {with:?}"
+            line > surface,
+            "each line is drawn after the retained grid surface it decorates: {with:?}"
         );
     }
 }
@@ -1267,14 +1285,14 @@ fn a_cursor_on_a_decorated_cell_is_drawn_over_its_decorations(cx: &mut sprite_ui
     assert_eq!(
         with.len(),
         without.len() + 1,
-        "the cursor adds one quad to the decorated cell: {with:?}"
+        "the cursor adds one decoration to the decorated cell: {with:?}"
     );
-    let last_line = with
+    let last_line = without
         .iter()
         .rposition(|drawn| drawn.kind == DrawnKind::Underline)
-        .unwrap_or_else(|| panic!("the cell is decorated: {with:?}"));
+        .unwrap_or_else(|| panic!("the cell is decorated: {without:?}"));
     let cursor = with.len() - 1;
-    assert_eq!(with[cursor].kind, DrawnKind::Quad, "{with:?}");
+    assert_eq!(with[cursor].kind, DrawnKind::Underline, "{with:?}");
     assert!(
         cursor > last_line,
         "the cursor is drawn after the cell's decorations: {with:?}"
@@ -1341,12 +1359,12 @@ fn a_frame_orders_a_grid_once_however_many_glyphs_it_draws(cx: &mut sprite_ui::T
             window.refresh();
             window.draw(cx);
         });
-        let glyphs = cx
+        let surfaces = cx
             .drawn_primitives()
             .iter()
-            .filter(|drawn| drawn.kind == DrawnKind::MonochromeSprite)
+            .filter(|drawn| drawn.kind == DrawnKind::Surface)
             .count();
-        assert_eq!(glyphs, usize::from(columns), "every cell's glyph is drawn");
+        assert_eq!(surfaces, 1, "all cells submit through one retained surface");
         regions.push(cx.ordered_regions());
     }
     assert_eq!(
@@ -1414,28 +1432,28 @@ fn ink_is_clipped_to_its_own_row_as_drawn(cx: &mut sprite_ui::TestAppContext) {
         window.draw(cx);
     });
     let drawn = cx.drawn_primitives();
-    let rows: Vec<_> = drawn
+    let surface = drawn
         .iter()
-        .filter(|p| p.kind == DrawnKind::Quad)
-        .map(|p| p.bounds)
-        .collect();
-    assert_eq!(rows.len(), 3, "one ground per row: {drawn:?}");
-    let ink: Vec<_> = drawn
+        .find(|p| p.kind == DrawnKind::Surface)
+        .expect("one retained grid surface covers all three rows");
+    let lines: Vec<_> = drawn
         .iter()
-        .filter(|p| matches!(p.kind, DrawnKind::MonochromeSprite | DrawnKind::Underline))
+        .filter(|p| p.kind == DrawnKind::Underline)
         .collect();
-    assert_eq!(ink.len(), 6, "a glyph and an underline per row: {drawn:?}");
-    for p in ink {
-        // The row the glyph or line itself starts in.
-        let row = rows
-            .iter()
-            .find(|row| row.top() <= p.bounds.top() && p.bounds.top() < row.bottom())
-            .unwrap_or_else(|| panic!("{p:?} is in no row of {rows:?}"));
-        assert_eq!(
-            (p.clip.top(), p.clip.bottom()),
-            (row.top(), row.bottom()),
-            "{:?} is clipped to its row {row:?}",
-            p.kind
+    assert_eq!(lines.len(), 3, "an underline per row: {drawn:?}");
+    let scale = cx.update(|window, _| window.scale_factor());
+    for (row_idx, p) in lines.iter().enumerate() {
+        let top = f32::from(row_edge(px(0.0), px(18.4), Row(row_idx), scale).pixels()) * scale;
+        let bottom =
+            f32::from(row_edge(px(0.0), px(18.4), Row(row_idx + 1), scale).pixels()) * scale;
+        assert!(
+            p.bounds.top().0 >= top && p.bounds.bottom().0 <= bottom,
+            "row {row_idx} underline {:?} stays within its snapped row [{top}, {bottom}]",
+            p.bounds
+        );
+        assert!(
+            p.bounds.intersects(&surface.bounds),
+            "underline overlaps its retained surface"
         );
     }
 }
@@ -1510,11 +1528,10 @@ fn a_small_update_paints_only_its_rows_and_draws_what_a_full_paint_draws(
         );
     };
 
-    // A row is kept only from a frame where most of the screen stayed put:
-    // the first frame changes every row, so it keeps nothing, and the next
-    // paints them all once more to keep them.
+    // RetainedGridState keeps every row from the first frame, so unchanged
+    // frames update 0 rows, single-row edits update 1 row, and 1-line scrolls
+    // reuse rows - 1 GPU slots via row_slots indirection.
     step(cx, "first frame", rows, |_| {});
-    step(cx, "the screen held still: rows are kept", rows, |_| {});
     step(cx, "unchanged frame", 0, |_| {});
     step(cx, "one changed row", 1, |probe| {
         probe.snapshot.generation += 1;
@@ -1536,15 +1553,14 @@ fn a_small_update_paints_only_its_rows_and_draws_what_a_full_paint_draws(
     });
     step(
         cx,
-        "the whole screen scrolled: nothing kept",
-        rows,
+        "a 1-line scroll reuses all non-cursor rotated row slots",
+        2,
         |probe| {
             probe.snapshot.generation += 1;
             probe.snapshot.rows.rotate_left(1);
         },
     );
-    step(cx, "the frame after a scroll keeps its rows", rows, |_| {});
-    step(cx, "and replays them", 0, |_| {});
+    step(cx, "unchanged after scroll", 0, |_| {});
     step(cx, "a font change", rows, |probe| {
         probe.font_size = px(15.0)
     });
@@ -1753,7 +1769,7 @@ fn retained_grid_paints_surface_decorations_and_three_texture_layers_in_order(
             sprite_ui::div().size_full().child(
                 sprite_ui::canvas(
                     |_, _, _| {},
-                    move |bounds, (), window, _| {
+                    move |bounds, (), window, cx| {
                         let row = one_cell_row(|cell| {
                             cell.text = "e\u{301}".into();
                             cell.style = decorated(UnderlineStyle::Curly, true);
@@ -1788,6 +1804,7 @@ fn retained_grid_paints_surface_decorations_and_three_texture_layers_in_order(
                             bounds.origin,
                             &placements,
                             window,
+                            cx,
                         );
                         assert_eq!(state.grid().overflow_for_row(0).len(), 1);
                         assert_eq!(state.grid().decorations().len(), 3);
@@ -1832,6 +1849,257 @@ fn retained_grid_paints_surface_decorations_and_three_texture_layers_in_order(
             DrawnKind::Underline,        // Bar cursor decoration
             DrawnKind::PolychromeSprite, // AboveText
         ]
+    );
+    drop((tex_bg, tex_mid, tex_top));
+    assert_eq!(budget.used_bytes(), 0);
+}
+
+#[sprite_ui::test]
+fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_scale_change(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{DrawnKind, ParentElement, Styled};
+
+    struct LiveProbe {
+        font_family: SharedString,
+        font_size: Pixels,
+        cursor_visible: bool,
+        row_paints: Rc<RefCell<RowPaints>>,
+        rows: crate::grid::PositionedRows,
+    }
+
+    impl sprite_ui::Render for LiveProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut sprite_ui::Context<Self>,
+        ) -> impl IntoElement {
+            let paint = GridPaint::new(GridPaintSpec {
+                rows: Arc::clone(&self.rows),
+                pass: RowPass::Whole,
+                cursor: self.cursor_visible.then_some(CursorSnapshot {
+                    row: 0,
+                    column: 0,
+                    visible: true,
+                    blinking: true,
+                    style: CursorStyle::Bar,
+                }),
+                cursor_color: Some(unpack(0xffaa00)),
+                default_fg: unpack(0xffffff),
+                default_bg: unpack(0x112233),
+                palette: None,
+                cell_width: px(8.0),
+                cell_height: px(16.0),
+                stroke_height: px(16.0),
+                font_family: self.font_family.clone(),
+                font_size: self.font_size,
+                shapes: Default::default(),
+                row_paints: Some(Rc::clone(&self.row_paints)),
+                focused: true,
+            });
+            sprite_ui::div().size_full().child(paint)
+        }
+    }
+
+    let row = Arc::new(vec![
+        PositionedCell {
+            column: 0,
+            columns: 1,
+            text: "A".into(),
+            style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
+            selected: false,
+            hovered_link: false,
+        },
+        PositionedCell {
+            column: 1,
+            columns: 1,
+            text: "A".into(),
+            style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
+            selected: false,
+            hovered_link: false,
+        },
+    ]);
+    let row_paints: Rc<RefCell<RowPaints>> = Rc::default();
+    let (probe, cx) = cx.add_window_view({
+        let row_paints = Rc::clone(&row_paints);
+        move |_, _| LiveProbe {
+            font_family: "monospace".into(),
+            font_size: px(14.0),
+            cursor_visible: true,
+            row_paints,
+            rows: Arc::from([row]),
+        }
+    });
+
+    let draw_frame = |cx: &mut sprite_ui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx);
+        });
+    };
+
+    // First frame resolves real FontId (not FontId::INVALID) and caches 'A' once for both cells.
+    draw_frame(cx);
+    assert!(
+        cx.drawn_primitives()
+            .iter()
+            .any(|p| p.kind == DrawnKind::Surface),
+        "live GridPaint submits RetainedGrid via paint_retained_grid"
+    );
+    let primary_font_id = cx.update(|window, _| {
+        window
+            .text_system()
+            .resolve_font(&terminal_font(&"monospace".into(), false, false))
+    });
+    assert_ne!(primary_font_id, FontId::INVALID);
+    {
+        let kept = row_paints.borrow();
+        let grid = kept.retained().grid();
+        assert_eq!(kept.retained().last_dirty_rows(), 0);
+        let entry = grid.cells().first().expect("first cell instance");
+        assert!(entry.glyph_rect[2] > 0 && entry.glyph_rect[3] > 0);
+    }
+
+    // Same-generation blink on a bar cursor does 0 dirty row updates and 0 upload bytes.
+    probe.update(cx, |p, _| p.cursor_visible = false);
+    SHAPED_CELLS.with(|c| c.set(0));
+    draw_frame(cx);
+    assert_eq!(SHAPED_CELLS.with(|c| c.get()), 0);
+    assert_eq!(row_paints.borrow().retained().last_dirty_rows(), 0);
+    assert_eq!(row_paints.borrow().retained().last_upload_bytes(), 0);
+
+    // Changing font family invalidates the glyph cache and re-resolves.
+    probe.update(cx, |p, _| p.font_family = "Menlo".into());
+    SHAPED_CELLS.with(|c| c.set(0));
+    draw_frame(cx);
+    assert!(SHAPED_CELLS.with(|c| c.get()) >= 1);
+    assert_eq!(row_paints.borrow().retained().last_dirty_rows(), 1);
+
+    // Changing font size invalidates the glyph cache and re-resolves.
+    probe.update(cx, |p, _| p.font_size = px(16.0));
+    SHAPED_CELLS.with(|c| c.set(0));
+    draw_frame(cx);
+    assert!(SHAPED_CELLS.with(|c| c.get()) >= 1);
+    assert_eq!(row_paints.borrow().retained().last_dirty_rows(), 1);
+
+    // Changing display scale factor (TestAppContext starts at 2.0) invalidates
+    // the glyph cache and re-resolves (simulate_scale_factor draws its own frame).
+    SHAPED_CELLS.with(|c| c.set(0));
+    cx.simulate_scale_factor(1.0);
+    assert!(SHAPED_CELLS.with(|c| c.get()) >= 1);
+    SHAPED_CELLS.with(|c| c.set(0));
+    draw_frame(cx);
+    assert_eq!(SHAPED_CELLS.with(|c| c.get()), 0);
+}
+
+#[sprite_ui::test]
+fn live_grid_paint_submits_all_three_texture_placement_layers_with_retained_grid(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_term::{Layer, Placement, Rectangle};
+    use sprite_ui::{DrawnKind, MutableTexture, ParentElement, Styled, VramBudget};
+
+    struct PlacementGridProbe {
+        placements: GridPlacements,
+        row_paints: Rc<RefCell<RowPaints>>,
+    }
+
+    impl sprite_ui::Render for PlacementGridProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut sprite_ui::Context<Self>,
+        ) -> impl IntoElement {
+            let row = one_cell_row(|cell| {
+                cell.text = "X".into();
+            });
+            let paint = GridPaint::new(GridPaintSpec {
+                rows: Arc::from([row]),
+                pass: RowPass::Whole,
+                cursor: None,
+                cursor_color: None,
+                default_fg: unpack(0xffffff),
+                default_bg: unpack(0x112233),
+                palette: None,
+                cell_width: px(8.0),
+                cell_height: px(16.0),
+                stroke_height: px(16.0),
+                font_family: "monospace".into(),
+                font_size: px(14.0),
+                shapes: Default::default(),
+                row_paints: Some(Rc::clone(&self.row_paints)),
+                focused: true,
+            })
+            .with_placements(self.placements.clone());
+            sprite_ui::div().size_full().child(paint)
+        }
+    }
+
+    let budget = VramBudget::new(4096);
+    let tex_bg = MutableTexture::create_rgba(&budget, 4, 4, &[0x11; 64]).expect("bg");
+    let tex_mid = MutableTexture::create_rgba(&budget, 4, 4, &[0x22; 64]).expect("mid");
+    let tex_top = MutableTexture::create_rgba(&budget, 4, 4, &[0x33; 64]).expect("top");
+    let make_fixed = |texture, layer| FixedGridPlacement {
+        texture,
+        placement: Placement {
+            image: 1,
+            placement: 1,
+            layer,
+            viewport_column: 0,
+            viewport_row: 0,
+            x_offset: 0,
+            y_offset: 0,
+            source: Rectangle {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            pixel_width: 16,
+            pixel_height: 16,
+            columns: 2,
+            rows: 1,
+            is_virtual: false,
+            visible: true,
+        },
+        image_width: 4,
+        image_height: 4,
+    };
+    let placements = GridPlacements {
+        fixed: vec![
+            make_fixed(tex_top.handle(), Layer::AboveText),
+            make_fixed(tex_bg.handle(), Layer::BelowBackground),
+            make_fixed(tex_mid.handle(), Layer::BelowText),
+        ],
+        tiles: Vec::new(),
+        painted_tiles: None,
+    };
+    let row_paints: Rc<RefCell<RowPaints>> = Rc::default();
+    let (_probe, cx) = cx.add_window_view({
+        let row_paints = Rc::clone(&row_paints);
+        move |_, _| PlacementGridProbe {
+            placements,
+            row_paints,
+        }
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx);
+    });
+    let kinds: Vec<DrawnKind> = cx.drawn_primitives().into_iter().map(|p| p.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            DrawnKind::PolychromeSprite, // BelowBackground
+            DrawnKind::Surface,          // RetainedGrid cells
+            DrawnKind::PolychromeSprite, // BelowText
+            DrawnKind::PolychromeSprite, // AboveText
+        ]
+    );
+    // Default-background cell leaves bg_rgba transparent when a BelowBackground image is present.
+    assert_eq!(
+        row_paints.borrow().retained().grid().cells()[0].bg_rgba,
+        [0, 0, 0, 0]
     );
     drop((tex_bg, tex_mid, tex_top));
     assert_eq!(budget.used_bytes(), 0);
