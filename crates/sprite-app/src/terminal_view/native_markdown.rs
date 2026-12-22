@@ -10,8 +10,8 @@ use crate::surface::{
     svg_decode::SvgDecodes,
 };
 use document::{Parsed, resource_path};
-use gpui::prelude::*;
-use gpui::{
+use sprite_ui::prelude::*;
+use sprite_ui::{
     AnyElement, Context, FontStyle, FontWeight, MouseButton, Pixels, Render, RenderImage,
     ScrollHandle, SharedString, StyledText, TextLayout, TextRun, Window, div, img, px, rgb,
 };
@@ -43,7 +43,7 @@ struct Presentation {
     anchor: Option<usize>,
     dragging: bool,
     generation: u64,
-    pending_offset: Option<gpui::Point<Pixels>>,
+    pending_offset: Option<sprite_ui::Point<Pixels>>,
     layouts: Vec<(usize, TextLayout)>,
 }
 #[derive(Default)]
@@ -54,7 +54,7 @@ pub(super) struct NativeMarkdown {
     pending_focus: Option<(u64, MarkdownWindow)>,
 }
 
-fn color(value: &str) -> gpui::Rgba {
+fn color(value: &str) -> sprite_ui::Rgba {
     rgb(u32::from_str_radix(&value[1..], 16).unwrap_or(0))
 }
 
@@ -148,8 +148,10 @@ impl Prepared {
             if decoded_bytes > remaining {
                 continue;
             }
-            remaining -= decoded_bytes;
-            images.insert((block_index, image_index), Picture::new(image.to_rgba8()));
+            if let Some(picture) = Picture::new(image.to_rgba8()) {
+                remaining -= decoded_bytes;
+                images.insert((block_index, image_index), picture);
+            }
         }
         Self { parsed, images }
     }
@@ -167,7 +169,7 @@ impl NativeMarkdown {
             .collect()
     }
     #[cfg(test)]
-    pub(super) fn offset(&self, window: u64, buffer: u64) -> Option<gpui::Point<Pixels>> {
+    pub(super) fn offset(&self, window: u64, buffer: u64) -> Option<sprite_ui::Point<Pixels>> {
         self.windows
             .iter()
             .find(|(key, _)| *key == (window, buffer))
@@ -180,7 +182,7 @@ impl NativeMarkdown {
         buffer: u64,
         block: usize,
         index: usize,
-    ) -> Option<gpui::Point<Pixels>> {
+    ) -> Option<sprite_ui::Point<Pixels>> {
         self.windows
             .iter()
             .find(|(key, _)| *key == (window, buffer))?
@@ -304,7 +306,7 @@ impl NativeMarkdown {
                 } else if let Some(range) = &presentation.borrow().selection
                     && let Some(text) = prepared.parsed.text.get(range.clone())
                 {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into()));
+                    cx.write_to_clipboard(sprite_ui::ClipboardItem::new_string(text));
                 }
             }
         }
@@ -369,16 +371,16 @@ impl NativeMarkdown {
         &mut self,
         model: &Markdown,
         surface: SurfaceId,
-        grid_size: gpui::Size<u16>,
-        cell_size: gpui::Size<Pixels>,
+        grid_size: sprite_ui::Size<u16>,
+        cell_size: sprite_ui::Size<Pixels>,
         slack: Pixels,
         cx: &mut Context<TerminalView>,
     ) -> Vec<AnyElement> {
-        let gpui::Size {
+        let sprite_ui::Size {
             width: cols,
             height: rows,
         } = grid_size;
-        let gpui::Size {
+        let sprite_ui::Size {
             width: cell_width,
             height: cell_height,
         } = cell_size;
@@ -432,7 +434,7 @@ impl NativeMarkdown {
                 .line_height(px(25.0))
                 .overflow_y_scroll()
                 .overflow_x_hidden()
-                .track_scroll(&scroll)
+                .when(prepared.is_some(), |pane| pane.track_scroll(&scroll))
                 .px(px(if target.width < 40 { 12.0 } else { 24.0 }))
                 .py(px(28.0));
             presentation.borrow_mut().layouts.clear();
@@ -447,7 +449,7 @@ impl NativeMarkdown {
                                 .max_w(px(820.0))
                                 .mx_auto()
                                 .my(px(24.0))
-                                .bg(gpui::Rgba {
+                                .bg(sprite_ui::Rgba {
                                     a: 0.45,
                                     ..color(&state.colors.muted)
                                 }),
@@ -542,7 +544,7 @@ impl NativeMarkdown {
                             .mt(px(if index == 0 { 0.0 } else { 24.0 }))
                             .mb(px(14.0))
                             .when(block.heading <= 2, |s| {
-                                s.pb(px(8.0)).border_b_1().border_color(gpui::Rgba {
+                                s.pb(px(8.0)).border_b_1().border_color(sprite_ui::Rgba {
                                     a: 0.3,
                                     ..color(&state.colors.muted)
                                 })
@@ -601,26 +603,28 @@ impl NativeMarkdown {
                         .child(content)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                                view.native_markdown_focus(
-                                    surface,
-                                    revision,
-                                    &down_target,
-                                    window,
-                                    cx,
-                                );
-                                let index =
-                                    layout_index(&down_layout, event.position) + block_start;
-                                let mut value = selection.borrow_mut();
-                                value.anchor = Some(index);
-                                value.selection = Some(index..index);
-                                value.dragging = true;
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
+                            cx.listener(
+                                move |view, event: &sprite_ui::MouseDownEvent, window, cx| {
+                                    view.native_markdown_focus(
+                                        surface,
+                                        revision,
+                                        &down_target,
+                                        window,
+                                        cx,
+                                    );
+                                    let index =
+                                        layout_index(&down_layout, event.position) + block_start;
+                                    let mut value = selection.borrow_mut();
+                                    value.anchor = Some(index);
+                                    value.selection = Some(index..index);
+                                    value.dragging = true;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                },
+                            ),
                         )
                         .on_mouse_move(cx.listener(
-                            move |_, event: &gpui::MouseMoveEvent, _, cx| {
+                            move |_, event: &sprite_ui::MouseMoveEvent, _, cx| {
                                 let mut value = drag_selection.borrow_mut();
                                 if value.dragging && event.pressed_button == Some(MouseButton::Left)
                                 {
@@ -637,33 +641,35 @@ impl NativeMarkdown {
                         ))
                         .on_mouse_up(
                             MouseButton::Left,
-                            cx.listener(move |view, event: &gpui::MouseUpEvent, window, cx| {
-                                let index = layout_index(&up_layout, event.position);
-                                let mut value = up_selection.borrow_mut();
-                                value.dragging = false;
-                                if value.selection.as_ref().is_some_and(|r| r.is_empty())
-                                    && let Some((_, destination)) =
-                                        links.iter().find(|(range, _)| range.contains(&index))
-                                {
-                                    if let Some(anchor) = destination.strip_prefix('#') {
-                                        if let Some(item) = parsed.parsed.anchor(anchor) {
-                                            value.scroll.scroll_to_top_of_item(item);
+                            cx.listener(
+                                move |view, event: &sprite_ui::MouseUpEvent, window, cx| {
+                                    let index = layout_index(&up_layout, event.position);
+                                    let mut value = up_selection.borrow_mut();
+                                    value.dragging = false;
+                                    if value.selection.as_ref().is_some_and(|r| r.is_empty())
+                                        && let Some((_, destination)) =
+                                            links.iter().find(|(range, _)| range.contains(&index))
+                                    {
+                                        if let Some(anchor) = destination.strip_prefix('#') {
+                                            if let Some(item) = parsed.parsed.anchor(anchor) {
+                                                value.scroll.scroll_to_top_of_item(item);
+                                            }
+                                        } else {
+                                            view.native_markdown_action(
+                                                surface,
+                                                revision,
+                                                &target,
+                                                "open",
+                                                Some(destination),
+                                                window,
+                                                cx,
+                                            );
                                         }
-                                    } else {
-                                        view.native_markdown_action(
-                                            surface,
-                                            revision,
-                                            &target,
-                                            "open",
-                                            Some(destination),
-                                            window,
-                                            cx,
-                                        );
                                     }
-                                }
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                },
+                            ),
                         );
                     if let Some(image) = prepared.images.get(&(index, 0)) {
                         item = item.child(img(image.image()).max_w_full().max_h(px(480.0)));
@@ -793,7 +799,7 @@ fn runs(
                 .filter(|(r, _)| r.contains(&start))
                 .map(|(_, s)| *s)
                 .unwrap_or_default();
-            let mut font = gpui::font(if block.code || style.code {
+            let mut font = sprite_ui::font(if block.code || style.code {
                 "monospace"
             } else {
                 ".SystemUIFont"
@@ -836,7 +842,7 @@ fn runs(
                     None
                 },
                 underline: None,
-                strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
+                strikethrough: style.strike.then_some(sprite_ui::StrikethroughStyle {
                     thickness: px(1.0),
                     color: None,
                 }),
@@ -961,7 +967,7 @@ fn block_content(
                             .w(px(28.0))
                             .flex_shrink_0()
                             .pr(px(6.0))
-                            .text_align(gpui::TextAlign::Right)
+                            .text_align(sprite_ui::TextAlign::Right)
                             .child(label),
                     )
                     .child(
@@ -1008,19 +1014,21 @@ fn block_content(
                 .when(!block.front_matter, |s| {
                     let sum = block.table_width.max(1.0);
                     let width = block.cell_widths.get(cell_index).copied().unwrap_or(80.0);
-                    s.w(gpui::relative(width / sum)).flex_shrink_0()
+                    s.w(sprite_ui::relative(width / sum)).flex_shrink_0()
                 })
                 .when(block.front_matter && block.cells.len() == 1, |s| s.w_full())
                 .when(!block.front_matter, |s| {
                     s.text_align(match block.cell_alignments.get(cell_index) {
-                        Some(pulldown_cmark::Alignment::Center) => gpui::TextAlign::Center,
-                        Some(pulldown_cmark::Alignment::Right) => gpui::TextAlign::Right,
-                        _ => gpui::TextAlign::Left,
+                        Some(pulldown_cmark::Alignment::Center) => sprite_ui::TextAlign::Center,
+                        Some(pulldown_cmark::Alignment::Right) => sprite_ui::TextAlign::Right,
+                        _ => sprite_ui::TextAlign::Left,
                     })
                 })
                 .when(block.front_matter && block.cells.len() == 2, |s| {
                     if cell_index == 0 {
-                        s.w(px(136.0)).max_w(gpui::relative(0.4)).flex_shrink_0()
+                        s.w(px(136.0))
+                            .max_w(sprite_ui::relative(0.4))
+                            .flex_shrink_0()
                     } else {
                         s.flex_1()
                     }
@@ -1056,7 +1064,7 @@ fn slice_runs(runs: &[TextRun], range: &Range<usize>) -> Vec<TextRun> {
         .collect()
 }
 
-fn layout_index(layouts: &[(usize, TextLayout)], position: gpui::Point<Pixels>) -> usize {
+fn layout_index(layouts: &[(usize, TextLayout)], position: sprite_ui::Point<Pixels>) -> usize {
     let (start, layout) = layouts
         .iter()
         .rev()

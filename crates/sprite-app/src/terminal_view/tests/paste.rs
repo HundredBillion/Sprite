@@ -2,8 +2,8 @@ use super::*;
 
 /// A keyboard paste of several lines reaches a program that is not bracketing,
 /// as typed and at once. Sprite asks nothing first.
-#[gpui::test]
-fn a_multi_line_paste_reaches_the_program_as_typed(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_multi_line_paste_reaches_the_program_as_typed(cx: &mut sprite_ui::TestAppContext) {
     let expected = "one\rtwo";
     let count = expected.len().to_string();
     let settings = crate::config::Settings::default();

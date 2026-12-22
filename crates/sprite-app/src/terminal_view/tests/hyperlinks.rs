@@ -1,8 +1,11 @@
 use super::*;
 
 fn reporting_view(
-    cx: &mut gpui::TestAppContext,
-) -> (gpui::Entity<TerminalView>, &mut gpui::VisualTestContext) {
+    cx: &mut sprite_ui::TestAppContext,
+) -> (
+    sprite_ui::Entity<TerminalView>,
+    &mut sprite_ui::VisualTestContext,
+) {
     LINK_OPENS.with(|count| count.set(0));
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -27,9 +30,9 @@ fn reporting_view(
 }
 
 fn url_position(
-    view: &gpui::Entity<TerminalView>,
-    cx: &mut gpui::VisualTestContext,
-) -> gpui::Point<gpui::Pixels> {
+    view: &sprite_ui::Entity<TerminalView>,
+    cx: &mut sprite_ui::VisualTestContext,
+) -> sprite_ui::Point<sprite_ui::Pixels> {
     wait_for_bundle(view, cx, |bundle| {
         bundle.render.mouse_tracking
             && bundle
@@ -41,29 +44,29 @@ fn url_position(
     focus_and_draw(view, cx);
     view.read_with(cx, |view, _| {
         let origin = view.content_origin.unwrap_or(view.origin);
-        gpui::point(
+        sprite_ui::point(
             origin.x + view.metrics.width() * 5.5,
             origin.y + view.metrics.height() * 0.5,
         )
     })
 }
 
-#[gpui::test]
+#[sprite_ui::test]
 fn a_mouse_reporting_program_opens_a_plain_url_click_without_a_second_host_open(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     let (view, cx) = reporting_view(cx);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let position = url_position(&view, cx);
         cx.simulate_mouse_down(
             position,
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
         );
         cx.simulate_mouse_up(
             position,
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
         );
         wait_for_bundle(&view, cx, |bundle| {
             bundle
@@ -87,26 +90,30 @@ fn a_mouse_reporting_program_opens_a_plain_url_click_without_a_second_host_open(
     }
 }
 
-#[gpui::test]
+#[sprite_ui::test]
 fn a_modified_url_click_does_not_send_an_unpaired_release_to_the_program(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     let (view, cx) = reporting_view(cx);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let position = url_position(&view, cx);
-        let modifiers = gpui::Modifiers {
+        let modifiers = sprite_ui::Modifiers {
             control: cfg!(target_os = "windows"),
             platform: !cfg!(target_os = "windows"),
             ..Default::default()
         };
-        cx.simulate_mouse_down(position, gpui::MouseButton::Left, modifiers);
-        let moved = gpui::point(position.x + gpui::px(80.0), position.y);
+        cx.simulate_mouse_down(position, sprite_ui::MouseButton::Left, modifiers);
+        let moved = sprite_ui::point(position.x + sprite_ui::px(80.0), position.y);
         cx.simulate_mouse_move(
             moved,
-            Some(gpui::MouseButton::Left),
-            gpui::Modifiers::default(),
+            Some(sprite_ui::MouseButton::Left),
+            sprite_ui::Modifiers::default(),
         );
-        cx.simulate_mouse_up(moved, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(
+            moved,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
         wait_for_view(&view, cx, |view| view.pending_link_click.is_none());
         view.update(cx, |view, _| {
             view.send(TerminalCommand::Input(b"REPORT".to_vec()))
@@ -137,8 +144,10 @@ fn a_modified_url_click_does_not_send_an_unpaired_release_to_the_program(
     }
 }
 
-#[gpui::test]
-fn only_the_displayed_url_opens_once_for_each_intentional_click(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn only_the_displayed_url_opens_once_for_each_intentional_click(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     const URL: &str = "https://github.com/HundredBillion/Sprite/pull/95";
     LINK_OPENS.with(|count| count.set(0));
     let settings = crate::config::Settings::default();
@@ -170,21 +179,29 @@ fn only_the_displayed_url_opens_once_for_each_intentional_click(cx: &mut gpui::T
                 .any(|row| row.text.contains("READY"))
         });
         focus_and_draw(&view, cx);
-        let point_at = |column: f32, cx: &mut gpui::VisualTestContext| {
+        let point_at = |column: f32, cx: &mut sprite_ui::VisualTestContext| {
             view.read_with(cx, |view, _| {
                 let origin = view.content_origin.unwrap_or(view.origin);
-                gpui::point(
+                sprite_ui::point(
                     origin.x + view.metrics.width() * column,
                     origin.y + view.metrics.height() * 0.5,
                 )
             })
         };
         let label = point_at(5.5, cx);
-        cx.simulate_mouse_move(label, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(label, None, sprite_ui::Modifiers::default());
         settle_hover(&view, cx);
         view.read_with(cx, |view, _| assert!(view.hovered_link.is_none()));
-        cx.simulate_mouse_down(label, gpui::MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(label, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(
+            label,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            label,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
         wait_for_view(&view, cx, |view| view.pending_link_click.is_none());
         assert_eq!(
             LINK_OPENS.with(|count| count.get()),
@@ -192,24 +209,40 @@ fn only_the_displayed_url_opens_once_for_each_intentional_click(cx: &mut gpui::T
             "a descriptive OSC 8 label must not open a URL"
         );
         let url = point_at(20.5, cx);
-        cx.simulate_mouse_move(url, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(url, None, sprite_ui::Modifiers::default());
         settle_hover(&view, cx);
         view.read_with(cx, |view, _| assert!(view.hovered_link.is_some()));
         for expected in 1..=2 {
-            cx.simulate_mouse_down(url, gpui::MouseButton::Left, gpui::Modifiers::default());
-            cx.simulate_mouse_up(url, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_down(
+                url,
+                sprite_ui::MouseButton::Left,
+                sprite_ui::Modifiers::default(),
+            );
+            cx.simulate_mouse_up(
+                url,
+                sprite_ui::MouseButton::Left,
+                sprite_ui::Modifiers::default(),
+            );
             wait_for_view(&view, cx, |view| view.pending_link_click.is_none());
             assert_eq!(LINK_OPENS.with(|count| count.get()), expected);
             assert_eq!(cx.opened_url().as_deref(), Some(URL));
         }
         let head = point_at(25.5, cx);
-        cx.simulate_mouse_down(url, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(
+            url,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
         cx.simulate_mouse_move(
             head,
-            Some(gpui::MouseButton::Left),
-            gpui::Modifiers::default(),
+            Some(sprite_ui::MouseButton::Left),
+            sprite_ui::Modifiers::default(),
         );
-        cx.simulate_mouse_up(head, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(
+            head,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
         wait_for_bundle(&view, cx, |bundle| {
             bundle
                 .render
@@ -233,8 +266,10 @@ fn only_the_displayed_url_opens_once_for_each_intentional_click(cx: &mut gpui::T
 
 /// A program that prints only a title — Claude Code renders Markdown links this
 /// way — leaves no address to click, so the title opens the page (issue #161).
-#[gpui::test]
-fn a_titled_link_with_no_visible_address_opens_once_for_each_click(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_titled_link_with_no_visible_address_opens_once_for_each_click(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     const URL: &str = "https://github.com/HundredBillion/Sprite/issues/161";
     LINK_OPENS.with(|count| count.set(0));
     let settings = crate::config::Settings::default();
@@ -266,17 +301,17 @@ fn a_titled_link_with_no_visible_address_opens_once_for_each_click(cx: &mut gpui
                 .any(|row| row.text.contains("READY"))
         });
         focus_and_draw(&view, cx);
-        let point_at = |column: f32, cx: &mut gpui::VisualTestContext| {
+        let point_at = |column: f32, cx: &mut sprite_ui::VisualTestContext| {
             view.read_with(cx, |view, _| {
                 let origin = view.content_origin.unwrap_or(view.origin);
-                gpui::point(
+                sprite_ui::point(
                     origin.x + view.metrics.width() * column,
                     origin.y + view.metrics.height() * 0.5,
                 )
             })
         };
         let title = point_at(5.5, cx);
-        cx.simulate_mouse_move(title, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(title, None, sprite_ui::Modifiers::default());
         settle_hover(&view, cx);
         view.read_with(cx, |view, _| {
             assert_eq!(
@@ -287,15 +322,31 @@ fn a_titled_link_with_no_visible_address_opens_once_for_each_click(cx: &mut gpui
             );
         });
         for expected in 1..=2 {
-            cx.simulate_mouse_down(title, gpui::MouseButton::Left, gpui::Modifiers::default());
-            cx.simulate_mouse_up(title, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_down(
+                title,
+                sprite_ui::MouseButton::Left,
+                sprite_ui::Modifiers::default(),
+            );
+            cx.simulate_mouse_up(
+                title,
+                sprite_ui::MouseButton::Left,
+                sprite_ui::Modifiers::default(),
+            );
             wait_for_view(&view, cx, |view| view.pending_link_click.is_none());
             assert_eq!(LINK_OPENS.with(|count| count.get()), expected);
             assert_eq!(cx.opened_url().as_deref(), Some(URL));
         }
         let after = point_at(18.5, cx);
-        cx.simulate_mouse_down(after, gpui::MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(after, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(
+            after,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            after,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
         wait_for_view(&view, cx, |view| view.pending_link_click.is_none());
         assert_eq!(
             LINK_OPENS.with(|count| count.get()),

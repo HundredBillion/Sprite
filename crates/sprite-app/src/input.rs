@@ -5,8 +5,8 @@
 //! Terminal Session seam; libghostty produces the bytes on the terminal-owner
 //! worker, where the live terminal modes actually live.
 
-use gpui::Keystroke;
 use sprite_term::{KeyAction, KeyEvent, KeyModifiers};
+use sprite_ui::Keystroke;
 
 /// Copies one GPUI keystroke into an owned key event.
 ///
@@ -40,7 +40,7 @@ pub(crate) fn gpui_key_event(keystroke: &Keystroke, action: KeyAction) -> KeyEve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Modifiers;
+    use sprite_ui::Modifiers;
 
     fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
         Keystroke {

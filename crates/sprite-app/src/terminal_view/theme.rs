@@ -6,8 +6,8 @@
 use super::surfaces::Body;
 use super::*;
 
-use gpui::{Context, Pixels, SharedString, TextRun, Window, px, rgb};
 use sprite_term::Rgb;
+use sprite_ui::{Context, Pixels, SharedString, TextRun, Window, px, rgb};
 
 use crate::grid_paint::terminal_font;
 use crate::tokens::{DEFAULT_BACKGROUND as BACKGROUND, DEFAULT_FOREGROUND as FOREGROUND};
@@ -129,7 +129,7 @@ struct AvailableFonts {
     fallback: SharedString,
 }
 
-impl gpui::Global for FontCatalog {}
+impl sprite_ui::Global for FontCatalog {}
 
 #[cfg(test)]
 #[derive(Default)]
@@ -141,9 +141,9 @@ pub(crate) struct FontDiscoveryProbe {
 }
 
 #[cfg(test)]
-impl gpui::Global for FontDiscoveryProbe {}
+impl sprite_ui::Global for FontDiscoveryProbe {}
 
-fn enumerate_fonts(window: &Window, _cx: &mut gpui::App) -> Vec<String> {
+fn enumerate_fonts(window: &Window, _cx: &mut sprite_ui::App) -> Vec<String> {
     let available = window.text_system().all_font_names();
     #[cfg(test)]
     {
@@ -166,7 +166,7 @@ fn enumerate_fonts(window: &Window, _cx: &mut gpui::App) -> Vec<String> {
 pub(super) fn chosen_family(
     window: &Window,
     configured: Option<&str>,
-    cx: &mut gpui::App,
+    cx: &mut sprite_ui::App,
 ) -> (SharedString, Vec<String>) {
     if cx
         .try_global::<FontCatalog>()
@@ -262,7 +262,7 @@ pub(super) fn session_defaults(settings: &crate::config::Settings) -> SessionDef
 }
 
 impl TerminalView {
-    pub(crate) fn invalidate_font_catalog(cx: &mut gpui::App) {
+    pub(crate) fn invalidate_font_catalog(cx: &mut sprite_ui::App) {
         cx.default_global::<FontCatalog>().0 = None;
     }
 
@@ -271,7 +271,10 @@ impl TerminalView {
     /// pane renders with. A family that was missing could have been installed
     /// since, and a font with no family follows the best monospace installed,
     /// so either one sends the panes back to the list.
-    pub(crate) fn font_catalog_has(settings: &crate::config::Settings, cx: &gpui::App) -> bool {
+    pub(crate) fn font_catalog_has(
+        settings: &crate::config::Settings,
+        cx: &sprite_ui::App,
+    ) -> bool {
         let Some(Some(available)) = cx.try_global::<FontCatalog>().map(|catalog| &catalog.0) else {
             return false;
         };
@@ -285,7 +288,7 @@ impl TerminalView {
     }
 
     #[cfg(test)]
-    pub(crate) fn font_discovery_probe(cx: &mut gpui::App) -> &mut FontDiscoveryProbe {
+    pub(crate) fn font_discovery_probe(cx: &mut sprite_ui::App) -> &mut FontDiscoveryProbe {
         cx.default_global::<FontDiscoveryProbe>()
     }
 
@@ -420,8 +423,8 @@ impl TerminalView {
 mod metric_tests {
     use super::*;
 
-    #[gpui::test]
-    fn surface_font_reload_keeps_terminal_geometry_independent(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn surface_font_reload_keeps_terminal_geometry_independent(cx: &mut sprite_ui::TestAppContext) {
         cx.set_global(FontDiscoveryProbe {
             available: Some(vec!["Menlo".into(), "Hack".into()]),
             ..Default::default()
@@ -459,9 +462,9 @@ mod metric_tests {
         });
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn reload_replaces_the_measured_font_and_surface_metrics_together(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let mut settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -518,9 +521,9 @@ mod metric_tests {
 mod settings_effect_tests {
     use super::*;
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn reload_report_matches_live_effects_and_leaves_session_preferences_deferred(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         use crate::config::{LiveChange, NextSessionChange, Settings};
         let mut settings = Settings::default();
@@ -597,9 +600,9 @@ mod settings_effect_tests {
 mod fallback_admission_tests {
     use super::*;
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn refused_reload_then_revert_restores_defaults_before_first_snapshot(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let mut original = crate::config::Settings::default();
         original.colors.foreground = Some(Rgb {
@@ -698,8 +701,8 @@ mod fallback_admission_tests {
 mod font_catalog_tests {
     use super::*;
 
-    #[gpui::test]
-    fn equivalent_font_preferences_preserve_measurements(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn equivalent_font_preferences_preserve_measurements(cx: &mut sprite_ui::TestAppContext) {
         cx.set_global(FontDiscoveryProbe {
             available: Some(vec!["Hack".into(), ".SystemUIFont".into()]),
             ..Default::default()
@@ -761,8 +764,8 @@ mod font_catalog_tests {
         });
     }
 
-    #[gpui::test]
-    fn font_catalog_is_reused_for_selection_and_second_pane(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn font_catalog_is_reused_for_selection_and_second_pane(cx: &mut sprite_ui::TestAppContext) {
         cx.set_global(FontDiscoveryProbe {
             available: Some(vec!["Menlo".into(), "Hack".into(), "Installed".into()]),
             ..Default::default()

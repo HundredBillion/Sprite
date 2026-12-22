@@ -1,7 +1,7 @@
 use super::*;
 
-#[gpui::test]
-fn content_only_snapshots_do_not_probe_cosmetic_foreground(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn content_only_snapshots_do_not_probe_cosmetic_foreground(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));

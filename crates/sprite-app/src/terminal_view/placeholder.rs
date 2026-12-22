@@ -1,7 +1,7 @@
 //! Decode Kitty Unicode image placeholders in terminal cells.
 
-use gpui::{Pixels, px};
 use sprite_term::{Placement, SnapshotColor};
+use sprite_ui::{Pixels, px};
 use std::collections::HashMap;
 
 use crate::grid::PositionedCell;
@@ -411,7 +411,7 @@ pub(super) struct TileGeometry {
 pub(super) fn tile_geometry(
     cell: &ImageCell<'_>,
     fit: &ImageFit,
-    grid_origin: gpui::Point<Pixels>,
+    grid_origin: sprite_ui::Point<Pixels>,
     cell_width: Pixels,
     cell_height: Pixels,
     scale: f32,
@@ -1017,7 +1017,7 @@ mod tests {
                     image_row: 0,
                 },
                 &fit,
-                gpui::point(px(0.0), px(0.0)),
+                sprite_ui::point(px(0.0), px(0.0)),
                 width,
                 height,
                 scale,
@@ -1064,7 +1064,7 @@ mod tests {
         use crate::grid::{Col, Row, column_edge, row_edge};
         let placement = placement(1001, 3);
         let (width, height, scale) = (px(8.4), px(16.8), 2.0);
-        let grid = gpui::point(px(10.3), px(5.1));
+        let grid = sprite_ui::point(px(10.3), px(5.1));
         let fit = fit_image(40, 40, 2.0 * 8.4, 16.8).unwrap();
         let tile = tile_geometry(
             &ImageCell {

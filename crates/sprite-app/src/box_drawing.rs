@@ -657,7 +657,7 @@ fn midpoint(start: f32, end: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::grid_paint::snap;
-    use gpui::px;
+    use sprite_ui::px;
 
     fn collect(ch: char, cell: Cell, strokes: Strokes) -> Vec<Rect> {
         let glyph = box_glyph(ch).unwrap_or_else(|| panic!("{ch} is a box drawing character"));
@@ -1018,7 +1018,7 @@ mod tests {
 mod geometry_properties {
     use super::*;
     use crate::grid::{Col, Row, column_edge, row_edge};
-    use gpui::px;
+    use sprite_ui::px;
 
     #[test]
     fn generated_fractional_grids_tile_narrow_and_wide_box_cells() {

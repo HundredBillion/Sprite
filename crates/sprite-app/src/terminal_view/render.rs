@@ -11,16 +11,16 @@ use super::*;
 
 use std::sync::Arc;
 
-use gpui::prelude::*;
+use sprite_ui::prelude::*;
 
-use gpui::{
+use sprite_term::{
+    CellPosition, KeyAction, MouseAction, SnapshotBundle, TerminalCommand, WheelEvent,
+};
+use sprite_ui::{
     Context, DispatchPhase, ElementInputHandler, ExternalPaths, ImageSource, InteractiveElement,
     KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, img,
     px, rgb,
-};
-use sprite_term::{
-    CellPosition, KeyAction, MouseAction, SnapshotBundle, TerminalCommand, WheelEvent,
 };
 
 use crate::grid::{PositionedCell, prepare_rows};
@@ -39,13 +39,13 @@ const STATUS: u32 = 0xf0a0a0;
 /// it.
 fn placement_element(
     placement: &sprite_term::Placement,
-    texture: Arc<gpui::RenderImage>,
+    texture: Arc<sprite_ui::RenderImage>,
     image_width: u32,
     image_height: u32,
     cell_width: Pixels,
     cell_height: Pixels,
     display_scale: f32,
-) -> Option<gpui::Div> {
+) -> Option<sprite_ui::Div> {
     if placement.source.width == 0 || placement.source.height == 0 {
         return None;
     }
@@ -88,7 +88,7 @@ fn placement_element(
 /// which part of the picture shows there. Where that lands in the window is
 /// decided when it is painted, against the grid's corner in that frame.
 pub(super) struct PlaceholderTile {
-    texture: Arc<gpui::RenderImage>,
+    texture: Arc<sprite_ui::RenderImage>,
     placement: sprite_term::Placement,
     column: u16,
     row: usize,
@@ -102,11 +102,11 @@ impl PlaceholderTile {
     /// window coordinates, for a grid whose corner is at `grid_origin`.
     fn bounds(
         &self,
-        grid_origin: gpui::Point<Pixels>,
+        grid_origin: sprite_ui::Point<Pixels>,
         cell_width: Pixels,
         cell_height: Pixels,
         scale: f32,
-    ) -> (gpui::Bounds<Pixels>, gpui::Bounds<Pixels>) {
+    ) -> (sprite_ui::Bounds<Pixels>, sprite_ui::Bounds<Pixels>) {
         let cell = super::placeholder::ImageCell {
             placement: &self.placement,
             column: self.column,
@@ -122,12 +122,12 @@ impl PlaceholderTile {
             cell_height,
             scale,
         );
-        let corner = grid_origin + gpui::point(tile.left, tile.top);
+        let corner = grid_origin + sprite_ui::point(tile.left, tile.top);
         (
-            gpui::Bounds::new(corner, gpui::size(tile.width, tile.height)),
-            gpui::Bounds::new(
-                corner + gpui::point(tile.image_left, tile.image_top),
-                gpui::size(px(self.fit.width), px(self.fit.height)),
+            sprite_ui::Bounds::new(corner, sprite_ui::size(tile.width, tile.height)),
+            sprite_ui::Bounds::new(
+                corner + sprite_ui::point(tile.image_left, tile.image_top),
+                sprite_ui::size(px(self.fit.width), px(self.fit.height)),
             ),
         )
     }
@@ -153,21 +153,13 @@ fn placeholder_tiles(
                 let (clip, picture) = tile.bounds(bounds.origin, cell_width, cell_height, scale);
                 #[cfg(test)]
                 painted.borrow_mut().push((tile.column, tile.row, clip));
-                window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                    // A texture the sprite atlas cannot take leaves its tile
-                    // blank. GPUI's own image element also logs the error,
-                    // but this crate has no logger, and printing from a
-                    // paint would repeat on every frame, so the error is
-                    // dropped.
-                    window
-                        .paint_image(
-                            picture,
-                            gpui::Corners::default(),
-                            Arc::clone(&tile.texture),
-                            0,
-                            false,
-                        )
-                        .ok();
+                window.with_content_mask(Some(sprite_ui::ContentMask { bounds: clip }), |window| {
+                    window.paint_image(
+                        picture,
+                        sprite_ui::Corners::default(),
+                        &tile.texture,
+                        false,
+                    );
                 });
             }
         },
@@ -200,7 +192,7 @@ impl TerminalView {
             let view = cx.entity().downgrade();
             let window = self.surface_window;
             // Background panes also need cleanup, even when they never render.
-            cx.defer(move |cx| {
+            sprite_ui::App::defer(cx, move |cx| {
                 window
                     .update(cx, |_, window, cx| {
                         view.update(cx, |view, cx| {
@@ -249,7 +241,7 @@ impl TerminalView {
         cell_width: Pixels,
         cell_height: Pixels,
         display_scale: f32,
-    ) -> ([Vec<gpui::Div>; 3], Vec<PlaceholderTile>) {
+    ) -> ([Vec<sprite_ui::Div>; 3], Vec<PlaceholderTile>) {
         let mut layers = [Vec::new(), Vec::new(), Vec::new()];
         let mut tiles = Vec::new();
         let Some(frame) = self.bundle.as_ref().and_then(|b| b.graphics.as_ref()) else {
@@ -361,7 +353,7 @@ impl TerminalView {
 thread_local! {
     /// Every terminal pane rendered on this thread, in order, for tests that
     /// check which panes a frame redrew.
-    pub(crate) static RENDERED: std::cell::RefCell<Vec<gpui::EntityId>> =
+    pub(crate) static RENDERED: std::cell::RefCell<Vec<sprite_ui::EntityId>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -408,7 +400,7 @@ impl Render for TerminalView {
         // than letting it run out into the padding.
         let origin = self.origin;
         let extent = self.size.map(|size| {
-            gpui::size(
+            sprite_ui::size(
                 px(f32::from(size.cols()) * f32::from(cell_width)),
                 px(f32::from(size.rows()) * f32::from(cell_height)),
             )
@@ -578,7 +570,7 @@ impl Render for TerminalView {
                     .child(status)
             }));
 
-        let pane = gpui::StatefulInteractiveElement::on_hover(
+        let pane = sprite_ui::StatefulInteractiveElement::on_hover(
             div().id("terminal-link-hover"),
             move |hovered, _, cx| {
                 if !*hovered {
@@ -623,6 +615,7 @@ impl Render for TerminalView {
                 // never also be typed into the child.
                 if let Some(shortcut) = application_shortcut(&event.keystroke) {
                     view.perform(shortcut, cx);
+                    cx.stop_propagation();
                     return;
                 }
 

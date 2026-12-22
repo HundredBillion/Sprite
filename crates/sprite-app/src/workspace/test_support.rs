@@ -1,7 +1,10 @@
-use gpui::{Keystroke, Modifiers};
+use sprite_ui::{Keystroke, Modifiers};
 pub(crate) fn test_workspace(
-    cx: &mut gpui::TestAppContext,
-) -> (gpui::Entity<super::Workspace>, &mut gpui::VisualTestContext) {
+    cx: &mut sprite_ui::TestAppContext,
+) -> (
+    sprite_ui::Entity<super::Workspace>,
+    &mut sprite_ui::VisualTestContext,
+) {
     cx.add_window_view(|window, cx| {
         let settings = crate::config::Settings::default();
         super::Workspace::new(
@@ -14,17 +17,17 @@ pub(crate) fn test_workspace(
     })
 }
 
-pub(crate) fn draw_workspace(cx: &mut gpui::VisualTestContext) {
+pub(crate) fn draw_workspace(cx: &mut sprite_ui::VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx);
     });
 }
 
 /// Waits for every closed pane's cleanup to finish and be counted as done.
 pub(super) fn finish_cleanup(
-    workspace: &gpui::Entity<super::Workspace>,
-    cx: &mut gpui::VisualTestContext,
+    workspace: &sprite_ui::Entity<super::Workspace>,
+    cx: &mut sprite_ui::VisualTestContext,
 ) {
     let threads = workspace.update(cx, |workspace, _| {
         std::mem::take(&mut workspace.cleanup_threads)
@@ -36,9 +39,9 @@ pub(super) fn finish_cleanup(
 }
 
 pub(super) fn focused_handle(
-    workspace: &gpui::Entity<super::Workspace>,
-    cx: &mut gpui::VisualTestContext,
-) -> gpui::FocusHandle {
+    workspace: &sprite_ui::Entity<super::Workspace>,
+    cx: &mut sprite_ui::VisualTestContext,
+) -> sprite_ui::FocusHandle {
     workspace.read_with(cx, |workspace, cx| {
         workspace
             .tabs
@@ -51,31 +54,31 @@ pub(super) fn focused_handle(
 }
 
 pub(super) struct BusyPane {
-    pub(super) focus: gpui::FocusHandle,
+    pub(super) focus: sprite_ui::FocusHandle,
 }
-impl gpui::Focusable for BusyPane {
-    fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+impl sprite_ui::Focusable for BusyPane {
+    fn focus_handle(&self, _: &sprite_ui::App) -> sprite_ui::FocusHandle {
         self.focus.clone()
     }
 }
-impl gpui::Render for BusyPane {
+impl sprite_ui::Render for BusyPane {
     fn render(
         &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
-        use gpui::prelude::*;
-        gpui::div().track_focus(&self.focus)
+        _: &mut sprite_ui::Window,
+        _: &mut sprite_ui::Context<Self>,
+    ) -> impl sprite_ui::IntoElement {
+        use sprite_ui::prelude::*;
+        sprite_ui::div().track_focus(&self.focus)
     }
 }
-impl gpui::EventEmitter<sprite_pane::TitleChanged> for BusyPane {}
+impl sprite_ui::EventEmitter<sprite_pane::TitleChanged> for BusyPane {}
 
 impl sprite_pane::Pane for BusyPane {
     type Request = crate::surface::channel::SurfaceRequest;
-    fn title(&self) -> Option<gpui::SharedString> {
+    fn title(&self) -> Option<sprite_ui::SharedString> {
         None
     }
-    fn set_allocated(&mut self, _: gpui::Size<gpui::Pixels>) {}
+    fn set_allocated(&mut self, _: sprite_ui::Size<sprite_ui::Pixels>) {}
     fn begin_shutdown(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         None
     }
@@ -121,10 +124,10 @@ pub(super) fn plain(key: &str, key_char: Option<&str>) -> Keystroke {
 
 /// The terminal view occupying `pane`, for tests that look inside it.
 pub(crate) fn terminal_view(
-    workspace: &gpui::Entity<super::Workspace>,
+    workspace: &sprite_ui::Entity<super::Workspace>,
     pane: crate::pane_tree::PaneId,
-    cx: &mut gpui::VisualTestContext,
-) -> gpui::Entity<crate::terminal_view::TerminalView> {
+    cx: &mut sprite_ui::VisualTestContext,
+) -> sprite_ui::Entity<crate::terminal_view::TerminalView> {
     workspace.read_with(cx, |workspace, _| {
         workspace
             .tabs

@@ -139,7 +139,7 @@ impl WorkspaceAction {
     }
 }
 
-pub(super) fn workspace_action(keystroke: &gpui::Keystroke) -> Option<WorkspaceAction> {
+pub(super) fn workspace_action(keystroke: &sprite_ui::Keystroke) -> Option<WorkspaceAction> {
     let modifiers = &keystroke.modifiers;
     // Command on macOS and Super on Linux are GPUI's platform modifier. These
     // are direct alternatives to the arrow bindings below, matching the
@@ -284,32 +284,32 @@ impl Workspace {
 mod tests {
     use super::super::test_support::*;
     use super::*;
-    use gpui::Modifiers;
+    use sprite_ui::Modifiers;
 
     struct KeyboardPane {
-        focus: gpui::FocusHandle,
+        focus: sprite_ui::FocusHandle,
         keys: Rc<std::cell::RefCell<Vec<String>>>,
         releases: Rc<std::cell::RefCell<Vec<String>>>,
     }
 
-    impl gpui::Focusable for KeyboardPane {
-        fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+    impl sprite_ui::Focusable for KeyboardPane {
+        fn focus_handle(&self, _: &sprite_ui::App) -> sprite_ui::FocusHandle {
             self.focus.clone()
         }
     }
-    impl gpui::Render for KeyboardPane {
+    impl sprite_ui::Render for KeyboardPane {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, _| {
                     pane.keys.borrow_mut().push(event.keystroke.key.clone());
                 }))
-                .on_key_up(cx.listener(|pane, event: &gpui::KeyUpEvent, _, _| {
+                .on_key_up(cx.listener(|pane, event: &sprite_ui::KeyUpEvent, _, _| {
                     pane.releases.borrow_mut().push(event.keystroke.key.clone());
                 }))
         }
     }
-    impl gpui::EventEmitter<sprite_pane::TitleChanged> for KeyboardPane {}
+    impl sprite_ui::EventEmitter<sprite_pane::TitleChanged> for KeyboardPane {}
     impl sprite_pane::Pane for KeyboardPane {
         type Request = SurfaceRequest;
         fn title(&self) -> Option<SharedString> {
@@ -322,16 +322,16 @@ mod tests {
     }
 
     /// One auto-repeat of a key that is still held down.
-    fn hold(cx: &mut gpui::VisualTestContext, keystroke: gpui::Keystroke) {
+    fn hold(cx: &mut sprite_ui::VisualTestContext, keystroke: sprite_ui::Keystroke) {
         cx.simulate_event(KeyDownEvent {
             keystroke,
             is_held: true,
         });
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn surface_font_zoom_uses_the_same_delta_and_reset_restores_both(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (workspace, cx) = test_workspace(cx);
         workspace.update(cx, |workspace, cx| {
@@ -359,8 +359,8 @@ mod tests {
     /// Closing a pane or a tab whose program is still running closes it at
     /// once. Sprite asks nothing first; the program is ended by the usual
     /// bounded cleanup.
-    #[gpui::test]
-    fn closing_a_busy_pane_or_tab_closes_it_at_once(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn closing_a_busy_pane_or_tab_closes_it_at_once(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         busy_panes(&workspace, cx);
         cx.simulate_keystrokes("ctrl-shift-w");
@@ -383,7 +383,7 @@ mod tests {
     }
 
     /// Two panes, the first focused.
-    fn busy_panes(workspace: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext) {
+    fn busy_panes(workspace: &sprite_ui::Entity<Workspace>, cx: &mut sprite_ui::VisualTestContext) {
         workspace.update(cx, |workspace, cx| {
             let mut make = |_, _| {
                 Rc::new(cx.new(|cx| BusyPane {
@@ -400,8 +400,8 @@ mod tests {
 
     /// Holding a close key auto-repeats it, and the repeats are the same press:
     /// one pane or one tab closes, however long the key is held.
-    #[gpui::test]
-    fn holding_a_close_key_closes_once(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn holding_a_close_key_closes_once(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         busy_panes(&workspace, cx);
         workspace.update(cx, |workspace, cx| {
@@ -452,8 +452,8 @@ mod tests {
 
     /// Holding the split key makes one split and holding the new-tab key one
     /// tab. Movement is what holding a key is for, so the font keeps growing.
-    #[gpui::test]
-    fn a_held_binding_acts_once_unless_it_is_movement(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_held_binding_acts_once_unless_it_is_movement(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         draw_workspace(cx);
         cx.simulate_keystrokes("ctrl-shift-d");
@@ -492,8 +492,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn modal_keys_reach_only_the_intended_consumer(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn modal_keys_reach_only_the_intended_consumer(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         let keys = Rc::new(std::cell::RefCell::new(Vec::new()));
         workspace.update(cx, |workspace, cx| {
@@ -551,8 +551,10 @@ mod tests {
     }
 
     #[cfg(not(target_os = "windows"))]
-    #[gpui::test]
-    fn quit_keys_and_their_release_never_reach_the_focused_pane(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn quit_keys_and_their_release_never_reach_the_focused_pane(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let (workspace, cx) = test_workspace(cx);
         let keys = Rc::new(std::cell::RefCell::new(Vec::new()));
         let releases = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -578,13 +580,13 @@ mod tests {
         hold(cx, quit.clone());
         cx.simulate_keystrokes("escape");
         hold(cx, quit.clone());
-        cx.simulate_event(gpui::KeyUpEvent { keystroke: quit });
+        cx.simulate_event(sprite_ui::KeyUpEvent { keystroke: quit });
         assert!(keys.borrow().is_empty());
         assert!(releases.borrow().is_empty());
     }
 
-    #[gpui::test]
-    fn window_focus_follows_split_tab_switch_and_close(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn window_focus_follows_split_tab_switch_and_close(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         draw_workspace(cx);
         let first = focused_handle(&workspace, cx);
@@ -623,8 +625,8 @@ mod tests {
 
     /// The workspace's focus routing and the window's activation together
     /// decide which terminal has Pane Focus.
-    #[gpui::test]
-    fn clicking_native_editor_activates_its_workspace_pane(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn clicking_native_editor_activates_its_workspace_pane(cx: &mut sprite_ui::TestAppContext) {
         use crate::surface::channel::{Open, Placement, SurfaceConnection};
         let (workspace, cx) = test_workspace(cx);
         draw_workspace(cx);
@@ -645,8 +647,8 @@ mod tests {
         draw_workspace(cx);
         let previous_focus = cx.update(|window, cx| window.focused(cx));
         let right = cx.debug_bounds("workspace-pane-1").unwrap().center();
-        cx.simulate_mouse_down(right, gpui::MouseButton::Left, Default::default());
-        cx.simulate_mouse_up(right, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_down(right, sprite_ui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(right, sprite_ui::MouseButton::Left, Default::default());
         let clicked_focus = cx.update(|window, cx| window.focused(cx));
         assert!(clicked_focus.is_some());
         assert_ne!(
@@ -664,16 +666,18 @@ mod tests {
             "workspace redraw must not steal focus from the clicked native editor"
         );
         let left = cx.debug_bounds("workspace-pane-0").unwrap().center();
-        cx.simulate_mouse_down(left, gpui::MouseButton::Left, Default::default());
-        cx.simulate_mouse_up(left, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_down(left, sprite_ui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(left, sprite_ui::MouseButton::Left, Default::default());
         draw_workspace(cx);
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.tabs.active().unwrap().focus(), Some(PaneId(0)));
         });
     }
 
-    #[gpui::test]
-    fn pane_focus_follows_the_focused_pane_and_the_active_window(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn pane_focus_follows_the_focused_pane_and_the_active_window(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let (workspace, cx) = test_workspace(cx);
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -684,7 +688,7 @@ mod tests {
         draw_workspace(cx);
         let first = terminal_view(&workspace, PaneId(0), cx);
         let second = terminal_view(&workspace, PaneId(1), cx);
-        let focused = |cx: &mut gpui::VisualTestContext| {
+        let focused = |cx: &mut sprite_ui::VisualTestContext| {
             (
                 first.read_with(cx, |view, _| view.pane_focused()),
                 second.read_with(cx, |view, _| view.pane_focused()),
@@ -706,10 +710,10 @@ mod tests {
         assert_eq!(focused(cx), (true, false), "and coming back restores it");
     }
 
-    #[gpui::test]
-    fn a_close_ends_rename_and_divider_drag(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_close_ends_rename_and_divider_drag(cx: &mut sprite_ui::TestAppContext) {
         use super::Mode;
-        use gpui::AppContext;
+        use sprite_ui::AppContext;
         let (workspace, cx) = test_workspace(cx);
         workspace.update(cx, |workspace, cx| {
             workspace.tabs = crate::tabs::Tabs::new(|_, _| {

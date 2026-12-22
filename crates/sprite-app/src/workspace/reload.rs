@@ -391,8 +391,8 @@ mod tests {
     /// The GPUI thread is not run while the endpoint waits, which is exactly
     /// what a busy window looks like from an endpoint thread; the window then
     /// reaches the queued request only after the endpoint has answered.
-    #[gpui::test]
-    fn a_reload_the_endpoint_gave_up_on_is_never_applied(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_reload_the_endpoint_gave_up_on_is_never_applied(cx: &mut sprite_ui::TestAppContext) {
         let (workspace, cx) = test_workspace(cx);
         let path = std::env::temp_dir().join(format!(
             "sprite-abandoned-reload-{}.toml",
@@ -560,8 +560,10 @@ mod tests {
         assert!(!late.claim(), "the window must drop it unapplied");
     }
 
-    #[gpui::test]
-    fn a_colour_only_reload_keeps_the_zoom_and_reports_only_colours(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_colour_only_reload_keeps_the_zoom_and_reports_only_colours(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         let (workspace, cx) = test_workspace(cx);
         let path =
             std::env::temp_dir().join(format!("sprite-zoom-reload-{}.toml", std::process::id()));
@@ -608,9 +610,9 @@ mod tests {
 
     /// The file's size still matters while zoomed: it is where reset goes. An
     /// unzoomed window simply follows it.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_reloaded_font_size_is_where_reset_goes_and_zoom_stays_on_top(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let (workspace, cx) = test_workspace(cx);
         let path = std::env::temp_dir().join(format!(
@@ -621,7 +623,7 @@ mod tests {
             workspace.config_path = Some(path.clone());
         });
         draw_workspace(cx);
-        let active_size = |cx: &mut gpui::VisualTestContext| {
+        let active_size = |cx: &mut sprite_ui::VisualTestContext| {
             cx.update(|_, cx| {
                 cx.global::<crate::config::ActiveSettings>()
                     .0
@@ -659,8 +661,10 @@ mod font_reload_tests {
     use super::*;
     use crate::terminal_view::TerminalView;
 
-    #[gpui::test]
-    fn font_catalog_reload_updates_unchanged_existing_and_new_panes(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn font_catalog_reload_updates_unchanged_existing_and_new_panes(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         cx.update(|cx| {
             TerminalView::font_discovery_probe(cx).available = Some(vec!["Hack".into()])
         });
@@ -674,7 +678,8 @@ mod font_reload_tests {
             workspace.settings = settings.clone();
             cx.set_global(crate::config::ActiveSettings(settings.clone()));
         });
-        let make_pane = |window: &mut gpui::Window, cx: &mut gpui::Context<TerminalView>| {
+        let make_pane = |window: &mut sprite_ui::Window,
+                         cx: &mut sprite_ui::Context<TerminalView>| {
             let (sender, _receiver) = async_channel::unbounded();
             let mut view = TerminalView::new(
                 Some(vec!["/sprite-font-test-missing-executable".into()]),
@@ -759,9 +764,9 @@ mod font_reload_tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn unchanged_reload_without_a_family_still_finds_a_newly_installed_fallback(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         cx.update(|cx| {
             TerminalView::font_discovery_probe(cx).available = Some(vec!["Hack".into()])

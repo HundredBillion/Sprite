@@ -8,11 +8,11 @@ mod paint;
 mod paste;
 mod pressure;
 
-impl gpui::EventEmitter<()> for TerminalView {}
+impl sprite_ui::EventEmitter<()> for TerminalView {}
 
 fn wait_for_bundle(
-    view: &gpui::Entity<TerminalView>,
-    cx: &mut gpui::VisualTestContext,
+    view: &sprite_ui::Entity<TerminalView>,
+    cx: &mut sprite_ui::VisualTestContext,
     predicate: impl Fn(&SnapshotBundle) -> bool,
 ) -> Arc<SnapshotBundle> {
     let executor = cx.executor();
@@ -27,8 +27,8 @@ fn wait_for_bundle(
 /// land through the event task, not as a snapshot, so `wait_for_bundle` cannot
 /// see them.
 fn wait_for_view(
-    view: &gpui::Entity<TerminalView>,
-    cx: &mut gpui::VisualTestContext,
+    view: &sprite_ui::Entity<TerminalView>,
+    cx: &mut sprite_ui::VisualTestContext,
     predicate: impl Fn(&TerminalView) -> bool,
 ) {
     let executor = cx.executor();
@@ -38,17 +38,17 @@ fn wait_for_view(
     }));
 }
 
-fn redraw(cx: &mut gpui::VisualTestContext) {
+fn redraw(cx: &mut sprite_ui::VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx);
     });
     cx.run_until_parked();
 }
 
 /// Gives the view the keyboard in an active window, and draws so that key and
 /// mouse events find it.
-fn focus_and_draw(view: &gpui::Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
+fn focus_and_draw(view: &sprite_ui::Entity<TerminalView>, cx: &mut sprite_ui::VisualTestContext) {
     view.update_in(cx, |view, window, _| window.focus(&view.focus));
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
@@ -56,13 +56,13 @@ fn focus_and_draw(view: &gpui::Entity<TerminalView>, cx: &mut gpui::VisualTestCo
 }
 
 /// One beat of the window clock, delivered the way the workspace delivers it.
-fn clock_beat(view: &gpui::Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
+fn clock_beat(view: &sprite_ui::Entity<TerminalView>, cx: &mut sprite_ui::VisualTestContext) {
     view.update(cx, |view, cx| view.clock_tick(cx));
     cx.run_until_parked();
 }
 
-#[gpui::test]
-fn idle_view_accepts_colour_and_cursor_reloads(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn idle_view_accepts_colour_and_cursor_reloads(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));
@@ -170,8 +170,8 @@ fn session_defaults_pair_fallbacks_and_preserve_configured_preferences() {
     );
 }
 
-#[gpui::test]
-fn startup_and_reload_apply_identical_session_defaults(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn startup_and_reload_apply_identical_session_defaults(cx: &mut sprite_ui::TestAppContext) {
     let mut settings = crate::config::Settings::default();
     settings.colors.foreground = Some(Rgb {
         r: 11,
@@ -268,9 +268,9 @@ fn startup_and_reload_apply_identical_session_defaults(cx: &mut gpui::TestAppCon
     });
 }
 
-#[gpui::test]
+#[sprite_ui::test]
 fn fallback_titles_use_existing_blink_activity_and_close_checks_stay_live(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -481,21 +481,21 @@ fn fallback_titles_use_existing_blink_activity_and_close_checks_stay_live(
     }
 }
 
-#[gpui::test]
+#[sprite_ui::test]
 fn closing_an_owned_terminal_unregisters_before_retained_handles_drop(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     use crate::observation::broker::PaneSource;
     use crate::observation::panes::{PaneLink, WindowPanes};
     use crate::pane_tree::{PaneId, PaneTree};
     use crate::tabs::TabId;
-    use gpui::AppContext;
+    use sprite_ui::AppContext;
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));
     let panes = WindowPanes::new();
     let (sender, _exits) = async_channel::unbounded();
-    let (host, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let (host, cx) = cx.add_window_view(|_, _| sprite_ui::EmptyView);
     let view = host.update_in(cx, |_, window, cx| {
         cx.new(|cx| {
             TerminalView::new(
@@ -548,8 +548,8 @@ fn closing_an_owned_terminal_unregisters_before_retained_handles_drop(
     assert!(panes.panes().is_empty());
 }
 
-#[gpui::test]
-fn texture_budget_growth_restores_a_quiet_terminal_image(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn texture_budget_growth_restores_a_quiet_terminal_image(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));
@@ -619,8 +619,10 @@ fn texture_budget_growth_restores_a_quiet_terminal_image(cx: &mut gpui::TestAppC
     });
 }
 
-#[gpui::test]
-fn explicit_application_command_receives_sprite_terminal_identity(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn explicit_application_command_receives_sprite_terminal_identity(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));
@@ -673,15 +675,15 @@ fn explicit_application_command_receives_sprite_terminal_identity(cx: &mut gpui:
     );
 }
 
-#[gpui::test]
-fn native_ime_ranges_use_utf16(cx: &mut gpui::TestAppContext) {
-    use gpui::{ElementInputHandler, InputHandler};
+#[sprite_ui::test]
+fn native_ime_ranges_use_utf16(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::{ElementInputHandler, InputHandler};
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings));
     let (view, cx) = cx.add_window_view(|window, cx| {
         TerminalView::failed("probe".into(), ".SystemUIFont".into(), window, cx)
     });
-    let mut handler = ElementInputHandler::new(gpui::Bounds::default(), view.clone());
+    let mut handler = ElementInputHandler::new(sprite_ui::Bounds::default(), view.clone());
     cx.update(|window, cx| {
         for (text, units) in [
             ("abc", 3),
@@ -716,9 +718,11 @@ fn native_ime_ranges_use_utf16(cx: &mut gpui::TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn pointer_events_preserve_buttons_modifiers_and_buttonless_motion(cx: &mut gpui::TestAppContext) {
-    use gpui::{Modifiers, MouseButton};
+#[sprite_ui::test]
+fn pointer_events_preserve_buttons_modifiers_and_buttonless_motion(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{Modifiers, MouseButton};
     let expected = "\x1b[<59;2;2M\x1b[<24;2;2M\x1b[<56;3;2M\x1b[<24;3;2m\x1b[<25;2;2M\x1b[<57;3;2M\x1b[<25;3;2m\x1b[<26;2;2M\x1b[<58;3;2M\x1b[<26;3;2m";
     let count = (expected.len() + 1).to_string();
     let settings = crate::config::Settings::default();
@@ -762,15 +766,15 @@ fn pointer_events_preserve_buttons_modifiers_and_buttonless_motion(cx: &mut gpui
         cx.update(|window, cx| {
             window.activate_window();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         let (start, end) = view.read_with(cx, |view, _| {
             let origin = view.content_origin.unwrap_or(view.origin);
             let width = view.metrics.width();
             let height = view.metrics.height();
             (
-                gpui::point(origin.x + width * 1.5, origin.y + height * 1.5),
-                gpui::point(origin.x + width * 2.5, origin.y + height * 1.5),
+                sprite_ui::point(origin.x + width * 1.5, origin.y + height * 1.5),
+                sprite_ui::point(origin.x + width * 2.5, origin.y + height * 1.5),
             )
         });
         view.update(cx, |view, _| {
@@ -840,9 +844,11 @@ fn pointer_events_preserve_buttons_modifiers_and_buttonless_motion(cx: &mut gpui
     }
 }
 
-#[gpui::test]
-fn pointer_selection_keeps_shift_override_and_click_drag_semantics(cx: &mut gpui::TestAppContext) {
-    use gpui::{Modifiers, MouseButton};
+#[sprite_ui::test]
+fn pointer_selection_keeps_shift_override_and_click_drag_semantics(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{Modifiers, MouseButton};
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     let (sender, _exits) = async_channel::unbounded();
@@ -886,15 +892,15 @@ fn pointer_selection_keeps_shift_override_and_click_drag_semantics(cx: &mut gpui
         cx.update(|window, cx| {
             window.activate_window();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         let (start, end) = view.read_with(cx, |view, _| {
             let origin = view.content_origin.unwrap_or(view.origin);
             let width = view.metrics.width();
             let height = view.metrics.height();
             (
-                gpui::point(origin.x + width * 1.5, origin.y + height * 0.5),
-                gpui::point(origin.x + width * 3.5, origin.y + height * 0.5),
+                sprite_ui::point(origin.x + width * 1.5, origin.y + height * 0.5),
+                sprite_ui::point(origin.x + width * 3.5, origin.y + height * 0.5),
             )
         });
         for reporting in [false, true] {
@@ -950,9 +956,11 @@ fn pointer_selection_keeps_shift_override_and_click_drag_semantics(cx: &mut gpui
     }
 }
 
-#[gpui::test]
-fn dragging_above_the_grid_scrolls_history_and_extends_selection(cx: &mut gpui::TestAppContext) {
-    use gpui::{Modifiers, MouseButton};
+#[sprite_ui::test]
+fn dragging_above_the_grid_scrolls_history_and_extends_selection(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{Modifiers, MouseButton};
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     let (sender, _exits) = async_channel::unbounded();
@@ -982,8 +990,8 @@ fn dragging_above_the_grid_scrolls_history_and_extends_selection(cx: &mut gpui::
             let height = view.metrics.height();
             let width = view.metrics.width();
             (
-                gpui::point(origin.x + width * 0.5, origin.y + height * 0.5),
-                gpui::point(origin.x + width * 0.5, origin.y - height * 2.0),
+                sprite_ui::point(origin.x + width * 0.5, origin.y + height * 0.5),
+                sprite_ui::point(origin.x + width * 0.5, origin.y - height * 2.0),
             )
         });
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -1019,7 +1027,7 @@ fn dragging_above_the_grid_scrolls_history_and_extends_selection(cx: &mut gpui::
             let origin = view.content_origin.unwrap_or(view.origin);
             let height = view.metrics.height();
             let rows = view.size.unwrap().rows();
-            gpui::point(start.x, origin.y + height * (f32::from(rows) + 2.0))
+            sprite_ui::point(start.x, origin.y + height * (f32::from(rows) + 2.0))
         });
         cx.simulate_mouse_move(below, Some(MouseButton::Left), Modifiers::default());
         cx.executor()
@@ -1044,9 +1052,11 @@ fn dragging_above_the_grid_scrolls_history_and_extends_selection(cx: &mut gpui::
     }
 }
 
-#[gpui::test]
-fn dragging_below_the_grid_scrolls_toward_live_output_until_release(cx: &mut gpui::TestAppContext) {
-    use gpui::{Modifiers, MouseButton};
+#[sprite_ui::test]
+fn dragging_below_the_grid_scrolls_toward_live_output_until_release(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{Modifiers, MouseButton};
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     let (sender, _exits) = async_channel::unbounded();
@@ -1083,11 +1093,11 @@ fn dragging_below_the_grid_scrolls_toward_live_output_until_release(cx: &mut gpu
             let width = view.metrics.width();
             let rows = view.size.unwrap().rows();
             (
-                gpui::point(
+                sprite_ui::point(
                     origin.x + width * 0.5,
                     origin.y + height * (f32::from(rows) - 0.5),
                 ),
-                gpui::point(
+                sprite_ui::point(
                     origin.x + width * 0.5,
                     origin.y + height * (f32::from(rows) + 2.0),
                 ),
@@ -1131,9 +1141,9 @@ fn dragging_below_the_grid_scrolls_toward_live_output_until_release(cx: &mut gpu
     }
 }
 
-#[gpui::test]
+#[sprite_ui::test]
 fn buttonless_reporting_preserves_hyperlink_hover_and_owns_plain_clicks(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -1159,19 +1169,19 @@ fn buttonless_reporting_preserves_hyperlink_hover_and_owns_plain_clicks(
         cx.update(|window, cx| {
             window.activate_window();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         let (start, inside, outside) = view.read_with(cx, |view, _| {
             let origin = view.content_origin.unwrap_or(view.origin);
             let width = view.metrics.width();
             let height = view.metrics.height();
             (
-                gpui::point(origin.x + width * 0.5, origin.y + height * 0.5),
-                gpui::point(origin.x + width * 1.5, origin.y + height * 0.5),
-                gpui::point(origin.x + width * 22.5, origin.y + height * 0.5),
+                sprite_ui::point(origin.x + width * 0.5, origin.y + height * 0.5),
+                sprite_ui::point(origin.x + width * 1.5, origin.y + height * 0.5),
+                sprite_ui::point(origin.x + width * 22.5, origin.y + height * 0.5),
             )
         });
-        cx.simulate_mouse_move(start, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(start, None, sprite_ui::Modifiers::default());
         let executor = cx.executor();
         executor.allow_parking();
         executor.block_test(crate::test_blocking_wait::condition(
@@ -1180,7 +1190,7 @@ fn buttonless_reporting_preserves_hyperlink_hover_and_owns_plain_clicks(
             |view, _| view.hovered_link.is_some(),
         ));
         let link = view.read_with(cx, |view, _| view.hovered_link);
-        cx.simulate_mouse_move(inside, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(inside, None, sprite_ui::Modifiers::default());
         view.read_with(cx, |view, _| {
             let (generation, span) = view
                 .hovered_link
@@ -1188,14 +1198,22 @@ fn buttonless_reporting_preserves_hyperlink_hover_and_owns_plain_clicks(
             assert_eq!(Some(span), link.map(|(_, span)| span));
             assert_eq!(generation, view.bundle.as_ref().unwrap().generation);
         });
-        cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(outside, None, sprite_ui::Modifiers::default());
         view.read_with(cx, |view, _| assert!(view.hovered_link.is_none()));
-        cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(
+            start,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
         assert!(
             cx.opened_url().is_none(),
             "plain link opens only on release"
         );
-        cx.simulate_mouse_up(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(
+            start,
+            sprite_ui::MouseButton::Left,
+            sprite_ui::Modifiers::default(),
+        );
         executor.block_test(crate::test_blocking_wait::condition(
             &view,
             cx,
@@ -1205,13 +1223,13 @@ fn buttonless_reporting_preserves_hyperlink_hover_and_owns_plain_clicks(
             cx.opened_url().is_none(),
             "the program owns ordinary reported clicks"
         );
-        let modifiers = gpui::Modifiers {
+        let modifiers = sprite_ui::Modifiers {
             control: cfg!(target_os = "windows"),
             platform: !cfg!(target_os = "windows"),
             ..Default::default()
         };
-        cx.simulate_mouse_down(start, gpui::MouseButton::Left, modifiers);
-        cx.simulate_mouse_up(start, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_down(start, sprite_ui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(start, sprite_ui::MouseButton::Left, modifiers);
         wait_for_view(&view, cx, |view| view.pending_link_click.is_none());
         assert_eq!(cx.opened_url().as_deref(), Some("https://example.com"));
     }));
@@ -1226,7 +1244,7 @@ fn buttonless_reporting_preserves_hyperlink_hover_and_owns_plain_clicks(
 /// Waits for the outstanding hover answer by polling, not by condition: an
 /// answer that changes nothing no longer notifies, and a notification-driven
 /// condition would never wake for it.
-fn settle_hover(view: &gpui::Entity<TerminalView>, cx: &mut gpui::VisualTestContext) {
+fn settle_hover(view: &sprite_ui::Entity<TerminalView>, cx: &mut sprite_ui::VisualTestContext) {
     let deadline = std::time::Instant::now() + crate::test_blocking_wait::watchdog();
     loop {
         cx.run_until_parked();
@@ -1241,8 +1259,8 @@ fn settle_hover(view: &gpui::Entity<TerminalView>, cx: &mut gpui::VisualTestCont
     }
 }
 
-#[gpui::test]
-fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     let (sender, _exits) = async_channel::unbounded();
@@ -1287,7 +1305,7 @@ fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut gpui::Test
         cx.update(|window, cx| {
             window.activate_window();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         // The first frame fits the grid to the window, and that resize
         // redraws every row; it has to land before the hover is taken.
@@ -1300,14 +1318,14 @@ fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut gpui::Test
             let width = view.metrics.width();
             let height = view.metrics.height();
             (
-                gpui::point(origin.x + width * 0.5, origin.y + height * 0.5),
-                gpui::point(origin.x + width * 30.5, origin.y + height * 10.5),
-                gpui::point(origin.x + width * 31.5, origin.y + height * 10.5),
+                sprite_ui::point(origin.x + width * 0.5, origin.y + height * 0.5),
+                sprite_ui::point(origin.x + width * 30.5, origin.y + height * 10.5),
+                sprite_ui::point(origin.x + width * 31.5, origin.y + height * 10.5),
             )
         });
         let executor = cx.executor();
         executor.allow_parking();
-        cx.simulate_mouse_move(on_link, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(on_link, None, sprite_ui::Modifiers::default());
         executor.block_test(crate::test_blocking_wait::condition(
             &view,
             cx,
@@ -1370,7 +1388,7 @@ fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut gpui::Test
         let counter = left.clone();
         let observer =
             cx.update(|_, cx| cx.observe(&view, move |_, _| counter.set(counter.get() + 1)));
-        cx.simulate_mouse_move(plain, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(plain, None, sprite_ui::Modifiers::default());
         view.read_with(cx, |view, _| {
             assert!(view.hovered_link.is_none(), "the link is no longer hovered")
         });
@@ -1388,7 +1406,7 @@ fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut gpui::Test
         let _observer =
             cx.update(|_, cx| cx.observe(&view, move |_, _| counter.set(counter.get() + 1)));
         let asked = requests();
-        cx.simulate_mouse_move(beside, None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(beside, None, sprite_ui::Modifiers::default());
         assert_eq!(
             requests(),
             asked + 1,
@@ -1409,9 +1427,9 @@ fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut gpui::Test
     }
 }
 
-#[gpui::test]
-fn native_commit_without_preedit_reaches_actual_pty(cx: &mut gpui::TestAppContext) {
-    use gpui::{ElementInputHandler, InputHandler};
+#[sprite_ui::test]
+fn native_commit_without_preedit_reaches_actual_pty(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::{ElementInputHandler, InputHandler};
     let expected = "日本😀aaa";
     let count = (expected.len() + 1).to_string();
     let settings = crate::config::Settings::default();
@@ -1445,7 +1463,7 @@ fn native_commit_without_preedit_reaches_actual_pty(cx: &mut gpui::TestAppContex
         wait_for_bundle(&view, cx, |b| {
             b.pane.rows.iter().any(|r| r.text.contains("READY"))
         });
-        let mut handler = ElementInputHandler::new(gpui::Bounds::default(), view.clone());
+        let mut handler = ElementInputHandler::new(sprite_ui::Bounds::default(), view.clone());
         cx.update(|window, cx| {
             for text in ["日本", "😀", "a", "a", "a"] {
                 handler.replace_text_in_range(None, text, window, cx);
@@ -1481,11 +1499,11 @@ fn native_commit_without_preedit_reaches_actual_pty(cx: &mut gpui::TestAppContex
     }
 }
 
-#[gpui::test]
+#[sprite_ui::test]
 fn ordinary_key_fallback_preserves_enhanced_protocol_and_native_identical_commit(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
-    use gpui::{ElementInputHandler, InputHandler, Keystroke};
+    use sprite_ui::{ElementInputHandler, InputHandler, Keystroke};
     let expected = "\x1b[97ua";
     let count = (expected.len() + 1).to_string();
     let settings = crate::config::Settings::default();
@@ -1525,7 +1543,7 @@ fn ordinary_key_fallback_preserves_enhanced_protocol_and_native_identical_commit
         cx.update(|window, cx| {
             window.activate_window();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
             window.dispatch_keystroke(
                 Keystroke {
                     key: "a".into(),
@@ -1535,7 +1553,7 @@ fn ordinary_key_fallback_preserves_enhanced_protocol_and_native_identical_commit
                 cx,
             );
         });
-        let mut handler = ElementInputHandler::new(gpui::Bounds::default(), view.clone());
+        let mut handler = ElementInputHandler::new(sprite_ui::Bounds::default(), view.clone());
         cx.update(|window, cx| {
             handler.replace_text_in_range(None, "a", window, cx);
         });
@@ -1572,11 +1590,11 @@ fn ordinary_key_fallback_preserves_enhanced_protocol_and_native_identical_commit
         std::panic::resume_unwind(panic);
     }
 }
-#[gpui::test]
+#[sprite_ui::test]
 fn ordinary_repeated_shift_unicode_keys_and_delayed_native_ascii_are_not_doubled(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
-    use gpui::{ElementInputHandler, InputHandler, Keystroke};
+    use sprite_ui::{ElementInputHandler, InputHandler, Keystroke};
     let expected = "aaAé a";
     let count = (expected.len() + 1).to_string();
     let settings = crate::config::Settings::default();
@@ -1614,7 +1632,7 @@ fn ordinary_repeated_shift_unicode_keys_and_delayed_native_ascii_are_not_doubled
         cx.update(|window, cx| {
             window.activate_window();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
             for (key, text, shift) in [
                 ("a", "a", false),
                 ("a", "a", false),
@@ -1626,7 +1644,7 @@ fn ordinary_repeated_shift_unicode_keys_and_delayed_native_ascii_are_not_doubled
                     Keystroke {
                         key: key.into(),
                         key_char: Some(text.into()),
-                        modifiers: gpui::Modifiers {
+                        modifiers: sprite_ui::Modifiers {
                             shift,
                             ..Default::default()
                         },
@@ -1635,7 +1653,7 @@ fn ordinary_repeated_shift_unicode_keys_and_delayed_native_ascii_are_not_doubled
                 );
             }
         });
-        let mut handler = ElementInputHandler::new(gpui::Bounds::default(), view.clone());
+        let mut handler = ElementInputHandler::new(sprite_ui::Bounds::default(), view.clone());
         cx.update(|window, cx| {
             handler.replace_text_in_range(None, "a", window, cx);
         });
@@ -1676,7 +1694,7 @@ fn ordinary_repeated_shift_unicode_keys_and_delayed_native_ascii_are_not_doubled
 #[derive(Default)]
 struct DefaultTextClient(Vec<String>);
 
-impl gpui::EntityInputHandler for DefaultTextClient {
+impl sprite_ui::EntityInputHandler for DefaultTextClient {
     fn text_for_range(
         &mut self,
         _: std::ops::Range<usize>,
@@ -1691,11 +1709,11 @@ impl gpui::EntityInputHandler for DefaultTextClient {
         _: bool,
         _: &mut Window,
         _: &mut Context<Self>,
-    ) -> Option<gpui::UTF16Selection> {
+    ) -> Option<sprite_ui::UTF16Selection> {
         None
     }
     fn marked_text_range(
-        &self,
+        &mut self,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<std::ops::Range<usize>> {
@@ -1723,15 +1741,15 @@ impl gpui::EntityInputHandler for DefaultTextClient {
     fn bounds_for_range(
         &mut self,
         _: std::ops::Range<usize>,
-        _: gpui::Bounds<Pixels>,
+        _: sprite_ui::Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
-    ) -> Option<gpui::Bounds<Pixels>> {
+    ) -> Option<sprite_ui::Bounds<Pixels>> {
         None
     }
     fn character_index_for_point(
         &mut self,
-        _: gpui::Point<Pixels>,
+        _: sprite_ui::Point<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
@@ -1739,16 +1757,18 @@ impl gpui::EntityInputHandler for DefaultTextClient {
     }
 }
 
-#[gpui::test]
-fn gpui_default_client_forwards_key_fallback_through_element_bridge(cx: &mut gpui::TestAppContext) {
-    use gpui::{AppContext, ElementInputHandler, InputHandler};
+#[sprite_ui::test]
+fn gpui_default_client_forwards_key_fallback_through_element_bridge(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{AppContext, ElementInputHandler, InputHandler};
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings));
     let (_view, cx) = cx.add_window_view(|window, cx| {
         TerminalView::failed("probe".into(), ".SystemUIFont".into(), window, cx)
     });
     let client = cx.new(|_| DefaultTextClient::default());
-    let mut handler = ElementInputHandler::new(gpui::Bounds::default(), client.clone());
+    let mut handler = ElementInputHandler::new(sprite_ui::Bounds::default(), client.clone());
     cx.update(|window, cx| {
         handler.replace_text_in_range_from_key(None, "a", window, cx);
         handler.replace_text_in_range(None, "a", window, cx);
@@ -1758,14 +1778,14 @@ fn gpui_default_client_forwards_key_fallback_through_element_bridge(cx: &mut gpu
 
 /// The centre of a viewport cell, in window coordinates.
 fn cell_center(
-    view: &gpui::Entity<TerminalView>,
-    cx: &mut gpui::VisualTestContext,
+    view: &sprite_ui::Entity<TerminalView>,
+    cx: &mut sprite_ui::VisualTestContext,
     row: usize,
     column: usize,
-) -> gpui::Point<gpui::Pixels> {
+) -> sprite_ui::Point<sprite_ui::Pixels> {
     view.read_with(cx, |view, _| {
         let origin = view.content_origin.unwrap_or(view.origin);
-        gpui::point(
+        sprite_ui::point(
             origin.x + view.metrics.width() * (column as f32 + 0.5),
             origin.y + view.metrics.height() * (row as f32 + 0.5),
         )
@@ -1775,8 +1795,10 @@ fn cell_center(
 /// A screen the worker produces more than a second after the wait began is
 /// still waited for. GPUI's own `condition` gives up after one second, which a
 /// debug build on a loaded runner can outlast with nothing wrong.
-#[gpui::test]
-fn a_screen_that_takes_longer_than_a_second_is_still_waited_for(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_screen_that_takes_longer_than_a_second_is_still_waited_for(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     let (sender, _exits) = async_channel::unbounded();
@@ -1819,9 +1841,11 @@ fn a_screen_that_takes_longer_than_a_second_is_still_waited_for(cx: &mut gpui::T
     }
 }
 
-#[gpui::test]
-fn a_drag_extends_from_the_pressed_content_after_output_scrolls(cx: &mut gpui::TestAppContext) {
-    use gpui::{Modifiers, MouseButton};
+#[sprite_ui::test]
+fn a_drag_extends_from_the_pressed_content_after_output_scrolls(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{Modifiers, MouseButton};
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     let (sender, _exits) = async_channel::unbounded();
@@ -1870,7 +1894,7 @@ fn a_drag_extends_from_the_pressed_content_after_output_scrolls(cx: &mut gpui::T
         cx.update(|window, cx| {
             window.activate_window();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         let press = cell_center(&view, cx, pressed_row, 0);
         cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());

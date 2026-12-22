@@ -1,21 +1,24 @@
 //! Textures for the images a pane is showing.
 //!
-//! **Why Sprite keeps its own cache.** GPUI's `RenderImage` mints a fresh
-//! identity on every construction, so its own identity says nothing about
-//! whether two textures hold the same picture. Sprite therefore keys on the
-//! terminal's identity — image id plus content generation — which is the pair
-//! that actually changes when a picture changes.
+//! **Why Sprite keeps its own cache.** Sprite keys on the terminal's identity —
+//! image id plus content generation — which is the pair that actually changes
+//! when a picture changes. Each cached entry owns a [`Picture`] backed by a
+//! [`sprite_ui::MutableTexture`] in native RGBA8 format, honoring
+//! [`sprite_ui::VramBudget`] and [`sprite_ui::RetirementRing`] deferral.
 //!
-//! **And why the conversion lives here.** GPUI wants BGRA; libghostty produces
-//! RGBA. Converting at the point of caching means it happens once per image
-//! generation rather than once per frame, which for a still image on screen is
-//! the difference between one conversion and sixty a second.
+//! **Zero RGBA→BGRA swizzling.** `sprite-ui` and Metal consume RGBA8 directly,
+//! so 4-byte RGBA images upload without CPU channel swizzling; narrower
+//! transmitted formats (RGB, gray, gray+alpha) expand straight to RGBA8 once
+//! per image generation rather than once per frame.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::RenderImage;
-use sprite_term::ImagePixels;
+use sprite_term::{ImagePixels, Layer, Placement};
+use sprite_ui::{
+    Bounds, Pixels, Point, RenderImage, TextureId, TextureLayer, TexturePlacement, bounds, point,
+    px, size,
+};
 
 use crate::picture::Picture;
 
@@ -76,16 +79,15 @@ impl GraphicsCache {
             return Some(entry.texture.image());
         }
 
-        let (_, bytes) = bgra_layout(pixels)?;
+        let (_, bytes) = rgba_layout(pixels)?;
         if bytes > self.budget {
             // Refused rather than admitted and then evicting everything else to
             // make room for something that still would not fit.
             return None;
         }
 
-        let bgra = to_bgra(pixels)?;
-        let buffer = image::RgbaImage::from_raw(pixels.width, pixels.height, bgra)?;
-        let texture = Picture::new(buffer);
+        let rgba = to_rgba(pixels)?;
+        let texture = Picture::from_rgba(pixels.width, pixels.height, rgba)?;
 
         // Replacing an entry lets go of the old picture, whose GPU copy is then
         // released before the next frame: a generation change reclaims rather
@@ -120,6 +122,76 @@ impl GraphicsCache {
             .map(|entry| entry.texture.image())
     }
 
+    /// The generational [`TextureId`] for this image, if it is the current content.
+    #[allow(dead_code)]
+    pub fn texture_id(&self, id: u32, generation: u64) -> Option<TextureId> {
+        self.entries
+            .get(&id)
+            .filter(|entry| entry.generation == generation)
+            .map(|entry| entry.texture.texture_id())
+    }
+
+    /// Maps a terminal graphics layer onto [`sprite_ui::TextureLayer`].
+    #[allow(dead_code)]
+    pub const fn texture_layer(layer: Layer) -> TextureLayer {
+        match layer {
+            Layer::BelowBackground => TextureLayer::BelowBackground,
+            Layer::BelowText => TextureLayer::BelowText,
+            Layer::AboveText => TextureLayer::AboveText,
+        }
+    }
+
+    /// Builds a [`TexturePlacement`] for a fixed Kitty placement against `grid_origin`.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub fn texture_placement(
+        &self,
+        placement: &Placement,
+        image: &ImagePixels,
+        grid_origin: Point<Pixels>,
+        cell_width: Pixels,
+        cell_height: Pixels,
+        display_scale: f32,
+        clip: Option<Bounds<Pixels>>,
+    ) -> Option<TexturePlacement> {
+        if placement.is_virtual
+            || !placement.visible
+            || placement.source.width == 0
+            || placement.source.height == 0
+            || image.width == 0
+            || image.height == 0
+            || !display_scale.is_finite()
+            || display_scale <= 0.0
+        {
+            return None;
+        }
+        let texture = self.texture_id(image.id, image.generation)?;
+        let width = placement.pixel_width as f32 / display_scale;
+        let height = placement.pixel_height as f32 / display_scale;
+        let left = f32::from(grid_origin.x)
+            + placement.viewport_column as f32 * f32::from(cell_width)
+            + placement.x_offset as f32 / display_scale;
+        let top = f32::from(grid_origin.y)
+            + placement.viewport_row as f32 * f32::from(cell_height)
+            + placement.y_offset as f32 / display_scale;
+        let source_uv = bounds(
+            point(
+                placement.source.x as f32 / image.width as f32,
+                placement.source.y as f32 / image.height as f32,
+            ),
+            size(
+                placement.source.width as f32 / image.width as f32,
+                placement.source.height as f32 / image.height as f32,
+            ),
+        );
+        Some(TexturePlacement {
+            texture,
+            layer: Self::texture_layer(placement.layer),
+            source_uv,
+            dest_bounds: bounds(point(px(left), px(top)), size(px(width), px(height))),
+            clip,
+        })
+    }
+
     /// Preserves current textures before admitting images into the remaining budget.
     ///
     /// A snapshot must not evict its own unchanged images while filling the cache.
@@ -138,7 +210,7 @@ impl GraphicsCache {
         let mut refused = Vec::new();
         for image in images {
             if !self.entries.contains_key(&image.id)
-                && bgra_layout(image)
+                && rgba_layout(image)
                     .is_none_or(|(_, bytes)| bytes > self.budget.saturating_sub(self.used))
             {
                 refused.push(image.id);
@@ -209,7 +281,7 @@ thread_local! {
     static CONVERSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn bgra_layout(pixels: &ImagePixels) -> Option<(usize, usize)> {
+fn rgba_layout(pixels: &ImagePixels) -> Option<(usize, usize)> {
     let count = (pixels.width as usize).checked_mul(pixels.height as usize)?;
     let bytes = count.checked_mul(4)?;
     if count == 0 {
@@ -222,21 +294,24 @@ fn bgra_layout(pixels: &ImagePixels) -> Option<(usize, usize)> {
     Some((stride, bytes))
 }
 
-/// Converts stored pixels to blue, green, red, alpha order for GPUI.
-fn to_bgra(pixels: &ImagePixels) -> Option<Vec<u8>> {
-    let (stride, bytes) = bgra_layout(pixels)?;
+/// Produces native RGBA8 bytes for [`sprite_ui::MutableTexture`] without any
+/// CPU RGBA→BGRA swizzling.
+fn to_rgba(pixels: &ImagePixels) -> Option<Vec<u8>> {
+    let (stride, bytes) = rgba_layout(pixels)?;
     #[cfg(test)]
     CONVERSIONS.with(|count| count.set(count.get() + 1));
+    if stride == 4 {
+        return Some(pixels.pixels.clone());
+    }
     let mut out = Vec::with_capacity(bytes);
     for chunk in pixels.pixels.chunks_exact(stride) {
         let (red, green, blue, alpha) = match stride {
-            4 => (chunk[0], chunk[1], chunk[2], chunk[3]),
             3 => (chunk[0], chunk[1], chunk[2], 0xff),
             2 => (chunk[0], chunk[0], chunk[0], chunk[1]),
             1 => (chunk[0], chunk[0], chunk[0], 0xff),
             _ => return None,
         };
-        out.extend_from_slice(&[blue, green, red, alpha]);
+        out.extend_from_slice(&[red, green, blue, alpha]);
     }
     Some(out)
 }
@@ -328,10 +403,10 @@ mod tests {
         assert_eq!(cache.used_bytes(), 0);
     }
 
-    /// A red/blue swap produces a picture that looks fine at a glance, so the
-    /// channel order is asserted against a pixel whose channels all differ.
+    /// `sprite-ui` and Metal sample RGBA8 directly, so RGBA input reaches the
+    /// GPU in red, green, blue, alpha order without any CPU channel swizzle.
     #[test]
-    fn pixels_reach_the_gpu_in_blue_green_red_alpha_order() {
+    fn pixels_reach_the_gpu_in_rgba_order_without_swizzling() {
         let pixels = ImagePixels {
             id: 1,
             generation: 1,
@@ -342,9 +417,9 @@ mod tests {
         };
 
         assert_eq!(
-            to_bgra(&pixels).expect("converted"),
-            vec![0x30, 0x20, 0x10, 0x40],
-            "blue, green, red, alpha — not the order it arrived in"
+            to_rgba(&pixels).expect("rgba bytes"),
+            vec![0x10, 0x20, 0x30, 0x40],
+            "native RGBA8 order — no CPU RGBA→BGRA swizzle"
         );
     }
 
@@ -359,9 +434,9 @@ mod tests {
             pixels: vec![0x10, 0x20, 0x30],
         };
         assert_eq!(
-            to_bgra(&rgb).expect("converted"),
-            vec![0x30, 0x20, 0x10, 0xff],
-            "opaque, since no alpha was sent"
+            to_rgba(&rgb).expect("converted"),
+            vec![0x10, 0x20, 0x30, 0xff],
+            "opaque RGBA, since no alpha was sent"
         );
 
         let gray = ImagePixels {
@@ -373,7 +448,7 @@ mod tests {
             pixels: vec![0x77],
         };
         assert_eq!(
-            to_bgra(&gray).expect("converted"),
+            to_rgba(&gray).expect("converted"),
             vec![0x77, 0x77, 0x77, 0xff]
         );
 
@@ -386,7 +461,7 @@ mod tests {
             pixels: vec![0x55, 0x80],
         };
         assert_eq!(
-            to_bgra(&gray_alpha).expect("converted"),
+            to_rgba(&gray_alpha).expect("converted"),
             vec![0x55, 0x55, 0x55, 0x80]
         );
     }
@@ -401,7 +476,7 @@ mod tests {
             transmitted: TransmittedFormat::Rgba,
             pixels: vec![0; 12],
         };
-        assert!(to_bgra(&lying).is_none());
+        assert!(to_rgba(&lying).is_none());
 
         let empty = ImagePixels {
             id: 2,
@@ -411,7 +486,63 @@ mod tests {
             transmitted: TransmittedFormat::Rgba,
             pixels: Vec::new(),
         };
-        assert!(to_bgra(&empty).is_none());
+        assert!(to_rgba(&empty).is_none());
+    }
+
+    #[test]
+    fn texture_placements_map_all_three_layers_and_uv_bounds() {
+        let mut cache = GraphicsCache::default();
+        let img = image(7, 1, 8, 0x55);
+        let render_img = cache.texture(&img).expect("admitted");
+        let tex_id = cache.texture_id(7, 1).expect("live texture id");
+        assert!(tex_id.is_valid());
+        assert_eq!(render_img.texture_id(), Some(tex_id));
+
+        for (term_layer, ui_layer) in [
+            (Layer::BelowBackground, TextureLayer::BelowBackground),
+            (Layer::BelowText, TextureLayer::BelowText),
+            (Layer::AboveText, TextureLayer::AboveText),
+        ] {
+            let placement = Placement {
+                image: 7,
+                placement: 1,
+                layer: term_layer,
+                viewport_column: 2,
+                viewport_row: 3,
+                x_offset: 4,
+                y_offset: 6,
+                source: sprite_term::Rectangle {
+                    x: 2,
+                    y: 4,
+                    width: 4,
+                    height: 2,
+                },
+                pixel_width: 32,
+                pixel_height: 16,
+                columns: 2,
+                rows: 1,
+                is_virtual: false,
+                visible: true,
+            };
+            let tp = cache
+                .texture_placement(
+                    &placement,
+                    &img,
+                    point(px(10.0), px(20.0)),
+                    px(8.0),
+                    px(16.0),
+                    2.0,
+                    None,
+                )
+                .expect("placement");
+            assert_eq!(tp.texture, tex_id);
+            assert_eq!(tp.layer, ui_layer);
+            assert_eq!(tp.source_uv, bounds(point(0.25, 0.5), size(0.5, 0.25)));
+            assert_eq!(
+                tp.dest_bounds,
+                bounds(point(px(28.0), px(71.0)), size(px(16.0), px(8.0)))
+            );
+        }
     }
 
     /// The point of the cache: one conversion per generation, however many

@@ -11,8 +11,8 @@ fn submit_probe(commands: sprite_term::CommandSender, command: TerminalCommand) 
     sender.join().unwrap();
 }
 
-#[gpui::test]
-fn rejected_link_requests_recover_after_event_pressure(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn rejected_link_requests_recover_after_event_pressure(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings));
     let (view, cx) = cx.add_window_view(|window, cx| {
@@ -147,8 +147,8 @@ fn rejected_link_requests_recover_after_event_pressure(cx: &mut gpui::TestAppCon
     snapshot_drain.join().unwrap();
 }
 
-#[gpui::test]
-fn partially_refused_reload_reverts_actual_local_state(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn partially_refused_reload_reverts_actual_local_state(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));
@@ -185,7 +185,7 @@ fn partially_refused_reload_reverts_actual_local_state(cx: &mut gpui::TestAppCon
     reloaded.cursor.blink = Some(false);
     let handle = view.update_in(cx, |view, window, cx| {
         view.session = SessionState::Running(session);
-        view.set_allocated(gpui::size(px(800.0), px(480.0)));
+        view.set_allocated(sprite_ui::size(px(800.0), px(480.0)));
         assert!(view.textures.texture(&image).is_some());
         view.apply_settings(&reloaded, window, cx);
         assert_eq!(view.metrics.font_size(), px(21.0));
@@ -228,8 +228,8 @@ fn partially_refused_reload_reverts_actual_local_state(cx: &mut gpui::TestAppCon
 
 /// A reload the worker refuses is kept whole and reverted whole: nothing of
 /// it reaches the terminal, and returning to what is applied owes nothing.
-#[gpui::test]
-fn a_refused_reload_is_kept_whole_and_reverted_whole(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_refused_reload_is_kept_whole_and_reverted_whole(cx: &mut sprite_ui::TestAppContext) {
     let mut settings = crate::config::Settings::default();
     settings.cursor.blink = Some(true);
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -389,8 +389,8 @@ fn a_refused_reload_is_kept_whole_and_reverted_whole(cx: &mut gpui::TestAppConte
     event_drain.join().unwrap();
 }
 
-#[gpui::test]
-fn refused_resize_and_font_reload_retry_the_identical_layout(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn refused_resize_and_font_reload_retry_the_identical_layout(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));
@@ -416,7 +416,7 @@ fn refused_resize_and_font_reload_retry_the_identical_layout(cx: &mut gpui::Test
     crate::test_event_pressure::focus_and_release(&session.commands());
     crate::test_event_pressure::saturate_control(&session.commands(), &events.stall_probe());
     let initial = snapshots.next_blocking().unwrap();
-    let allocated = gpui::size(px(800.0), px(480.0));
+    let allocated = sprite_ui::size(px(800.0), px(480.0));
     let mut reloaded = settings.clone();
     reloaded.font.size = crate::config::FontSize::new(21.0);
     let wanted = view.update_in(cx, |view, window, cx| {
@@ -504,8 +504,8 @@ fn refused_resize_and_font_reload_retry_the_identical_layout(cx: &mut gpui::Test
     event_drain.join().unwrap();
 }
 
-#[gpui::test]
-fn saturated_ui_submission_and_reload_are_visible_refusals(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn saturated_ui_submission_and_reload_are_visible_refusals(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));

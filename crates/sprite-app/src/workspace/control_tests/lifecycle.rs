@@ -1,9 +1,9 @@
 use super::*;
 use crate::observation::broker::PaneSource;
 
-#[gpui::test]
+#[sprite_ui::test]
 fn public_move_keeps_a_pending_capture_and_publishes_current_membership(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     if !private_runtime(module_path!(), cx) {
         return;

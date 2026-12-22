@@ -1,8 +1,8 @@
 use super::*;
 use crate::startup_benchmark::{MARKER, Probe};
 
-#[gpui::test]
-fn ready_and_blank_paint_are_not_a_prompt(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn ready_and_blank_paint_are_not_a_prompt(cx: &mut sprite_ui::TestAppContext) {
     if std::env::var_os("SPRITE_PAINT_TEST_CHILD").is_none() {
         crate::test_child::run_child_test(
             "terminal_view::tests::paint::ready_and_blank_paint_are_not_a_prompt",
@@ -88,8 +88,8 @@ fn ready_and_blank_paint_are_not_a_prompt(cx: &mut gpui::TestAppContext) {
     }
 }
 
-#[gpui::test]
-fn startup_tab_and_splits_paint_each_controlled_child(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn startup_tab_and_splits_paint_each_controlled_child(cx: &mut sprite_ui::TestAppContext) {
     if std::env::var_os("SPRITE_WORKSPACE_PAINT_TEST_CHILD").is_none() {
         crate::test_child::run_child_test(
             "terminal_view::tests::paint::startup_tab_and_splits_paint_each_controlled_child",
@@ -132,7 +132,7 @@ fn startup_tab_and_splits_paint_each_controlled_child(cx: &mut gpui::TestAppCont
             cx.update(|window, cx| {
                 if let Some(key) = key {
                     cx.global_mut::<Probe>().arm(label);
-                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                    window.dispatch_keystroke(sprite_ui::Keystroke::parse(key).unwrap(), cx);
                 }
             });
             redraw(cx);

@@ -5,8 +5,8 @@
 
 use super::*;
 
-use gpui::{Pixels, Size, Window, px};
 use sprite_term::{TerminalCommand, TerminalSize, ValidTerminalSize};
+use sprite_ui::{Pixels, Size, Window, px};
 
 use crate::grid::{content_area, grid_origin};
 use crate::surface::channel::Side;
@@ -192,7 +192,7 @@ pub(super) fn dock_limit(side: Side, allocated: Size<Pixels>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
+    use sprite_ui::size;
 
     fn content(width: f32, height: f32) -> Size<Pixels> {
         size(px(width), px(height))
@@ -206,9 +206,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn absent_or_unusable_initial_allocation_keeps_a_valid_spawn_grid(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         for allocated in [None, Some(content(0.0, 0.0)), Some(content(1.0, 1.0))] {
             let (view, cx) = cx.add_window_view(|window, cx| {
@@ -323,16 +323,16 @@ mod tests {
 
     #[test]
     fn docks_take_their_strips_and_the_grid_moves_right() {
-        let (room, shift) = grid_room(gpui::size(px(800.0), px(600.0)), sides(240.0, 0.0));
-        assert_eq!(room, gpui::size(px(560.0), px(600.0)));
+        let (room, shift) = grid_room(sprite_ui::size(px(800.0), px(600.0)), sides(240.0, 0.0));
+        assert_eq!(room, sprite_ui::size(px(560.0), px(600.0)));
         assert_eq!(shift, px(240.0));
 
-        let (room, shift) = grid_room(gpui::size(px(800.0), px(600.0)), sides(100.0, 300.0));
-        assert_eq!(room, gpui::size(px(400.0), px(600.0)));
+        let (room, shift) = grid_room(sprite_ui::size(px(800.0), px(600.0)), sides(100.0, 300.0));
+        assert_eq!(room, sprite_ui::size(px(400.0), px(600.0)));
         assert_eq!(shift, px(100.0));
 
         // Two absurd docks cannot push the grid below nothing.
-        let (room, _) = grid_room(gpui::size(px(800.0), px(600.0)), sides(500.0, 500.0));
+        let (room, _) = grid_room(sprite_ui::size(px(800.0), px(600.0)), sides(500.0, 500.0));
         assert_eq!(room.width, px(0.0));
     }
 

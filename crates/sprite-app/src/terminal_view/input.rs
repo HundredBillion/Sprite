@@ -8,10 +8,10 @@ use super::*;
 use std::ops::Range;
 use std::path::Path;
 
-use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point, px};
 use sprite_term::{
     CellPosition, MouseAction, MouseEvent, SelectionDragToken, SelectionMode, TerminalCommand,
 };
+use sprite_ui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point, px};
 
 use super::surfaces::Body;
 use crate::grid::cell_at;
@@ -83,7 +83,7 @@ pub(super) enum Shortcut {
 ///
 /// Deliberately tiny and explicit: every key not listed here belongs to the
 /// child, and a binding claimed here is never also typed.
-pub(super) fn application_shortcut(keystroke: &gpui::Keystroke) -> Option<Shortcut> {
+pub(super) fn application_shortcut(keystroke: &sprite_ui::Keystroke) -> Option<Shortcut> {
     let modifiers = &keystroke.modifiers;
     let platform = !cfg!(target_os = "windows")
         && modifiers.platform
@@ -136,7 +136,7 @@ pub(super) enum LinkClickBehavior {
 }
 
 /// Keeps modified link clicks distinct from ordinary and selection clicks.
-pub(super) fn link_click_behavior(modifiers: gpui::Modifiers) -> LinkClickBehavior {
+pub(super) fn link_click_behavior(modifiers: sprite_ui::Modifiers) -> LinkClickBehavior {
     if !modifiers.alt
         && !modifiers.shift
         && !modifiers.function
@@ -152,12 +152,12 @@ pub(super) fn link_click_behavior(modifiers: gpui::Modifiers) -> LinkClickBehavi
 
 pub(crate) struct NativeTextCommitted;
 
-impl gpui::EventEmitter<NativeTextCommitted> for TerminalView {}
+impl sprite_ui::EventEmitter<NativeTextCommitted> for TerminalView {}
 
 impl TerminalView {
     pub(super) fn drag_to(
         &mut self,
-        position: gpui::Point<Pixels>,
+        position: sprite_ui::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -184,7 +184,7 @@ impl TerminalView {
 
     pub(super) fn update_edge_scroll(
         &mut self,
-        position: gpui::Point<Pixels>,
+        position: sprite_ui::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -237,7 +237,10 @@ impl TerminalView {
         }
     }
 
-    fn edge_scroll_target_at(&self, position: gpui::Point<Pixels>) -> Option<(i32, CellPosition)> {
+    fn edge_scroll_target_at(
+        &self,
+        position: sprite_ui::Point<Pixels>,
+    ) -> Option<(i32, CellPosition)> {
         let origin = self.content_origin.unwrap_or(self.origin);
         let height = f32::from(self.metrics.height());
         self.size.and_then(|size| {
@@ -266,7 +269,7 @@ impl TerminalView {
     /// Measured from the grid's corner rather than the pane's, so a click in
     /// the padding lands on the edge cell nearest it instead of a cell one
     /// column over.
-    pub(super) fn cell_under(&self, position: gpui::Point<Pixels>) -> Option<CellPosition> {
+    pub(super) fn cell_under(&self, position: sprite_ui::Point<Pixels>) -> Option<CellPosition> {
         let size = self.size?;
         cell_at(
             position,
@@ -283,8 +286,8 @@ impl TerminalView {
         &mut self,
         cell: CellPosition,
         action: MouseAction,
-        button: Option<gpui::MouseButton>,
-        modifiers: gpui::Modifiers,
+        button: Option<sprite_ui::MouseButton>,
+        modifiers: sprite_ui::Modifiers,
     ) -> bool {
         let reporting = self
             .bundle
@@ -294,10 +297,10 @@ impl TerminalView {
         self.send(TerminalCommand::Mouse(MouseEvent {
             position: cell,
             button: button.and_then(|button| match button {
-                gpui::MouseButton::Left => Some(sprite_term::MouseButton::Left),
-                gpui::MouseButton::Middle => Some(sprite_term::MouseButton::Middle),
-                gpui::MouseButton::Right => Some(sprite_term::MouseButton::Right),
-                gpui::MouseButton::Navigate(_) => None,
+                sprite_ui::MouseButton::Left => Some(sprite_term::MouseButton::Left),
+                sprite_ui::MouseButton::Middle => Some(sprite_term::MouseButton::Middle),
+                sprite_ui::MouseButton::Right => Some(sprite_term::MouseButton::Right),
+                sprite_ui::MouseButton::Navigate(_) => None,
             }),
             action,
             shift: modifiers.shift,
@@ -367,7 +370,7 @@ impl EntityInputHandler for TerminalView {
     }
 
     fn marked_text_range(
-        &self,
+        &mut self,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
@@ -483,7 +486,7 @@ impl EntityInputHandler for TerminalView {
                 element_bounds.origin.x + px(f32::from(column) * f32::from(metrics.width())),
                 element_bounds.origin.y + px(f32::from(row) * f32::from(metrics.height())),
             ),
-            size: gpui::size(metrics.width(), metrics.height()),
+            size: sprite_ui::size(metrics.width(), metrics.height()),
         })
     }
 
@@ -491,7 +494,7 @@ impl EntityInputHandler for TerminalView {
     /// method, so no mapping is offered rather than a misleading one.
     fn character_index_for_point(
         &mut self,
-        _point: gpui::Point<Pixels>,
+        _point: sprite_ui::Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
@@ -505,7 +508,7 @@ mod tests {
         LinkClick, LinkClickBehavior, Shortcut, application_shortcut, dropped_paths_text,
         link_click_behavior,
     };
-    use gpui::{Keystroke, Modifiers};
+    use sprite_ui::{Keystroke, Modifiers};
     use std::path::Path;
 
     fn press(key: &str, modifiers: Modifiers) -> Keystroke {

@@ -116,7 +116,7 @@ pub struct TokenRegistry {
     theme: BTreeMap<String, Rgb>,
 }
 
-impl gpui::Global for TokenRegistry {}
+impl sprite_ui::Global for TokenRegistry {}
 
 impl TokenRegistry {
     pub fn new(colors: &Colors) -> Self {

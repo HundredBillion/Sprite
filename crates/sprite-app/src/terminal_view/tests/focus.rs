@@ -3,25 +3,25 @@ use super::*;
 /// Two running panes side by side in one window, so the keyboard can move
 /// between them as the workspace moves it.
 struct TwoPanes {
-    left: gpui::Entity<TerminalView>,
-    right: gpui::Entity<TerminalView>,
+    left: sprite_ui::Entity<TerminalView>,
+    right: sprite_ui::Entity<TerminalView>,
 }
 
-impl gpui::Render for TwoPanes {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-        use gpui::prelude::*;
-        gpui::div()
+impl sprite_ui::Render for TwoPanes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl sprite_ui::IntoElement {
+        use sprite_ui::prelude::*;
+        sprite_ui::div()
             .flex()
             .flex_row()
             .size_full()
             .child(
-                gpui::div()
+                sprite_ui::div()
                     .w(px(400.0))
                     .h(px(300.0))
                     .child(self.left.clone()),
             )
             .child(
-                gpui::div()
+                sprite_ui::div()
                     .w(px(400.0))
                     .h(px(300.0))
                     .child(self.right.clone()),
@@ -30,15 +30,15 @@ impl gpui::Render for TwoPanes {
 }
 
 fn two_panes<'a>(
-    cx: &'a mut gpui::TestAppContext,
+    cx: &'a mut sprite_ui::TestAppContext,
     settings: &crate::config::Settings,
     args: &[&str],
 ) -> (
-    gpui::Entity<TerminalView>,
-    gpui::Entity<TerminalView>,
-    &'a mut gpui::VisualTestContext,
+    sprite_ui::Entity<TerminalView>,
+    sprite_ui::Entity<TerminalView>,
+    &'a mut sprite_ui::VisualTestContext,
 ) {
-    use gpui::AppContext as _;
+    use sprite_ui::AppContext as _;
     let (sender, _exits) = async_channel::unbounded();
     let (root, cx) = cx.add_window_view(|window, cx| {
         let mut pane = |id: u64| {
@@ -71,9 +71,9 @@ fn two_panes<'a>(
 /// changed. The child turns reporting on only after the pane's opening
 /// `Focus(false)` has been handled, then prints each three-byte report on a
 /// line of its own; a sentinel behind the reports proves nothing else came.
-#[gpui::test]
+#[sprite_ui::test]
 fn pane_focus_follows_the_keyboard_and_the_window_and_reaches_the_child(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -100,7 +100,7 @@ fn pane_focus_follows_the_keyboard_and_the_window_and_reaches_the_child(
                 b.pane.rows.iter().any(|r| r.text.contains("READY"))
             });
         }
-        let focused = |cx: &mut gpui::VisualTestContext| {
+        let focused = |cx: &mut sprite_ui::VisualTestContext| {
             (
                 left.read_with(cx, |view, _| view.pane_focused()),
                 right.read_with(cx, |view, _| view.pane_focused()),
@@ -108,6 +108,7 @@ fn pane_focus_follows_the_keyboard_and_the_window_and_reaches_the_child(
         };
 
         // The keyboard alone is not Pane Focus while the window is behind others.
+        cx.deactivate_window();
         left.update_in(cx, |view, window, _| window.focus(&view.focus));
         redraw(cx);
         assert_eq!(focused(cx), (false, false));
@@ -136,7 +137,8 @@ fn pane_focus_follows_the_keyboard_and_the_window_and_reaches_the_child(
         redraw(cx);
         assert_eq!(focused(cx), (false, false));
 
-        let reports = |view: &gpui::Entity<TerminalView>, cx: &mut gpui::VisualTestContext| {
+        let reports = |view: &sprite_ui::Entity<TerminalView>,
+                       cx: &mut sprite_ui::VisualTestContext| {
             view.update(cx, |view, _| {
                 view.send(TerminalCommand::Input(b"ZZZ".to_vec()))
             });
@@ -168,8 +170,8 @@ fn pane_focus_follows_the_keyboard_and_the_window_and_reaches_the_child(
 
 /// OSC 52 is honoured only from the pane with Pane Focus: refused while the
 /// pane is unfocused, accepted once it holds the keyboard in the active window.
-#[gpui::test]
-fn only_a_pane_with_pane_focus_may_write_the_clipboard(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn only_a_pane_with_pane_focus_may_write_the_clipboard(cx: &mut sprite_ui::TestAppContext) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
     cx.set_global(crate::tokens::TokenRegistry::new(&settings.colors));
@@ -199,8 +201,9 @@ fn only_a_pane_with_pane_focus_may_write_the_clipboard(cx: &mut gpui::TestAppCon
         )
     });
     cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
-    let clipboard =
-        |cx: &mut gpui::VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+    let clipboard = |cx: &mut sprite_ui::VisualTestContext| {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_for_bundle(&view, cx, |_| true);
         view.update(cx, |view, _| {
@@ -246,9 +249,9 @@ fn only_a_pane_with_pane_focus_may_write_the_clipboard(cx: &mut gpui::TestAppCon
 /// can still be on its way when the pane loses focus. The view checks again
 /// as it writes, so a pane without Pane Focus never takes the clipboard. The
 /// person's own copy is theirs to make whatever has focus.
-#[gpui::test]
+#[sprite_ui::test]
 fn a_child_clipboard_write_arriving_after_focus_is_lost_is_dropped_and_a_copy_is_not(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -275,8 +278,9 @@ fn a_child_clipboard_write_arriving_after_focus_is_lost_is_dropped_and_a_copy_is
         )
     });
     cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
-    let clipboard =
-        |cx: &mut gpui::VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+    let clipboard = |cx: &mut sprite_ui::VisualTestContext| {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_for_bundle(&view, cx, |b| {
             b.pane.rows.iter().any(|r| r.text.contains("COPYME"))
@@ -346,8 +350,8 @@ fn a_child_clipboard_write_arriving_after_focus_is_lost_is_dropped_and_a_copy_is
 /// other pane keeps a steady, visible cursor and is not asked to repaint at
 /// all; when focus moves, the roles swap and the pane left behind shows its
 /// cursor again at once.
-#[gpui::test]
-fn a_clock_beat_repaints_only_the_pane_with_pane_focus(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_clock_beat_repaints_only_the_pane_with_pane_focus(cx: &mut sprite_ui::TestAppContext) {
     let mut settings = crate::config::Settings::default();
     settings.cursor.blink = Some(true);
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -370,8 +374,8 @@ fn a_clock_beat_repaints_only_the_pane_with_pane_focus(cx: &mut gpui::TestAppCon
         assert!(left.read_with(cx, |view, _| view.pane_focused()));
         assert!(!right.read_with(cx, |view, _| view.pane_focused()));
 
-        let notifications = |view: &gpui::Entity<TerminalView>,
-                             cx: &mut gpui::VisualTestContext| {
+        let notifications = |view: &sprite_ui::Entity<TerminalView>,
+                             cx: &mut sprite_ui::VisualTestContext| {
             let count = std::rc::Rc::new(std::cell::Cell::new(0_usize));
             let seen = count.clone();
             let subscription =

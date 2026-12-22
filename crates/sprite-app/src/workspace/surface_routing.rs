@@ -63,7 +63,7 @@ impl Workspace {
     }
     pub(super) fn repaint_panes(&self, cx: &mut Context<Self>) {
         for (_, _, handle) in self.tabs.all_panes() {
-            gpui::App::notify(cx, handle.view().entity_id());
+            sprite_ui::App::notify(cx, handle.view().entity_id());
         }
     }
     /// Ctrl+Shift+Space cycles the focused pane's contents.
@@ -77,10 +77,10 @@ impl Workspace {
 mod tests {
     use super::super::test_support::*;
     use super::*;
-    #[gpui::test]
-    fn duplicate_token_registration_does_not_repaint_panes(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn duplicate_token_registration_does_not_repaint_panes(cx: &mut sprite_ui::TestAppContext) {
         use crate::surface::channel::SurfaceRequest;
-        use gpui::AppContext;
+        use sprite_ui::AppContext;
         let (workspace, cx) = test_workspace(cx);
         draw_workspace(cx);
         let (terminal, placeholder) = workspace.update_in(cx, |workspace, window, cx| {
@@ -169,8 +169,8 @@ mod tests {
             )
         });
     }
-    #[gpui::test]
-    fn shutdown_refuses_queued_surface_open(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn shutdown_refuses_queued_surface_open(cx: &mut sprite_ui::TestAppContext) {
         use crate::surface::channel::{Open, SurfaceConnection};
         let (workspace, cx) = test_workspace(cx);
         cx.background_executor.allow_parking();
@@ -197,8 +197,8 @@ mod tests {
         assert_eq!(receiver.try_recv().unwrap(), Err(Refusal::Ineligible));
     }
 
-    #[gpui::test]
-    fn repaint_preserves_a_hosted_surfaces_keyboard_focus(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn repaint_preserves_a_hosted_surfaces_keyboard_focus(cx: &mut sprite_ui::TestAppContext) {
         use crate::surface::channel::{Open, SurfaceConnection};
         let (workspace, cx) = test_workspace(cx);
         draw_workspace(cx);
@@ -238,9 +238,9 @@ mod tests {
     /// Issue #165: coming back to a pane with a key used to hand the keyboard
     /// to the terminal even when a Surface had it, so only a click reached an
     /// editor drawn over the pane.
-    #[gpui::test]
+    #[sprite_ui::test]
     fn returning_to_a_pane_by_key_gives_the_keyboard_back_to_what_held_it(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         use crate::surface::channel::{Open, SurfaceConnection};
         let (workspace, cx) = test_workspace(cx);
@@ -330,15 +330,15 @@ mod tests {
         draw_workspace(cx);
         cx.update(|window, _| assert!(terminal_focus.is_focused(window)));
     }
-    #[gpui::test]
+    #[sprite_ui::test]
     fn placeholder_surface_replies_complete_and_missing_panes_are_unknown(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         use crate::surface::channel::{
             FocusTarget, Open, ReturnTarget, SurfaceConnection, SurfaceRequest,
         };
         use crate::surface::{Refusal, SurfaceId};
-        use gpui::AppContext;
+        use sprite_ui::AppContext;
         let (workspace, cx) = test_workspace(cx);
         workspace.update(cx, |workspace, cx| {
             workspace.tabs = crate::tabs::Tabs::new(|_, _| {
@@ -411,8 +411,10 @@ mod tests {
 
     /// A connection that gave up has already told its program the request
     /// failed, so the window must not carry it out afterwards.
-    #[gpui::test]
-    fn a_surface_request_its_connection_gave_up_on_is_not_applied(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn a_surface_request_its_connection_gave_up_on_is_not_applied(
+        cx: &mut sprite_ui::TestAppContext,
+    ) {
         use crate::surface::channel::SurfaceRequest;
         let (workspace, cx) = test_workspace(cx);
         let (reply, receiver) = std::sync::mpsc::sync_channel(1);

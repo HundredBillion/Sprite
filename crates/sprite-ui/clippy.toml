@@ -1,0 +1,5 @@
+# Clippy reads the nearest clippy.toml to the crate being checked and does
+# not merge it with the workspace root's, so the test exemptions are
+# repeated here.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

@@ -4,15 +4,15 @@
 //! Two traits, on purpose. [`Pane`] is the one a pane type implements; it may
 //! demand `Render` and `Focusable` and is not object-safe, which does not
 //! matter because nothing stores a `Pane`. [`PaneHandle`] is object-safe and is
-//! implemented once, on `gpui::Entity<V>` for every `V: Pane`, so the workspace
+//! implemented once, on `sprite_ui::Entity<V>` for every `V: Pane`, so the workspace
 //! can hold panes of different types in one list. The trait object lives around
 //! the handle rather than inside it because `Entity<dyn Pane>` cannot be built:
 //! the entity arena keys on a concrete `TypeId`. ADR 0016 records the choice.
 //!
-//! This crate depends on `gpui` and nothing else. That is the dependency
+//! This crate depends on `sprite-ui` and nothing else. That is the dependency
 //! invariant — Sprite names no editor — in the one form a tool can check.
 
-use gpui::{
+use sprite_ui::{
     AnyView, App, Context, FocusHandle, Focusable, Pixels, Render, SharedString, Size, Window,
 };
 
@@ -22,7 +22,7 @@ use gpui::{
 /// added on speculation: an interface shaped by guesswork encodes the guesser's
 /// assumptions, and the first pane from another repository is the right place
 /// to discover what else is owed.
-pub trait Pane: Render + Focusable + gpui::EventEmitter<TitleChanged> + 'static {
+pub trait Pane: Render + Focusable + sprite_ui::EventEmitter<TitleChanged> + 'static {
     /// The application's requests, independent of the pane implementation.
     type Request: PaneRequest;
 
@@ -110,7 +110,7 @@ pub trait PaneHandle {
     /// See [`Pane::title`].
     fn title(&self, cx: &App) -> Option<SharedString>;
     /// Subscribes without retaining the pane; dropping the subscription stops delivery.
-    fn subscribe_title(&self, cx: &mut App, listener: TitleListener) -> gpui::Subscription;
+    fn subscribe_title(&self, cx: &mut App, listener: TitleListener) -> sprite_ui::Subscription;
     /// The root of the pane's focus subtree: the pane has the keyboard when
     /// this handle contains focus.
     fn focus_handle(&self, cx: &App) -> FocusHandle;
@@ -123,7 +123,7 @@ pub trait PaneHandle {
     fn begin_shutdown(&self, cx: &mut App) -> Option<Box<dyn FnOnce() + Send>>;
 }
 
-impl<V: Pane> PaneHandle for gpui::Entity<V> {
+impl<V: Pane> PaneHandle for sprite_ui::Entity<V> {
     type Request = V::Request;
 
     fn surface_request(&self, request: Self::Request, window: &mut Window, cx: &mut App) {
@@ -146,7 +146,11 @@ impl<V: Pane> PaneHandle for gpui::Entity<V> {
         self.read(cx).title()
     }
 
-    fn subscribe_title(&self, cx: &mut App, mut listener: TitleListener) -> gpui::Subscription {
+    fn subscribe_title(
+        &self,
+        cx: &mut App,
+        mut listener: TitleListener,
+    ) -> sprite_ui::Subscription {
         cx.subscribe(self, move |_, event, cx| listener(event, cx))
     }
 
@@ -170,7 +174,7 @@ impl<V: Pane> PaneHandle for gpui::Entity<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, FocusHandle, IntoElement, Render, Window, div};
+    use sprite_ui::{Context, FocusHandle, IntoElement, Render, Window, div};
 
     /// A pane with no terminal in it. If this type cannot satisfy the trait,
     /// the trait is shaped like `TerminalView` rather than like a pane.
@@ -185,7 +189,7 @@ mod tests {
         }
     }
 
-    impl gpui::Focusable for Placeholder {
+    impl sprite_ui::Focusable for Placeholder {
         fn focus_handle(&self, _cx: &App) -> FocusHandle {
             self.focus.clone()
         }
@@ -197,7 +201,7 @@ mod tests {
         fn refuse(self) {}
     }
 
-    impl gpui::EventEmitter<TitleChanged> for Placeholder {}
+    impl sprite_ui::EventEmitter<TitleChanged> for Placeholder {}
 
     impl Pane for Placeholder {
         type Request = Request;
@@ -215,21 +219,20 @@ mod tests {
     }
 
     /// Compiles only if the blanket implementation reaches a second type. The
-    /// arena needs an `App` to construct an entity, and `gpui`'s test support
-    /// drags in Wayland and X11, so this is proven at compile time rather than
-    /// run.
+    /// arena needs an `App` to construct an entity, and `sprite-ui`'s test support
+    /// allows proving this at compile time rather than run.
     fn accepts_handle<H: PaneHandle + ?Sized>() {}
 
     #[test]
     fn a_second_pane_type_is_a_pane_handle() {
-        accepts_handle::<gpui::Entity<Placeholder>>();
+        accepts_handle::<sprite_ui::Entity<Placeholder>>();
         accepts_handle::<dyn PaneHandle<Request = Request>>();
     }
 
-    /// The manifest is the invariant. Anything beside `gpui` under
+    /// The manifest is the invariant. Anything beside `sprite-ui` under
     /// `[dependencies]` is a coupling the socket must not have.
     #[test]
-    fn the_crate_depends_on_gpui_alone() {
+    fn the_crate_depends_on_sprite_ui_alone() {
         let manifest = include_str!("../Cargo.toml");
         let dependencies = manifest
             .split("[dependencies]")
@@ -245,8 +248,8 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["gpui"],
-            "sprite-pane depends on gpui and nothing else"
+            ["sprite-ui"],
+            "sprite-pane depends on sprite-ui and nothing else"
         );
     }
 }

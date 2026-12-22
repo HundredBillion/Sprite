@@ -54,15 +54,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, Font, FontFeatures, FontStyle, FontWeight,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Position, Rgba, ShapedLine,
-    SharedString, StrikethroughStyle, Style, TextRun, Window, fill, outline, point, px, relative,
-    rgb,
-};
 use sprite_term::{
     CellStyle, CellText, CursorSnapshot, CursorStyle, RenderSnapshot, Rgb, SnapshotColor,
     UnderlineStyle,
+};
+use sprite_ui::{
+    App, Bounds, CachedCellGlyph, ContentMask, Element, ElementId, Font, FontFeatures, FontId,
+    FontStyle, FontWeight, GlobalElementId, GlyphCacheKey, GlyphId, GridCellInstance,
+    GridDecorationInstance, InspectorElementId, IntoElement, LayoutId, OverflowGlyph, Pixels,
+    Point, Position, RetainedGrid, Rgba, ShapedLine, SharedString, StrikethroughStyle, Style,
+    TextRun, Window, fill, outline, point, px, relative, rgb, size,
 };
 
 use crate::block_elements::{BlockFill, block_fill, fill_rects};
@@ -259,14 +260,506 @@ struct KeptRow {
     cells: Arc<Vec<PositionedCell>>,
     /// The cursor drawn on this row, which colours the cell under a block.
     cursor: Option<CursorSnapshot>,
-    paint: gpui::PaintRecording,
+    paint: sprite_ui::PaintRecording,
     /// What the row adds over the grid: decorations, and the cursor if it is
     /// here.
     overlay: Overlay,
 }
 
+const DECORATION_KIND_STRIKETHROUGH: u32 = 5;
+const DECORATION_KIND_BAR_CURSOR: u32 = 6;
+const DECORATION_KIND_HOLLOW_CURSOR: u32 = 7;
+
+fn rgba_u8(color: Rgba) -> [u8; 4] {
+    [
+        (color.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+const fn pack_cell_flags(atlas_page: u16, col_span: u8, polychrome: bool) -> u32 {
+    let span = if col_span == 0 {
+        1
+    } else if col_span > 3 {
+        3
+    } else {
+        col_span
+    };
+    ((atlas_page as u32) & 0xFF) | (((span as u32) & 0x3) << 8) | ((polychrome as u32) << 10)
+}
+
+const fn underline_decoration_kind(style: UnderlineStyle) -> Option<u32> {
+    match style {
+        UnderlineStyle::None => None,
+        UnderlineStyle::Single => Some(0),
+        UnderlineStyle::Double => Some(1),
+        UnderlineStyle::Curly => Some(2),
+        UnderlineStyle::Dotted => Some(3),
+        UnderlineStyle::Dashed => Some(4),
+    }
+}
+
+fn retained_row_token(cells: &Arc<Vec<PositionedCell>>, cursor: Option<CursorSnapshot>) -> u64 {
+    let base = Arc::as_ptr(cells) as usize as u64;
+    match cursor {
+        Some(c) if c.visible && c.style == CursorStyle::Block => {
+            base ^ (u64::from(c.column).wrapping_add(1) << 48) ^ 0x8000_0000_0000_0000
+        }
+        _ => base,
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct RetainedContext {
+    rows: usize,
+    cols: usize,
+    cell_width: Pixels,
+    cell_height: Pixels,
+    stroke_height: Pixels,
+    font_family: SharedString,
+    font_size: Pixels,
+    scale_bits: u32,
+    default_fg: Rgb,
+    default_bg: Rgb,
+    palette: Option<Arc<[Rgb; 256]>>,
+    cursor_color: Option<Rgb>,
+    pass: RowPass,
+}
+
+impl RetainedContext {
+    fn from_paint(paint: &GridPaint, rows: usize, cols: usize, scale: f32) -> Self {
+        Self {
+            rows,
+            cols,
+            cell_width: paint.cell_width,
+            cell_height: paint.cell_height,
+            stroke_height: paint.stroke_height,
+            font_family: paint.font_family.clone(),
+            font_size: paint.font_size,
+            scale_bits: scale.to_bits(),
+            default_fg: paint.default_fg,
+            default_bg: paint.default_bg,
+            palette: paint.palette.clone(),
+            cursor_color: paint.cursor_color,
+            pass: paint.pass,
+        }
+    }
+
+    fn matches(&self, paint: &GridPaint, rows: usize, cols: usize, scale: f32) -> bool {
+        self.rows == rows
+            && self.cols == cols
+            && self.cell_width == paint.cell_width
+            && self.cell_height == paint.cell_height
+            && self.stroke_height == paint.stroke_height
+            && self.font_family == paint.font_family
+            && self.font_size == paint.font_size
+            && self.scale_bits == scale.to_bits()
+            && self.default_fg == paint.default_fg
+            && self.default_bg == paint.default_bg
+            && self.cursor_color == paint.cursor_color
+            && self.pass == paint.pass
+            && match (&self.palette, &paint.palette) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+/// Retained GPU grid state kept beside [`RowPaints`], maintaining row-indirected
+/// [`RetainedGrid`] slots, 32-byte [`GridCellInstance`] rows, [`OverflowGlyph`]
+/// combining-mark clusters, and [`GridDecorationInstance`] overlays with
+/// zero allocations on same-generation blink and O(changed rows) upload bytes.
+pub(crate) struct RetainedGridState {
+    grid: RetainedGrid,
+    context: Option<RetainedContext>,
+    last_tokens: Vec<u64>,
+    tokens_scratch: Vec<u64>,
+    row_cells_scratch: Vec<GridCellInstance>,
+    last_dirty_rows: usize,
+    last_upload_bytes: usize,
+}
+
+impl Default for RetainedGridState {
+    fn default() -> Self {
+        Self {
+            grid: RetainedGrid::new(0, 0),
+            context: None,
+            last_tokens: Vec::new(),
+            tokens_scratch: Vec::new(),
+            row_cells_scratch: Vec::new(),
+            last_dirty_rows: 0,
+            last_upload_bytes: 0,
+        }
+    }
+}
+
+impl RetainedGridState {
+    #[cfg(test)]
+    pub(crate) fn grid(&self) -> &RetainedGrid {
+        &self.grid
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn last_dirty_rows(&self) -> usize {
+        self.last_dirty_rows
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn last_upload_bytes(&self) -> usize {
+        self.last_upload_bytes
+    }
+
+    fn sync(&mut self, paint: &GridPaint, origin: Point<Pixels>, scale: f32) {
+        let row_count = paint.rows.len();
+        let cols = paint
+            .rows
+            .iter()
+            .map(|row| row.last().map_or(0, |cell| cell.span().end as usize))
+            .max()
+            .unwrap_or(0);
+
+        let context_matches = self
+            .context
+            .as_ref()
+            .is_some_and(|ctx| ctx.matches(paint, row_count, cols, scale));
+        if !context_matches {
+            self.grid.resize(row_count, cols);
+            self.grid
+                .set_cell_size(size(paint.cell_width, paint.cell_height));
+            self.grid
+                .glyph_cache_mut()
+                .set_font_size_and_scale(f32::from(paint.font_size), scale);
+            self.last_tokens.clear();
+            self.context = Some(RetainedContext::from_paint(paint, row_count, cols, scale));
+        }
+
+        self.tokens_scratch.clear();
+        for (row_idx, cells) in paint.rows.iter().enumerate() {
+            let cursor = paint.row_cursor(row_idx);
+            self.tokens_scratch.push(retained_row_token(cells, cursor));
+        }
+
+        let cell_stride = std::mem::size_of::<GridCellInstance>();
+        if self.last_tokens == self.tokens_scratch {
+            self.grid.clear_dirty();
+            self.last_dirty_rows = 0;
+            self.last_upload_bytes = 0;
+        } else if self.last_tokens.is_empty() {
+            self.grid.clear_dirty();
+            for row_idx in 0..row_count {
+                let token = self.tokens_scratch[row_idx];
+                self.populate_row(paint, row_idx, cols, token, scale);
+            }
+            self.last_tokens.clear();
+            self.last_tokens.extend_from_slice(&self.tokens_scratch);
+            self.last_dirty_rows = row_count;
+            self.last_upload_bytes = row_count * cols * cell_stride;
+        } else if self.last_tokens.len() == self.tokens_scratch.len() {
+            let mut changed_row = None;
+            let mut diff_count = 0_usize;
+            for (idx, (&old, &new)) in self
+                .last_tokens
+                .iter()
+                .zip(self.tokens_scratch.iter())
+                .enumerate()
+            {
+                if old != new {
+                    changed_row = Some(idx);
+                    diff_count += 1;
+                    if diff_count > 1 {
+                        break;
+                    }
+                }
+            }
+            if diff_count == 1
+                && let Some(row_idx) = changed_row
+            {
+                self.grid.clear_dirty();
+                let token = self.tokens_scratch[row_idx];
+                self.populate_row(paint, row_idx, cols, token, scale);
+                self.last_tokens[row_idx] = token;
+                self.last_dirty_rows = 1;
+                self.last_upload_bytes = cols * cell_stride;
+            } else {
+                self.grid.clear_dirty();
+                let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
+                for &row_idx in &dirty {
+                    let token = self.tokens_scratch[row_idx];
+                    self.populate_row(paint, row_idx, cols, token, scale);
+                }
+                self.last_tokens.clear();
+                self.last_tokens.extend_from_slice(&self.tokens_scratch);
+                self.last_dirty_rows = dirty.len();
+                self.last_upload_bytes = dirty.len() * cols * cell_stride;
+            }
+        } else {
+            let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
+            for &row_idx in &dirty {
+                let token = self.tokens_scratch[row_idx];
+                self.populate_row(paint, row_idx, cols, token, scale);
+            }
+            self.last_tokens.clear();
+            self.last_tokens.extend_from_slice(&self.tokens_scratch);
+            self.last_dirty_rows = dirty.len();
+            self.last_upload_bytes = dirty.len() * cols * cell_stride;
+        }
+
+        self.sync_decorations(paint, origin, scale);
+    }
+
+    fn populate_row(
+        &mut self,
+        paint: &GridPaint,
+        row_idx: usize,
+        cols: usize,
+        token: u64,
+        scale: f32,
+    ) {
+        self.row_cells_scratch.clear();
+        self.row_cells_scratch
+            .resize(cols, GridCellInstance::default());
+        self.grid.clear_overflow_row(row_idx);
+
+        let Some(cells) = paint.rows.get(row_idx) else {
+            self.grid.set_row(row_idx, token, &self.row_cells_scratch);
+            return;
+        };
+
+        let glyph_w = (f32::from(paint.cell_width) * scale)
+            .round()
+            .clamp(1.0, f32::from(u16::MAX)) as u16;
+        let glyph_h = (f32::from(paint.cell_height) * scale)
+            .round()
+            .clamp(1.0, f32::from(u16::MAX)) as u16;
+
+        for (cell, drawn) in cells.iter().zip(paint.resolve_row(row_idx, cells)) {
+            let col = usize::from(cell.column);
+            if col >= cols {
+                continue;
+            }
+            let bg_rgba = drawn.background.map_or([0, 0, 0, 0], rgba_u8);
+            let fg_rgba = rgba_u8(drawn.foreground);
+            let col_span = cell.columns.clamp(1, 3) as u8;
+
+            let (glyph_rect, glyph_offset, atlas_page, polychrome) =
+                if paint.pass != RowPass::Background && glyph_kind(cell) == GlyphKind::Text {
+                    let mut chars = cell.text.chars();
+                    if let Some(primary) = chars.next() {
+                        let resolved = Self::resolve_cached_glyph(
+                            self.grid.glyph_cache_mut(),
+                            primary,
+                            cell.style.bold,
+                            cell.style.italic,
+                            glyph_w,
+                            glyph_h,
+                        );
+                        for extra_ch in chars {
+                            if let CachedCellGlyph::Resolved {
+                                glyph_rect,
+                                glyph_offset,
+                                atlas_page,
+                                polychrome,
+                                ..
+                            } = Self::resolve_cached_glyph(
+                                self.grid.glyph_cache_mut(),
+                                extra_ch,
+                                cell.style.bold,
+                                cell.style.italic,
+                                glyph_w,
+                                glyph_h,
+                            ) {
+                                self.grid.push_overflow_glyph(
+                                    row_idx,
+                                    OverflowGlyph {
+                                        row_slot: 0,
+                                        col: cell.column,
+                                        glyph_rect,
+                                        glyph_offset,
+                                        fg_rgba,
+                                        flags: pack_cell_flags(atlas_page, 1, polychrome),
+                                        reserved: 0,
+                                    },
+                                );
+                            }
+                        }
+                        match resolved {
+                            CachedCellGlyph::Resolved {
+                                glyph_rect,
+                                glyph_offset,
+                                atlas_page,
+                                polychrome,
+                                ..
+                            } => (glyph_rect, glyph_offset, atlas_page, polychrome),
+                            CachedCellGlyph::Notdef => ([0, 0, 0, 0], [0, 0], 0, false),
+                        }
+                    } else {
+                        ([0, 0, 0, 0], [0, 0], 0, false)
+                    }
+                } else {
+                    ([0, 0, 0, 0], [0, 0], 0, false)
+                };
+
+            self.row_cells_scratch[col] = GridCellInstance {
+                col: cell.column,
+                row_slot: 0,
+                glyph_rect,
+                glyph_offset,
+                fg_rgba,
+                bg_rgba,
+                flags: pack_cell_flags(atlas_page, col_span, polychrome),
+                reserved: 0,
+            };
+
+            let span_end = (col + usize::from(col_span)).min(cols);
+            for tail_col in (col + 1)..span_end {
+                self.row_cells_scratch[tail_col].col = tail_col as u16;
+                self.row_cells_scratch[tail_col].bg_rgba = bg_rgba;
+            }
+        }
+
+        self.grid.set_row(row_idx, token, &self.row_cells_scratch);
+    }
+
+    fn resolve_cached_glyph(
+        cache: &mut sprite_ui::CellGlyphCache,
+        ch: char,
+        bold: bool,
+        italic: bool,
+        glyph_w: u16,
+        glyph_h: u16,
+    ) -> CachedCellGlyph {
+        let key = GlyphCacheKey::new(FontId::INVALID, ch, bold, italic);
+        cache.resolve_or_cache(key, |k| CachedCellGlyph::Resolved {
+            font_id: k.font_id,
+            glyph_id: GlyphId(u32::from(k.ch)),
+            glyph_rect: [0, 0, glyph_w, glyph_h],
+            glyph_offset: [0, 0],
+            atlas_page: 0,
+            polychrome: false,
+            is_fallback: false,
+        })
+    }
+
+    fn sync_decorations(&mut self, paint: &GridPaint, origin: Point<Pixels>, scale: f32) {
+        self.grid.clear_decorations();
+        if paint.pass == RowPass::Background {
+            return;
+        }
+        let effective_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let thickness = (f32::from(paint.stroke_height) * DECORATION_STROKE)
+            .round()
+            .max(1.0)
+            * effective_scale;
+
+        for (row_idx, cells) in paint.rows.iter().enumerate() {
+            let top = row_edge(origin.y, paint.cell_height, Row(row_idx), effective_scale);
+            let bottom = row_edge(
+                origin.y,
+                paint.cell_height,
+                Row(row_idx + 1),
+                effective_scale,
+            );
+            let top_px = f32::from(top.pixels()) * effective_scale;
+            let bottom_px = f32::from(bottom.pixels()) * effective_scale;
+            let row_h_px = (bottom_px - top_px).max(1.0);
+
+            for (cell, drawn) in cells.iter().zip(paint.resolve_row(row_idx, cells)) {
+                let has_underline = drawn.underline.is_some();
+                let has_strike = drawn.strikethrough.is_some();
+                let has_overlay_cursor =
+                    drawn.cursor.is_some_and(|c| c.style != CursorStyle::Block);
+                if !has_underline && !has_strike && !has_overlay_cursor {
+                    continue;
+                }
+
+                let span = cell.span();
+                let left =
+                    column_edge(origin.x, paint.cell_width, Col(span.start), effective_scale);
+                let right = column_edge(origin.x, paint.cell_width, Col(span.end), effective_scale);
+                let left_px = f32::from(left.pixels()) * effective_scale;
+                let right_px = f32::from(right.pixels()) * effective_scale;
+                let width_px = (right_px - left_px).max(1.0);
+
+                if has_underline && let Some(kind) = underline_decoration_kind(cell.style.underline)
+                {
+                    let color = match cell.style.underline_color {
+                        SnapshotColor::Default => drawn.foreground,
+                        other @ (SnapshotColor::Palette(_) | SnapshotColor::Rgb(_)) => {
+                            resolve(other, paint.default_fg, paint.palette.as_deref())
+                        }
+                    };
+                    self.grid.push_decoration(GridDecorationInstance {
+                        bounds: [
+                            left_px,
+                            (bottom_px - thickness).max(top_px),
+                            width_px,
+                            thickness,
+                        ],
+                        color_rgba: rgba_u8(color),
+                        kind,
+                    });
+                }
+
+                if has_strike {
+                    self.grid.push_decoration(GridDecorationInstance {
+                        bounds: [
+                            left_px,
+                            top_px + (row_h_px - thickness) * 0.5,
+                            width_px,
+                            thickness,
+                        ],
+                        color_rgba: rgba_u8(drawn.foreground),
+                        kind: DECORATION_KIND_STRIKETHROUGH,
+                    });
+                }
+
+                if let Some(cursor) = drawn.cursor {
+                    let stroke_w =
+                        (f32::from(paint.cell_width) * CURSOR_STROKE).max(1.0) * effective_scale;
+                    let stroke_h =
+                        (f32::from(paint.stroke_height) * CURSOR_STROKE).max(1.0) * effective_scale;
+                    let color_rgba = rgba_u8(drawn.cursor_paint);
+                    match cursor.style {
+                        CursorStyle::Block => {}
+                        CursorStyle::Bar => {
+                            self.grid.push_decoration(GridDecorationInstance {
+                                bounds: [left_px, top_px, stroke_w.round().max(1.0), row_h_px],
+                                color_rgba,
+                                kind: DECORATION_KIND_BAR_CURSOR,
+                            });
+                        }
+                        CursorStyle::Underline => {
+                            let h = stroke_h.round().max(1.0);
+                            self.grid.push_decoration(GridDecorationInstance {
+                                bounds: [left_px, (bottom_px - h).max(top_px), width_px, h],
+                                color_rgba,
+                                kind: DECORATION_KIND_BAR_CURSOR,
+                            });
+                        }
+                        CursorStyle::BlockHollow => {
+                            self.grid.push_decoration(GridDecorationInstance {
+                                bounds: [left_px, top_px, width_px, row_h_px],
+                                color_rgba,
+                                kind: DECORATION_KIND_HOLLOW_CURSOR,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Rows painted in earlier frames, kept so an unchanged row is replayed
-/// rather than painted cell by cell again.
+/// rather than painted cell by cell again, alongside the pane's retained GPU
+/// [`RetainedGrid`].
 ///
 /// One per pane, holding at most the rows on screen.
 ///
@@ -282,9 +775,15 @@ pub(crate) struct RowPaints {
     last: Vec<Arc<Vec<PositionedCell>>>,
     /// Whether this frame keeps the rows it paints.
     keeping: bool,
+    /// Retained GPU grid state updated on every frame.
+    retained: RetainedGridState,
 }
 
 impl RowPaints {
+    #[cfg(test)]
+    pub(crate) fn retained(&self) -> &RetainedGridState {
+        &self.retained
+    }
     /// Starts a frame of `rows` painted under `frame`, dropping every kept
     /// row if anything they were all painted under changed, and deciding
     /// whether rows painted this frame are kept.
@@ -452,7 +951,10 @@ pub(crate) fn decorations(
     default_fg: Rgb,
     palette: Option<&[Rgb; 256]>,
     cell_height: Pixels,
-) -> (Option<gpui::UnderlineStyle>, Option<StrikethroughStyle>) {
+) -> (
+    Option<sprite_ui::UnderlineStyle>,
+    Option<StrikethroughStyle>,
+) {
     let thickness = px((f32::from(cell_height) * DECORATION_STROKE)
         .round()
         .max(1.0));
@@ -469,7 +971,7 @@ pub(crate) fn decorations(
                     resolve(other, default_fg, palette)
                 }
             };
-            Some(gpui::UnderlineStyle {
+            Some(sprite_ui::UnderlineStyle {
                 thickness,
                 color: Some(color.into()),
                 wavy: kind == UnderlineStyle::Curly,
@@ -597,8 +1099,15 @@ impl GridPaint {
         cells.iter().map(move |cell| self.draw(cell, on_cursor))
     }
 
-    /// Exercises the same decision passes as live painting, without glyph or GPU work.
+    /// Exercises the same decision passes as live painting, including syncing
+    /// the retained [`RetainedGrid`] when `row_paints` is present, without
+    /// glyph rasterisation or GPU submission.
     pub(crate) fn benchmark_draw_decisions(&self) {
+        if let Some(kept) = self.row_paints.as_ref() {
+            kept.borrow_mut()
+                .retained
+                .sync(self, point(px(0.0), px(0.0)), 2.0);
+        }
         for (index, cells) in self.rows.iter().enumerate() {
             let resolved = self.resolve_row(index, cells);
             for drawn in resolved.clone() {
@@ -610,6 +1119,20 @@ impl GridPaint {
                 }
             }
         }
+    }
+
+    /// Submits this grid's [`RetainedGrid`] and attached [`TexturePlacement`]s
+    /// directly to `window.paint_retained_grid`.
+    #[cfg(test)]
+    pub(crate) fn paint_retained_surface(
+        &self,
+        state: &mut RetainedGridState,
+        origin: Point<Pixels>,
+        placements: &[sprite_ui::TexturePlacement],
+        window: &mut Window,
+    ) {
+        state.sync(self, origin, window.scale_factor());
+        window.paint_retained_grid(origin, state.grid(), placements);
     }
 
     /// Walks every glyph live painting would hand to the text system, through
@@ -732,7 +1255,7 @@ struct Drawn {
     cursor: Option<CursorSnapshot>,
     /// The colour that cursor is drawn in.
     cursor_paint: Rgba,
-    underline: Option<gpui::UnderlineStyle>,
+    underline: Option<sprite_ui::UnderlineStyle>,
     strikethrough: Option<StrikethroughStyle>,
 }
 
@@ -936,7 +1459,7 @@ impl Element for GridPaint {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) -> (LayoutId, ()) {
         // The grid covers its parent and takes part in no layout of its own.
         // Taffy still rounds this one node's corner to a whole logical pixel,
@@ -944,18 +1467,18 @@ impl Element for GridPaint {
         // from, the same one every frame.
         let style = Style {
             position: Position::Absolute,
-            inset: gpui::Edges {
+            inset: sprite_ui::Edges {
                 left: px(0.0).into(),
                 top: px(0.0).into(),
                 ..Default::default()
             },
-            size: gpui::Size {
+            size: sprite_ui::Size {
                 width: relative(1.0).into(),
                 height: relative(1.0).into(),
             },
             ..Default::default()
         };
-        (window.request_layout(style, [], cx), ())
+        (window.request_layout(style, &[]), ())
     }
 
     fn prepaint(
@@ -1453,7 +1976,7 @@ impl GridPaint {
         // left antialiased rather than snapped: snapping a curve to the pixel
         // grid is what makes one look like a staircase.
         box_outlines(&glyph, area, strokes, |outline| {
-            let mut path = gpui::Path::new(point(px(outline.start.0), px(outline.start.1)));
+            let mut path = sprite_ui::Path::new(point(px(outline.start.0), px(outline.start.1)));
             for step in &outline.steps {
                 match *step {
                     box_drawing::Step::Line(to) => path.line_to(point(px(to.0), px(to.1))),
@@ -1518,7 +2041,7 @@ impl GridPaint {
             CursorStyle::BlockHollow => outline(
                 Bounds::from_corners(point(left, top), point(right, bottom)),
                 drawn.cursor_paint,
-                gpui::BorderStyle::Solid,
+                sprite_ui::BorderStyle::Solid,
             ),
         };
         window.paint_quad(quad);

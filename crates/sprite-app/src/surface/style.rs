@@ -7,7 +7,7 @@
 //! builds no cascade and no selector engine; a program that wants a layout
 //! says which flexbox properties it wants, as Zed's own views do.
 
-use gpui::{DefiniteLength, FontWeight, Length, Styled, rems};
+use sprite_ui::{DefiniteLength, FontWeight, Length, Styled, rems};
 
 /// Tokens that stand alone, in the order a reader might look for them.
 #[cfg(test)] // Read only by `vocabulary`, which is test-only.
@@ -436,7 +436,7 @@ mod tests {
                 parse(&token).is_some(),
                 "{token} is in the vocabulary but does not apply"
             );
-            let _ = parse(&token).unwrap().apply(gpui::div());
+            let _ = parse(&token).unwrap().apply(sprite_ui::div());
         }
         for bogus in [
             "sparkle",
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn unknown_tokens_are_refused_before_applying_style() {
         assert!(parse("no_such_token").is_none());
-        let element = gpui::div();
+        let element = sprite_ui::div();
         let _ = parse("flex").unwrap().apply(element);
     }
 
@@ -474,7 +474,7 @@ mod tests {
             (["font_medium", "font_bold"], FontWeight::BOLD),
         ] {
             let tokens = tokens.map(|token| parse(token).unwrap());
-            let mut element = apply_all(gpui::div(), &tokens);
+            let mut element = apply_all(sprite_ui::div(), &tokens);
             assert_eq!(
                 element.style().text.as_ref().unwrap().font_weight,
                 Some(expected)
@@ -490,6 +490,6 @@ mod tests {
             .collect();
         // No panic and a Div back is the whole promise here; what each token
         // sets is GPUI's, not ours.
-        let _element = apply_all(gpui::div(), &tokens);
+        let _element = apply_all(sprite_ui::div(), &tokens);
     }
 }

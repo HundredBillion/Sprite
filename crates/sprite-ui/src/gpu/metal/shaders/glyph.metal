@@ -1,0 +1,158 @@
+#include "common.metal"
+
+struct MetalGlyphUniforms {
+    float viewport_width;
+    float viewport_height;
+    uint count;
+    uint mono_atlas_pages;
+    uint poly_atlas_pages;
+    float mono_atlas_width;
+    float mono_atlas_height;
+    float poly_atlas_width;
+    float poly_atlas_height;
+    float grayscale_enhanced_contrast;
+    float gamma_ratios[4];
+};
+
+struct MetalGlyphInstance {
+    float bounds[4];
+    float clip[4];
+    float tile_rect[4];
+    float color_hsla[4];
+    uint atlas_page;
+    uint polychrome;
+};
+
+static inline float2 glyph_unit_vertex(uint vid) {
+    switch (vid) {
+        case 0u: return float2(0.0f, 0.0f);
+        case 1u: return float2(1.0f, 0.0f);
+        case 2u: return float2(0.0f, 1.0f);
+        case 3u: return float2(1.0f, 0.0f);
+        case 4u: return float2(1.0f, 1.0f);
+        default: return float2(0.0f, 1.0f);
+    }
+}
+
+struct GlyphVertexOut {
+    float4 position [[position]];
+    float2 uv;
+    float4 color [[flat]];
+    uint atlas_page [[flat]];
+    uint polychrome [[flat]];
+    uint valid [[flat]];
+    float clip_distance [[clip_distance]][4];
+};
+
+struct GlyphFragmentIn {
+    float4 position [[position]];
+    float2 uv;
+    float4 color [[flat]];
+    uint atlas_page [[flat]];
+    uint polychrome [[flat]];
+    uint valid [[flat]];
+};
+
+vertex GlyphVertexOut glyph_vertex(
+    uint vertex_id [[vertex_id]],
+    uint instance_id [[instance_id]],
+    constant MetalGlyphInstance *glyphs [[buffer(0)]],
+    constant MetalGlyphUniforms &uniforms [[buffer(1)]]
+) {
+    GlyphVertexOut out;
+    out.uv = float2(0.0f);
+    out.color = float4(0.0f);
+    out.atlas_page = 0u;
+    out.polychrome = 0u;
+    out.valid = 0u;
+    out.clip_distance[0] = -1.0f;
+    out.clip_distance[1] = -1.0f;
+    out.clip_distance[2] = -1.0f;
+    out.clip_distance[3] = -1.0f;
+
+    if (instance_id >= uniforms.count || vertex_id >= 6u) {
+        out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
+        return out;
+    }
+
+    MetalGlyphInstance g = glyphs[instance_id];
+    uint page_cap = g.polychrome != 0u ? uniforms.poly_atlas_pages : uniforms.mono_atlas_pages;
+    if (page_cap == 0u || g.atlas_page >= page_cap) {
+        out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
+        return out;
+    }
+
+    float2 g_size = max(float2(g.bounds[2], g.bounds[3]), float2(0.0f));
+    float2 c_size = max(float2(g.clip[2], g.clip[3]), float2(0.0f));
+    float2 tile_size = max(float2(g.tile_rect[2], g.tile_rect[3]), float2(0.0f));
+    if (g_size.x <= 0.0f || g_size.y <= 0.0f || c_size.x <= 0.0f || c_size.y <= 0.0f ||
+        tile_size.x <= 0.0f || tile_size.y <= 0.0f) {
+        out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
+        return out;
+    }
+
+    float2 unit = glyph_unit_vertex(vertex_id);
+    float2 pos = float2(g.bounds[0], g.bounds[1]) + unit * g_size;
+    float2 vp = max(float2(uniforms.viewport_width, uniforms.viewport_height), float2(1.0f));
+    float2 ndc = (pos / vp) * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f);
+
+    float2 atlas_size = g.polychrome != 0u
+        ? max(float2(uniforms.poly_atlas_width, uniforms.poly_atlas_height), float2(1.0f))
+        : max(float2(uniforms.mono_atlas_width, uniforms.mono_atlas_height), float2(1.0f));
+    float2 tile_uv = (float2(g.tile_rect[0], g.tile_rect[1]) + unit * tile_size) / atlas_size;
+
+    out.position = float4(ndc, 0.0f, 1.0f);
+    out.uv = clamp(tile_uv, float2(0.0f), float2(1.0f));
+    out.color = hsla_to_srgb(g.color_hsla[0], g.color_hsla[1], g.color_hsla[2], g.color_hsla[3]);
+    out.atlas_page = min(g.atlas_page, page_cap - 1u);
+    out.polychrome = g.polychrome;
+    out.valid = 1u;
+
+    out.clip_distance[0] = pos.x - g.clip[0];
+    out.clip_distance[1] = (g.clip[0] + c_size.x) - pos.x;
+    out.clip_distance[2] = pos.y - g.clip[1];
+    out.clip_distance[3] = (g.clip[1] + c_size.y) - pos.y;
+    return out;
+}
+
+fragment float4 glyph_fragment(
+    GlyphFragmentIn in [[stage_in]],
+    constant MetalGlyphUniforms &uniforms [[buffer(1)]],
+    texture2d_array<float> mono_atlas [[texture(0)]],
+    texture2d_array<float> poly_atlas [[texture(1)]]
+) {
+    if (in.valid == 0u) {
+        return float4(0.0f);
+    }
+
+    constexpr sampler atlas_sampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    float2 safe_uv = clamp(in.uv, float2(0.0f), float2(1.0f));
+
+    if (in.polychrome != 0u) {
+        if (uniforms.poly_atlas_pages == 0u || in.atlas_page >= uniforms.poly_atlas_pages) {
+            return float4(0.0f);
+        }
+        uint safe_page = min(in.atlas_page, uniforms.poly_atlas_pages - 1u);
+        return poly_atlas.sample(atlas_sampler, safe_uv, safe_page);
+    }
+
+    if (uniforms.mono_atlas_pages == 0u || in.atlas_page >= uniforms.mono_atlas_pages) {
+        return float4(0.0f);
+    }
+    uint safe_page = min(in.atlas_page, uniforms.mono_atlas_pages - 1u);
+    float raw_a = mono_atlas.sample(atlas_sampler, safe_uv, safe_page).r;
+    float4 g_ratios = float4(
+        uniforms.gamma_ratios[0],
+        uniforms.gamma_ratios[1],
+        uniforms.gamma_ratios[2],
+        uniforms.gamma_ratios[3]
+    );
+    float corrected_a = apply_gamma_contrast(
+        raw_a,
+        in.color.rgb,
+        uniforms.grayscale_enhanced_contrast,
+        g_ratios
+    );
+    float a = in.color.a * corrected_a;
+    return float4(srgb_to_linear(in.color.rgb) * a, a);
+}

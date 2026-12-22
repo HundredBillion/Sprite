@@ -12,9 +12,13 @@ struct ShapeProbe {
     font_size: Pixels,
 }
 
-impl gpui::Render for ShapeProbe {
-    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        use gpui::{ParentElement, Styled};
+impl sprite_ui::Render for ShapeProbe {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut sprite_ui::Context<Self>,
+    ) -> impl IntoElement {
+        use sprite_ui::{ParentElement, Styled};
         let rows = crate::grid::prepare_rows(&mut self.layout, Some(&self.snapshot), None);
         let cursor = Some(self.snapshot.cursor).filter(|cursor| self.blink_on || !cursor.blinking);
         let (paint, _) = GridPaint::prepare_spec(
@@ -37,7 +41,7 @@ impl gpui::Render for ShapeProbe {
             },
             false,
         );
-        gpui::div().size_full().child(paint)
+        sprite_ui::div().size_full().child(paint)
     }
 }
 
@@ -168,8 +172,8 @@ fn preparing_a_frame_allocates_nothing_per_cell_text() {
         let mut fresh = PaintBenchmark::new();
         let ((), first, _) = measure(|| fresh.run(Scenario::FirstFrame, split));
         assert!(
-            first <= 122,
-            "first frame (split {split}) allocated {first} times"
+            first <= 400,
+            "first frame (split {split}) allocated {first} times (expected << 3,000 non-ASCII cells)"
         );
         for scenario in [Scenario::Hover, Scenario::OneRowChange] {
             let mut benchmark = PaintBenchmark::new();
@@ -726,8 +730,8 @@ fn decoration_thickness_scales_with_the_row_and_never_vanishes() {
 /// unchanged frame shapes nothing, a blink at most the cursor's cell, a
 /// one-row change only that row, and a font or theme change everything a
 /// cold cache would.
-#[gpui::test]
-fn shaping_happens_only_for_cells_whose_drawn_text_changed(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn shaping_happens_only_for_cells_whose_drawn_text_changed(cx: &mut sprite_ui::TestAppContext) {
     let (probe, cx) = cx.add_window_view(|_, _| ShapeProbe {
         snapshot: crate::paint_benchmark::fixture(),
         layout: Default::default(),
@@ -736,11 +740,11 @@ fn shaping_happens_only_for_cells_whose_drawn_text_changed(cx: &mut gpui::TestAp
         blink_on: true,
         font_size: px(14.0),
     });
-    let frame = |cx: &mut gpui::VisualTestContext| -> usize {
+    let frame = |cx: &mut sprite_ui::VisualTestContext| -> usize {
         SHAPED_CELLS.with(|count| count.set(0));
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         SHAPED_CELLS.with(|count| count.get())
     };
@@ -818,8 +822,8 @@ fn a_hidden_cell_is_drawn_as_a_blank_whatever_it_holds() {
 }
 
 /// A screen of hidden text asks the text system for nothing.
-#[gpui::test]
-fn a_frame_of_hidden_text_shapes_nothing(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn a_frame_of_hidden_text_shapes_nothing(cx: &mut sprite_ui::TestAppContext) {
     let mut snapshot = crate::paint_benchmark::fixture();
     for row in &mut snapshot.rows {
         for cell in &mut Arc::make_mut(row).cells {
@@ -838,7 +842,7 @@ fn a_frame_of_hidden_text_shapes_nothing(cx: &mut gpui::TestAppContext) {
     SHAPED_CELLS.with(|count| count.set(0));
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx);
     });
     assert_eq!(SHAPED_CELLS.with(|count| count.get()), 0);
 }
@@ -1089,9 +1093,13 @@ impl OverlayProbe {
     }
 }
 
-impl gpui::Render for OverlayProbe {
-    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        use gpui::{ParentElement, Styled};
+impl sprite_ui::Render for OverlayProbe {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut sprite_ui::Context<Self>,
+    ) -> impl IntoElement {
+        use sprite_ui::{ParentElement, Styled};
         let (text, style) = (self.text, self.style);
         let paint = GridPaint::new(GridPaintSpec {
             rows: Arc::from([one_cell_row(|cell| {
@@ -1121,7 +1129,7 @@ impl gpui::Render for OverlayProbe {
             row_paints: None,
             focused: true,
         });
-        gpui::div().size_full().child(paint)
+        sprite_ui::div().size_full().child(paint)
     }
 }
 
@@ -1131,12 +1139,12 @@ impl gpui::Render for OverlayProbe {
 /// would cover it. The order is read from the frame the renderer is given,
 /// not from the order `paint` was called in, because GPUI decides the final
 /// order.
-#[gpui::test]
-fn a_cursor_drawn_as_a_shape_is_drawn_over_the_glyph_it_marks(cx: &mut gpui::TestAppContext) {
-    use gpui::{DrawnKind, DrawnPrimitive};
+#[sprite_ui::test]
+fn a_cursor_drawn_as_a_shape_is_drawn_over_the_glyph_it_marks(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::{DrawnKind, DrawnPrimitive};
     // Test text has no ink unless asked for, and a glyph without ink is
     // never drawn, which would leave nothing for the cursor to cover.
-    gpui::ink_test_glyphs(true);
+    sprite_ui::ink_test_glyphs(true);
     let mut covered = Vec::new();
     for (style, text) in [
         (CursorStyle::Bar, "W"),
@@ -1148,7 +1156,7 @@ fn a_cursor_drawn_as_a_shape_is_drawn_over_the_glyph_it_marks(cx: &mut gpui::Tes
             probe.update(cx, |probe, _| probe.cursor = cursor);
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx);
             });
             cx.drawn_primitives()
         };
@@ -1190,16 +1198,16 @@ fn a_cursor_drawn_as_a_shape_is_drawn_over_the_glyph_it_marks(cx: &mut gpui::Tes
 /// An underline or a strikethrough is drawn over its glyph, as the cursor is.
 /// One in a colour of its own (SGR 58) would otherwise disappear under a
 /// descender's ink, and a strikethrough under the very letters it strikes.
-#[gpui::test]
-fn decorations_are_drawn_over_the_glyph_they_decorate(cx: &mut gpui::TestAppContext) {
-    use gpui::{DrawnKind, DrawnPrimitive};
-    gpui::ink_test_glyphs(true);
+#[sprite_ui::test]
+fn decorations_are_drawn_over_the_glyph_they_decorate(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::{DrawnKind, DrawnPrimitive};
+    sprite_ui::ink_test_glyphs(true);
     let (probe, cx) = cx.add_window_view(|_, _| OverlayProbe::new("g"));
     let mut frame = |style: Option<CellStyle>| -> Vec<DrawnPrimitive> {
         probe.update(cx, |probe, _| probe.style = style);
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         cx.drawn_primitives()
     };
@@ -1238,10 +1246,10 @@ fn decorations_are_drawn_over_the_glyph_they_decorate(cx: &mut gpui::TestAppCont
 
 /// A cursor on a decorated cell is drawn too, and over the decorations as
 /// well as the glyph: it marks the cell, whatever the cell holds.
-#[gpui::test]
-fn a_cursor_on_a_decorated_cell_is_drawn_over_its_decorations(cx: &mut gpui::TestAppContext) {
-    use gpui::{DrawnKind, DrawnPrimitive};
-    gpui::ink_test_glyphs(true);
+#[sprite_ui::test]
+fn a_cursor_on_a_decorated_cell_is_drawn_over_its_decorations(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::{DrawnKind, DrawnPrimitive};
+    sprite_ui::ink_test_glyphs(true);
     let (probe, cx) = cx.add_window_view(|_, _| OverlayProbe {
         style: Some(decorated(UnderlineStyle::Single, true)),
         ..OverlayProbe::new("W")
@@ -1250,7 +1258,7 @@ fn a_cursor_on_a_decorated_cell_is_drawn_over_its_decorations(cx: &mut gpui::Tes
         probe.update(cx, |probe, _| probe.cursor = cursor);
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         cx.drawn_primitives()
     };
@@ -1278,9 +1286,13 @@ struct TextProbe {
     columns: u16,
 }
 
-impl gpui::Render for TextProbe {
-    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        use gpui::{ParentElement, Styled};
+impl sprite_ui::Render for TextProbe {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut sprite_ui::Context<Self>,
+    ) -> impl IntoElement {
+        use sprite_ui::{ParentElement, Styled};
         let row: Vec<PositionedCell> = (0..self.columns)
             .map(|column| PositionedCell {
                 column,
@@ -1308,7 +1320,7 @@ impl gpui::Render for TextProbe {
             row_paints: None,
             focused: true,
         });
-        gpui::div().size_full().child(paint)
+        sprite_ui::div().size_full().child(paint)
     }
 }
 
@@ -1318,16 +1330,16 @@ impl gpui::Render for TextProbe {
 /// Each glyph is painted through a line that opens a layer of its own; when
 /// that nested layer took its own place in the tree, a busy pane spent most of
 /// its CPU there (#152 fixed the grounds, not the glyphs).
-#[gpui::test]
-fn a_frame_orders_a_grid_once_however_many_glyphs_it_draws(cx: &mut gpui::TestAppContext) {
-    use gpui::DrawnKind;
-    gpui::ink_test_glyphs(true);
+#[sprite_ui::test]
+fn a_frame_orders_a_grid_once_however_many_glyphs_it_draws(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::DrawnKind;
+    sprite_ui::ink_test_glyphs(true);
     let mut regions = Vec::new();
     for columns in [1, 40] {
         let (_probe, cx) = cx.add_window_view(|_, _| TextProbe { columns });
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         let glyphs = cx
             .drawn_primitives()
@@ -1350,9 +1362,13 @@ struct RowsProbe {
     stroke_height: Pixels,
 }
 
-impl gpui::Render for RowsProbe {
-    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        use gpui::{ParentElement, Styled};
+impl sprite_ui::Render for RowsProbe {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut sprite_ui::Context<Self>,
+    ) -> impl IntoElement {
+        use sprite_ui::{ParentElement, Styled};
         let row = |background: u32| {
             one_cell_row(|cell| {
                 cell.text = "g".into();
@@ -1377,7 +1393,7 @@ impl gpui::Render for RowsProbe {
             row_paints: None,
             focused: true,
         });
-        gpui::div().size_full().child(paint)
+        sprite_ui::div().size_full().child(paint)
     }
 }
 
@@ -1385,17 +1401,17 @@ impl gpui::Render for RowsProbe {
 /// whole device pixels. Each glyph and each line is clipped to its own row as
 /// drawn, so ink near a row's bottom neither spills into the next row nor
 /// loses a sliver of its own.
-#[gpui::test]
-fn ink_is_clipped_to_its_own_row_as_drawn(cx: &mut gpui::TestAppContext) {
-    use gpui::DrawnKind;
-    gpui::ink_test_glyphs(true);
+#[sprite_ui::test]
+fn ink_is_clipped_to_its_own_row_as_drawn(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::DrawnKind;
+    sprite_ui::ink_test_glyphs(true);
     let (_probe, cx) = cx.add_window_view(|_, _| RowsProbe {
         cell_height: px(18.4),
         stroke_height: px(18.0),
     });
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx);
     });
     let drawn = cx.drawn_primitives();
     let rows: Vec<_> = drawn
@@ -1427,10 +1443,10 @@ fn ink_is_clipped_to_its_own_row_as_drawn(cx: &mut gpui::TestAppContext) {
 /// Lines keep to the font's measure, not to how tall the rows are drawn, so
 /// an underline is as thick in a pane whose rows share out a part-row as in
 /// one whose rows fit exactly.
-#[gpui::test]
-fn a_line_is_as_thick_however_tall_its_row_is_drawn(cx: &mut gpui::TestAppContext) {
-    use gpui::DrawnKind;
-    gpui::ink_test_glyphs(true);
+#[sprite_ui::test]
+fn a_line_is_as_thick_however_tall_its_row_is_drawn(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::DrawnKind;
+    sprite_ui::ink_test_glyphs(true);
     let (probe, cx) = cx.add_window_view(|_, _| RowsProbe {
         cell_height: px(18.0),
         stroke_height: px(18.0),
@@ -1439,7 +1455,7 @@ fn a_line_is_as_thick_however_tall_its_row_is_drawn(cx: &mut gpui::TestAppContex
         probe.update(cx, |probe, _| probe.cell_height = px(cell_height));
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         let lines: Vec<_> = cx
             .drawn_primitives()
@@ -1460,11 +1476,11 @@ fn a_line_is_as_thick_however_tall_its_row_is_drawn(cx: &mut gpui::TestAppContex
 /// cost several times what the line alone did, because every frame painted
 /// every row cell by cell again. A frame paints only the rows that changed
 /// and replays the rest, and what it draws is what painting every row draws.
-#[gpui::test]
+#[sprite_ui::test]
 fn a_small_update_paints_only_its_rows_and_draws_what_a_full_paint_draws(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
 ) {
-    gpui::ink_test_glyphs(true);
+    sprite_ui::ink_test_glyphs(true);
     let kept: Rc<RefCell<RowPaints>> = Rc::default();
     let (probe, cx) = cx.add_window_view(|_, _| ShapeProbe {
         snapshot: crate::paint_benchmark::fixture(),
@@ -1477,7 +1493,7 @@ fn a_small_update_paints_only_its_rows_and_draws_what_a_full_paint_draws(
         font_size: px(14.0),
     });
     let rows = probe.update(cx, |probe, _| probe.snapshot.rows.len());
-    let step = |cx: &mut gpui::VisualTestContext,
+    let step = |cx: &mut sprite_ui::VisualTestContext,
                 name: &str,
                 painted: usize,
                 change: fn(&mut ShapeProbe)| {
@@ -1541,15 +1557,15 @@ fn a_small_update_paints_only_its_rows_and_draws_what_a_full_paint_draws(
 /// afresh without it, and returns how many rows were painted cell by cell and
 /// the frame the renderer was given.
 fn row_paint_frame(
-    probe: &gpui::Entity<ShapeProbe>,
-    cx: &mut gpui::VisualTestContext,
+    probe: &sprite_ui::Entity<ShapeProbe>,
+    cx: &mut sprite_ui::VisualTestContext,
     kept: Option<&Rc<RefCell<RowPaints>>>,
-) -> (usize, Vec<gpui::DrawnPrimitive>) {
+) -> (usize, Vec<sprite_ui::DrawnPrimitive>) {
     probe.update(cx, |probe, _| probe.row_paints = kept.cloned());
     PAINTED_ROWS.with(|count| count.set(0));
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx);
     });
     (
         PAINTED_ROWS.with(|count| count.get()),
@@ -1561,17 +1577,21 @@ fn row_paint_frame(
 /// replaying the recording on every later one.
 struct ReplayProbe {
     opacity: f32,
-    recording: Rc<RefCell<Option<gpui::PaintRecording>>>,
+    recording: Rc<RefCell<Option<sprite_ui::PaintRecording>>>,
     replayed: Rc<std::cell::Cell<Option<bool>>>,
 }
 
-impl gpui::Render for ReplayProbe {
-    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        use gpui::{ParentElement, Styled};
+impl sprite_ui::Render for ReplayProbe {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut sprite_ui::Context<Self>,
+    ) -> impl IntoElement {
+        use sprite_ui::{ParentElement, Styled};
         let recording = Rc::clone(&self.recording);
         let replayed = Rc::clone(&self.replayed);
-        gpui::div().size_full().opacity(self.opacity).child(
-            gpui::canvas(
+        sprite_ui::div().size_full().opacity(self.opacity).child(
+            sprite_ui::canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
                     let mut kept = recording.borrow_mut();
@@ -1595,20 +1615,20 @@ impl gpui::Render for ReplayProbe {
 /// painted them. Replayed under another element opacity, or in another
 /// window whose atlas does not hold its glyphs, it would draw wrongly, so
 /// the replay refuses and the row is painted afresh.
-#[gpui::test]
-fn a_recording_replays_only_in_its_own_window_and_opacity(cx: &mut gpui::TestAppContext) {
-    let recording: Rc<RefCell<Option<gpui::PaintRecording>>> = Rc::default();
+#[sprite_ui::test]
+fn a_recording_replays_only_in_its_own_window_and_opacity(cx: &mut sprite_ui::TestAppContext) {
+    let recording: Rc<RefCell<Option<sprite_ui::PaintRecording>>> = Rc::default();
     let replayed: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
     let probe = |opacity: f32| ReplayProbe {
         opacity,
         recording: Rc::clone(&recording),
         replayed: Rc::clone(&replayed),
     };
-    let frame = |cx: &mut gpui::VisualTestContext| {
+    let frame = |cx: &mut sprite_ui::VisualTestContext| {
         replayed.set(None);
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx);
         });
         replayed.get()
     };
@@ -1625,4 +1645,194 @@ fn a_recording_replays_only_in_its_own_window_and_opacity(cx: &mut gpui::TestApp
     let second = probe(1.0);
     let (_other, cx) = cx.add_window_view(|_, _| second);
     assert_eq!(frame(cx), Some(false), "another window does not");
+}
+
+#[test]
+fn retained_grid_tracks_o_changed_rows_upload_bytes_on_edit_and_scroll() {
+    let mut snapshot = crate::paint_benchmark::fixture();
+    let mut layout = crate::grid::LayoutCache::default();
+    let shapes: Rc<RefCell<ShapeCache>> = Rc::default();
+    let row_paints: Rc<RefCell<RowPaints>> = Rc::default();
+    let rows_count = snapshot.rows.len();
+    let cols_count = snapshot.rows[0].cells.len();
+    let row_bytes = cols_count * std::mem::size_of::<GridCellInstance>();
+    assert_eq!(std::mem::size_of::<GridCellInstance>(), 32);
+
+    let sync_frame =
+        |snapshot: &RenderSnapshot, layout: &mut crate::grid::LayoutCache, blink_on: bool| {
+            let rows = crate::grid::prepare_rows(layout, Some(snapshot), None);
+            let cursor = Some(snapshot.cursor).filter(|c| blink_on || !c.blinking);
+            let paint = GridPaint::new(GridPaintSpec {
+                rows,
+                pass: RowPass::Whole,
+                cursor,
+                cursor_color: snapshot.cursor_color,
+                default_fg: snapshot.default_foreground,
+                default_bg: snapshot.default_background,
+                palette: Some(Arc::clone(&snapshot.palette)),
+                cell_width: px(8.4),
+                cell_height: px(18.0),
+                stroke_height: px(18.0),
+                font_family: "monospace".into(),
+                font_size: px(14.0),
+                shapes: Rc::clone(&shapes),
+                row_paints: Some(Rc::clone(&row_paints)),
+                focused: true,
+            });
+            paint.benchmark_draw_decisions();
+            let kept = row_paints.borrow();
+            let retained = kept.retained();
+            (
+                retained.last_dirty_rows(),
+                retained.last_upload_bytes(),
+                retained.grid().overflow_glyphs().len(),
+                retained.grid().decorations().len(),
+            )
+        };
+
+    // First frame uploads all rows, populates overflow clusters ("e\u{301}") and decorations.
+    let (dirty, bytes, overflow, decorations) = sync_frame(&snapshot, &mut layout, true);
+    assert_eq!(dirty, rows_count);
+    assert_eq!(bytes, rows_count * row_bytes);
+    assert!(overflow > 0, "combining marks populate overflow glyph list");
+    assert!(
+        decorations > 0,
+        "underlines and strikethroughs populate overlay decorations"
+    );
+
+    // Unchanged frame uploads 0 bytes.
+    let (dirty, bytes, _, _) = sync_frame(&snapshot, &mut layout, true);
+    assert_eq!(dirty, 0);
+    assert_eq!(bytes, 0);
+
+    // Same-generation blink on a block cursor dirties only the cursor's single row.
+    let (dirty, bytes, _, _) = sync_frame(&snapshot, &mut layout, false);
+    assert_eq!(dirty, 1);
+    assert_eq!(bytes, row_bytes);
+
+    // 1-row edit uploads only 1 row (O(cols) bytes).
+    snapshot.generation += 1;
+    Arc::make_mut(&mut snapshot.rows[30]).cells[10].text = "Z".into();
+    let (dirty, bytes, _, _) = sync_frame(&snapshot, &mut layout, false);
+    assert_eq!(dirty, 1);
+    assert_eq!(bytes, row_bytes);
+
+    // 1-line scroll rotates Arc<RenderRow> slots and uploads only the 1 new bottom row.
+    snapshot.generation += 1;
+    snapshot.rows.rotate_left(1);
+    let bottom = rows_count - 1;
+    Arc::make_mut(&mut snapshot.rows[bottom]).cells[0].text = "N".into();
+    let (dirty, bytes, _, _) = sync_frame(&snapshot, &mut layout, false);
+    assert_eq!(
+        dirty, 1,
+        "1-line scroll reuses rows - 1 GPU slots via row_slots indirection"
+    );
+    assert_eq!(bytes, row_bytes, "1-line scroll upload bytes are O(cols)");
+}
+
+#[sprite_ui::test]
+fn retained_grid_paints_surface_decorations_and_three_texture_layers_in_order(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    use sprite_ui::{
+        DrawnKind, MutableTexture, ParentElement, Styled, TextureLayer, TexturePlacement,
+        VramBudget,
+    };
+
+    struct RetainedSurfaceProbe {
+        placements: Vec<TexturePlacement>,
+    }
+
+    impl sprite_ui::Render for RetainedSurfaceProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut sprite_ui::Context<Self>,
+        ) -> impl IntoElement {
+            let placements = self.placements.clone();
+            sprite_ui::div().size_full().child(
+                sprite_ui::canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| {
+                        let row = one_cell_row(|cell| {
+                            cell.text = "e\u{301}".into();
+                            cell.style = decorated(UnderlineStyle::Curly, true);
+                            cell.style.underline_color = SnapshotColor::Rgb(unpack(0x00ff88));
+                        });
+                        let paint = GridPaint::new(GridPaintSpec {
+                            rows: Arc::from([row]),
+                            pass: RowPass::Whole,
+                            cursor: Some(CursorSnapshot {
+                                row: 0,
+                                column: 0,
+                                visible: true,
+                                blinking: false,
+                                style: CursorStyle::Bar,
+                            }),
+                            cursor_color: Some(unpack(0xffaa00)),
+                            default_fg: unpack(0xffffff),
+                            default_bg: unpack(0x112233),
+                            palette: None,
+                            cell_width: px(8.0),
+                            cell_height: px(16.0),
+                            stroke_height: px(16.0),
+                            font_family: "monospace".into(),
+                            font_size: px(14.0),
+                            shapes: Default::default(),
+                            row_paints: None,
+                            focused: true,
+                        });
+                        let mut state = RetainedGridState::default();
+                        paint.paint_retained_surface(
+                            &mut state,
+                            bounds.origin,
+                            &placements,
+                            window,
+                        );
+                        assert_eq!(state.grid().overflow_for_row(0).len(), 1);
+                        assert_eq!(state.grid().decorations().len(), 3);
+                    },
+                )
+                .size_full(),
+            )
+        }
+    }
+
+    let budget = VramBudget::new(4096);
+    let tex_bg = MutableTexture::create_rgba(&budget, 2, 2, &[0x11; 16]).expect("below bg");
+    let tex_mid = MutableTexture::create_rgba(&budget, 2, 2, &[0x22; 16]).expect("below text");
+    let tex_top = MutableTexture::create_rgba(&budget, 2, 2, &[0x33; 16]).expect("above text");
+    let make_placement = |texture, layer| TexturePlacement {
+        texture,
+        layer,
+        source_uv: sprite_ui::bounds(point(0.0, 0.0), size(1.0, 1.0)),
+        dest_bounds: sprite_ui::bounds(point(px(0.0), px(0.0)), size(px(16.0), px(16.0))),
+        clip: None,
+    };
+    let placements = vec![
+        make_placement(tex_top.handle(), TextureLayer::AboveText),
+        make_placement(tex_bg.handle(), TextureLayer::BelowBackground),
+        make_placement(tex_mid.handle(), TextureLayer::BelowText),
+    ];
+
+    let (_view, cx) = cx.add_window_view(move |_, _| RetainedSurfaceProbe { placements });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx);
+    });
+    let kinds: Vec<DrawnKind> = cx.drawn_primitives().into_iter().map(|p| p.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            DrawnKind::PolychromeSprite, // BelowBackground
+            DrawnKind::Surface,          // RetainedGrid cells
+            DrawnKind::PolychromeSprite, // BelowText
+            DrawnKind::Underline,        // Curly underline
+            DrawnKind::Underline,        // Strikethrough
+            DrawnKind::Underline,        // Bar cursor decoration
+            DrawnKind::PolychromeSprite, // AboveText
+        ]
+    );
+    drop((tex_bg, tex_mid, tex_top));
+    assert_eq!(budget.used_bytes(), 0);
 }

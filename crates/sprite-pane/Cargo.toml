@@ -8,9 +8,9 @@ license.workspace = true
 [lints]
 workspace = true
 
-# `gpui` and nothing else. This list is the dependency invariant in checkable
+# `sprite-ui` and nothing else. This list is the dependency invariant in checkable
 # form: a pane type from another repository implements what is here, and
 # Sprite Terminal never has to know that repository's name. A test in
-# src/lib.rs reads this file and fails if anything joins `gpui`.
+# src/lib.rs reads this file and fails if anything joins `sprite-ui`.
 [dependencies]
-gpui = { workspace = true }
+sprite-ui = { workspace = true }

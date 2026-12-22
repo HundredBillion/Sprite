@@ -191,7 +191,7 @@ impl Workspace {
             .flatten()
     }
 
-    fn control_metadata(&self, pane: PaneId, cx: &gpui::App) -> Option<Value> {
+    fn control_metadata(&self, pane: PaneId, cx: &sprite_ui::App) -> Option<Value> {
         let tab = self.tabs.tab_of(pane)?;
         let tree = self.tabs.tree(tab)?;
         let (_, rect, handle) = tree.layout().into_iter().find(|(id, _, _)| *id == pane)?;

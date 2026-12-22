@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{
+use sprite_ui::{
     AnyElement, App, Bounds, Context, ElementId, FontWeight, InteractiveElement, IntoElement,
     ListSizingBehavior, MouseButton, ParentElement, Render, Rgba, SharedString,
     StatefulInteractiveElement, Styled, UniformListScrollHandle, WeakEntity, Window, canvas, div,
@@ -158,9 +158,9 @@ fn layout_revealed(layout: &RowLayout, index: usize, current: f32, viewport: f32
 /// sits where the pressed one was.
 fn row_element_id(surface: SurfaceId, key: &str) -> ElementId {
     ElementId::NamedChild(
-        Box::new(ElementId::NamedInteger(
+        Arc::new(ElementId::NamedInteger(
             SharedString::from("surface-row"),
-            surface.0,
+            surface.0 as usize,
         )),
         SharedString::from(key.to_owned()),
     )
@@ -180,7 +180,7 @@ pub(super) struct VirtualListView {
     decodes: SvgDecodes<String>,
     raster_width: f32,
     focused: bool,
-    viewport: Option<Bounds<gpui::Pixels>>,
+    viewport: Option<Bounds<sprite_ui::Pixels>>,
     last_anchor: Option<(Arc<str>, f32, u32)>,
     thumb_grab: Option<f32>,
     list_hovered: bool,
@@ -200,7 +200,7 @@ impl VirtualListView {
     }
 
     #[cfg(test)]
-    pub(super) fn viewport_bounds(&self) -> Option<Bounds<gpui::Pixels>> {
+    pub(super) fn viewport_bounds(&self) -> Option<Bounds<sprite_ui::Pixels>> {
         self.viewport
     }
 
@@ -257,7 +257,7 @@ impl VirtualListView {
                     .0
                     .borrow_mut()
                     .base_handle
-                    .set_offset(gpui::point(px(0.0), px(-pixels)));
+                    .set_offset(sprite_ui::point(px(0.0), px(-pixels)));
             }
         } else if navigation
             && let Some(id) = self.model.reveal.take()
@@ -271,7 +271,7 @@ impl VirtualListView {
                     .0
                     .borrow_mut()
                     .base_handle
-                    .set_offset(gpui::point(px(0.0), px(-pixels)));
+                    .set_offset(sprite_ui::point(px(0.0), px(-pixels)));
             } else {
                 self.model.reveal = Some(id);
             }
@@ -303,7 +303,7 @@ impl VirtualListView {
                 .0
                 .borrow_mut()
                 .base_handle
-                .set_offset(gpui::point(px(0.0), px(-pixels)));
+                .set_offset(sprite_ui::point(px(0.0), px(-pixels)));
         }
         cx.notify();
     }
@@ -344,7 +344,7 @@ impl VirtualListView {
 
     fn set_viewport(
         &mut self,
-        bounds: Bounds<gpui::Pixels>,
+        bounds: Bounds<sprite_ui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -360,7 +360,7 @@ impl VirtualListView {
                     .0
                     .borrow_mut()
                     .base_handle
-                    .set_offset(gpui::point(px(0.0), px(-pixels)));
+                    .set_offset(sprite_ui::point(px(0.0), px(-pixels)));
             }
             cx.notify();
         }
@@ -369,7 +369,7 @@ impl VirtualListView {
 
     fn drag_thumb(
         &mut self,
-        position_y: gpui::Pixels,
+        position_y: sprite_ui::Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -389,7 +389,7 @@ impl VirtualListView {
             .0
             .borrow_mut()
             .base_handle
-            .set_offset(gpui::point(px(0.0), px(-offset)));
+            .set_offset(sprite_ui::point(px(0.0), px(-offset)));
         self.report_anchor(window, cx);
         cx.notify();
     }
@@ -528,7 +528,10 @@ impl Render for VirtualListView {
         let header_paint = Rc::clone(&paint);
         let list = match &layout {
             RowLayout::Uniform { .. } => uniform_list(
-                ElementId::NamedInteger(SharedString::from("virtual-list-rows"), surface.0),
+                ElementId::NamedInteger(
+                    SharedString::from("virtual-list-rows"),
+                    surface.0 as usize,
+                ),
                 rows.len(),
                 move |range, window, _cx| {
                     range
@@ -562,7 +565,7 @@ impl Render for VirtualListView {
                 div()
                     .id(ElementId::NamedInteger(
                         SharedString::from("virtual-list-rows"),
-                        surface.0,
+                        surface.0 as usize,
                     ))
                     .size_full()
                     .overflow_y_scroll()
@@ -750,7 +753,7 @@ fn picture(images: &Images, id: Option<&str>) -> Option<Arc<Picture>> {
 }
 
 /// A square the size of an icon, holding the icon once it is decoded.
-fn icon_slot(images: &Images, id: Option<&str>, size: f32) -> gpui::Div {
+fn icon_slot(images: &Images, id: Option<&str>, size: f32) -> sprite_ui::Div {
     let slot = div().size(px(size)).flex_none();
     match picture(images, id) {
         Some(icon) => slot.child(img(icon.image()).size(px(size))),
@@ -759,7 +762,7 @@ fn icon_slot(images: &Images, id: Option<&str>, size: f32) -> gpui::Div {
 }
 
 /// The outline drawn over a selected row or control while the list has focus.
-fn focus_outline(radius: f32, color: Rgba) -> gpui::Div {
+fn focus_outline(radius: f32, color: Rgba) -> sprite_ui::Div {
     div()
         .absolute()
         .inset_0()
@@ -793,12 +796,12 @@ fn text_width(window: &Window, text: &str, family: &str, weight: FontWeight, siz
     } else {
         text.to_owned()
     };
-    let mut font = gpui::font(family.to_owned());
+    let mut font = sprite_ui::font(family.to_owned());
     font.weight = weight;
-    let run = gpui::TextRun {
+    let run = sprite_ui::TextRun {
         len: text.len(),
         font,
-        color: gpui::Hsla::default(),
+        color: sprite_ui::Hsla::default(),
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -824,7 +827,7 @@ fn truncated(
     }
     #[cfg(test)]
     TRUNCATE_CALLS.with(|n| n.set(n.get() + 1));
-    let mut font = gpui::font(family.to_owned());
+    let mut font = sprite_ui::font(family.to_owned());
     font.weight = weight;
     window
         .text_system()
@@ -879,7 +882,7 @@ fn icon_button(
     icon_size: f32,
     hover: Rgba,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
+) -> sprite_ui::Stateful<sprite_ui::Div> {
     let mut button = div()
         .id(id)
         .flex_none()
@@ -1026,10 +1029,10 @@ fn row_element(paint: &ListPaint, row: &ListRow, height: f32, window: &mut Windo
 fn item_row(
     paint: &ListPaint,
     row: &ListRow,
-    mut line: gpui::Stateful<gpui::Div>,
+    mut line: sprite_ui::Stateful<sprite_ui::Div>,
     is_selected: bool,
     window: &mut Window,
-) -> gpui::Stateful<gpui::Div> {
+) -> sprite_ui::Stateful<sprite_ui::Div> {
     let config = &paint.config;
     let extra = row.extra();
     let decorated = row.extra.is_some();
@@ -1245,14 +1248,14 @@ fn row_action(
     key: usize,
     action: &str,
     icon: &str,
-) -> gpui::Stateful<gpui::Div> {
+) -> sprite_ui::Stateful<sprite_ui::Div> {
     let revision = paint.revision;
     let surface = paint.surface;
     let host = paint.host.clone();
     let row_id = row.id.clone();
     let action = action.to_owned();
     icon_button(
-        ElementId::NamedInteger(SharedString::from("row-action"), key as u64),
+        ElementId::NamedInteger(SharedString::from("row-action"), key),
         picture(&paint.images, Some(icon)),
         paint.config.icon_size,
         paint.action_hover,
@@ -1272,11 +1275,11 @@ fn control_width(paint: &ListPaint, row: &ListRow) -> f32 {
 fn input_row(
     paint: &ListPaint,
     row: &ListRow,
-    line: gpui::Stateful<gpui::Div>,
+    line: sprite_ui::Stateful<sprite_ui::Div>,
     height: f32,
     is_selected: bool,
     window: &mut Window,
-) -> gpui::Stateful<gpui::Div> {
+) -> sprite_ui::Stateful<sprite_ui::Div> {
     const BORDER: f32 = 1.0;
     /// The space on each side of the icon at the field's right edge.
     const TRAILING_PADDING: f32 = 3.0;
@@ -1393,11 +1396,11 @@ fn input_row(
 fn button_row(
     paint: &ListPaint,
     row: &ListRow,
-    line: gpui::Stateful<gpui::Div>,
+    line: sprite_ui::Stateful<sprite_ui::Div>,
     height: f32,
     is_selected: bool,
     window: &mut Window,
-) -> gpui::Stateful<gpui::Div> {
+) -> sprite_ui::Stateful<sprite_ui::Div> {
     /// The space between a button's icon and its label.
     const ICON_GAP: f32 = 4.0;
     let config = &paint.config;
@@ -1572,7 +1575,7 @@ fn header_element(
             bar = bar.child(icon_button(
                 ElementId::NamedInteger(
                     SharedString::from(format!("surface-{}-header-{index}-action", surface.0)),
-                    key as u64,
+                    key,
                 ),
                 picture(&paint.images, Some(&action.icon)),
                 config.icon_size,
@@ -1591,7 +1594,7 @@ fn header_element(
             let host = paint.host.clone();
             line.id(ElementId::NamedInteger(
                 SharedString::from(format!("surface-{}-header", surface.0)),
-                index,
+                index as usize,
             ))
             .cursor_pointer()
             .on_click(move |_event, window, cx| {
@@ -1608,7 +1611,7 @@ fn header_element(
 mod tests {
     use super::*;
     use crate::surface::svg_decode::RefusalKind;
-    use gpui::AppContext as _;
+    use sprite_ui::AppContext as _;
 
     /// Stands in for the list view: a finished decode tells this entity to
     /// draw again.
@@ -1621,8 +1624,8 @@ mod tests {
     /// Asks for `ids` as a frame does, lets every decode finish, then takes
     /// up what they came to, as the next frame does.
     fn settle(
-        cx: &mut gpui::TestAppContext,
-        owner: &gpui::Entity<Owner>,
+        cx: &mut sprite_ui::TestAppContext,
+        owner: &sprite_ui::Entity<Owner>,
         cache: &mut Arc<BTreeMap<String, Option<Arc<Picture>>>>,
         decodes: &SvgDecodes<String>,
         assets: &BTreeMap<String, String>,
@@ -1635,9 +1638,9 @@ mod tests {
         sync_image_cache(cache, decodes, assets, wanted());
     }
 
-    #[gpui::test]
+    #[sprite_ui::test]
     fn a_list_icon_is_decoded_off_the_ui_thread_and_its_list_told_when_it_is_ready(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut sprite_ui::TestAppContext,
     ) {
         let settings = crate::config::Settings::default();
         cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -1700,13 +1703,13 @@ mod tests {
         let counter = notified.clone();
         let _observer =
             cx.update(|_, cx| cx.observe(&list, move |_, _| counter.set(counter.get() + 1)));
-        let draw = |cx: &mut gpui::VisualTestContext| {
+        let draw = |cx: &mut sprite_ui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx);
             });
         };
-        let icon = |cx: &mut gpui::VisualTestContext| {
+        let icon = |cx: &mut sprite_ui::VisualTestContext| {
             list.read_with(cx, |list, _| list.images.get("chevron-down").cloned())
         };
 
@@ -1804,8 +1807,8 @@ mod tests {
         let restored = layout_restored(&uniform(1000, 24.0), index, intra, 440.0);
         assert_eq!(scroll_anchor(1000, 24.0, 440.0, -restored), (100, 3.0, 19));
     }
-    #[gpui::test]
-    fn visible_list_assets_bound_retained_pixels_and_reset(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn visible_list_assets_bound_retained_pixels_and_reset(cx: &mut sprite_ui::TestAppContext) {
         let owner = cx.new(|_| Owner);
         let mut cache = Arc::new(BTreeMap::new());
         let decodes = SvgDecodes::new(Some(2048.0));
@@ -1831,7 +1834,7 @@ mod tests {
         let retained: usize = cache
             .values()
             .flatten()
-            .map(|image| image.as_bytes(0).unwrap().len())
+            .map(|image| image.pixels().len())
             .sum();
         assert_eq!(retained, 64 * 1024 * 1024);
         assert!(cache["4"].is_none());
@@ -1851,13 +1854,10 @@ mod tests {
         cache = Arc::new(BTreeMap::new());
         decodes.reset(Some(1024.0));
         settle(cx, &owner, &mut cache, &decodes, &assets, &["4"]);
-        assert_eq!(
-            cache["4"].as_ref().unwrap().as_bytes(0).unwrap().len(),
-            4 * 1024 * 1024
-        );
+        assert_eq!(cache["4"].as_ref().unwrap().pixels().len(), 4 * 1024 * 1024);
     }
-    #[gpui::test]
-    fn accepted_duplicate_assets_reuse_cache_and_image_arcs(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn accepted_duplicate_assets_reuse_cache_and_image_arcs(cx: &mut sprite_ui::TestAppContext) {
         let owner = cx.new(|_| Owner);
         let mut cache = Arc::new(BTreeMap::new());
         let decodes = SvgDecodes::new(Some(2.0));
@@ -1879,8 +1879,8 @@ mod tests {
         assert!(Arc::ptr_eq(cache["first"].as_ref().unwrap(), &old_image));
         assert_eq!(cache.len(), 2);
     }
-    #[gpui::test]
-    fn invalid_visible_svg_is_cached_as_an_empty_slot(cx: &mut gpui::TestAppContext) {
+    #[sprite_ui::test]
+    fn invalid_visible_svg_is_cached_as_an_empty_slot(cx: &mut sprite_ui::TestAppContext) {
         let owner = cx.new(|_| Owner);
         let mut cache = Arc::new(BTreeMap::new());
         let decodes = SvgDecodes::new(Some(32.0));
@@ -1904,10 +1904,10 @@ mod tests {
     fn svg_cache_keeps_blue_red_and_alpha_channels_in_renderer_order() {
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1'><rect width='1' height='1' fill='#0000ff'/><rect x='1' width='1' height='1' fill='#ff0000' fill-opacity='0.5'/></svg>";
         let image = render_svg(svg, None).expect("SVG decodes");
-        let pixels = image.as_bytes(0).expect("first frame");
-        assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
-        assert_eq!(&pixels[4..8], &[0, 0, 255, 128]);
-        assert_eq!(render_svg(svg, Some(4.0)).unwrap().size(0).width.0, 4);
+        let pixels = image.pixels();
+        assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+        assert_eq!(&pixels[4..8], &[255, 0, 0, 128]);
+        assert_eq!(render_svg(svg, Some(4.0)).unwrap().size().width.0, 4);
     }
     #[test]
     fn thumb_grab_preserves_position_and_drag_direction() {

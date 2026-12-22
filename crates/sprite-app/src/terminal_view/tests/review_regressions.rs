@@ -1,9 +1,9 @@
 use super::*;
 
 fn with_view(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut sprite_ui::TestAppContext,
     command: Vec<std::ffi::OsString>,
-    run: impl FnOnce(&gpui::Entity<TerminalView>, &mut gpui::VisualTestContext),
+    run: impl FnOnce(&sprite_ui::Entity<TerminalView>, &mut sprite_ui::VisualTestContext),
 ) {
     let settings = crate::config::Settings::default();
     cx.set_global(crate::config::ActiveSettings(settings.clone()));
@@ -43,10 +43,10 @@ fn shell(args: &[&str]) -> Vec<std::ffi::OsString> {
 /// cells' grounds and their glyphs, so text printed over it stays readable.
 /// The grid's two passes are each one layer, and this is the order those two
 /// layers and the image between them reach the renderer in.
-#[gpui::test]
-fn an_image_below_the_text_is_drawn_under_the_glyphs_over_it(cx: &mut gpui::TestAppContext) {
-    use gpui::DrawnKind;
-    gpui::ink_test_glyphs(true);
+#[sprite_ui::test]
+fn an_image_below_the_text_is_drawn_under_the_glyphs_over_it(cx: &mut sprite_ui::TestAppContext) {
+    use sprite_ui::DrawnKind;
+    sprite_ui::ink_test_glyphs(true);
     #[cfg(not(windows))]
     let command = shell(&[
         "--emit",
@@ -105,8 +105,8 @@ fn an_image_below_the_text_is_drawn_under_the_glyphs_over_it(cx: &mut gpui::Test
     });
 }
 
-#[gpui::test]
-fn review_fixed_image_matches_requested_columns_at_two_x(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn review_fixed_image_matches_requested_columns_at_two_x(cx: &mut sprite_ui::TestAppContext) {
     #[cfg(not(windows))]
     let command = shell(&[
         "--emit",
@@ -156,8 +156,10 @@ fn review_fixed_image_matches_requested_columns_at_two_x(cx: &mut gpui::TestAppC
     });
 }
 
-#[gpui::test]
-fn fixed_image_crop_and_offsets_use_logical_pixels_at_each_scale(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn fixed_image_crop_and_offsets_use_logical_pixels_at_each_scale(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     let payload = "/".repeat(256);
     #[cfg(not(windows))]
     let command = {
@@ -212,24 +214,24 @@ fn fixed_image_crop_and_offsets_use_logical_pixels_at_each_scale(cx: &mut gpui::
             let inner = cx.debug_bounds("review-fixed-image-content").unwrap();
             let width = px(placement.pixel_width as f32 / scale);
             let height = px(placement.pixel_height as f32 / scale);
-            let expected_origin = gpui::point(
+            let expected_origin = sprite_ui::point(
                 origin.x
                     + metrics.cells.width() * placement.viewport_column as f32
                     + px(4.0 / scale),
                 origin.y + metrics.cells.height() * placement.viewport_row as f32 + px(6.0 / scale),
             );
             assert_eq!(outer.origin, expected_origin);
-            assert_eq!(outer.size, gpui::size(width, height));
-            let crop_origin = outer.origin - gpui::point(width * 0.5, height / 3.0);
+            assert_eq!(outer.size, sprite_ui::size(width, height));
+            let crop_origin = outer.origin - sprite_ui::point(width * 0.5, height / 3.0);
             assert!((inner.origin.x - crop_origin.x).abs() <= px(1.0 / scale));
             assert!((inner.origin.y - crop_origin.y).abs() <= px(1.0 / scale));
-            assert_eq!(inner.size, gpui::size(width * 2.0, height * 2.0));
+            assert_eq!(inner.size, sprite_ui::size(width * 2.0, height * 2.0));
         });
     }
 }
 
-#[gpui::test]
-fn review_ime_stays_at_cursor_across_blink(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn review_ime_stays_at_cursor_across_blink(cx: &mut sprite_ui::TestAppContext) {
     with_view(
         cx,
         shell(&["--emit", r"\033[5;9H\033[?12h", "--sleep", "30"]),
@@ -241,7 +243,7 @@ fn review_ime_stays_at_cursor_across_blink(cx: &mut gpui::TestAppContext) {
             });
             focus_and_draw(view, cx);
             view.update_in(cx, |view, window, cx| {
-                gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                sprite_ui::EntityInputHandler::replace_and_mark_text_in_range(
                     view, None, "日本", None, window, cx,
                 );
                 view.blink_on = true;
@@ -268,8 +270,10 @@ fn review_ime_stays_at_cursor_across_blink(cx: &mut gpui::TestAppContext) {
     );
 }
 
-#[gpui::test]
-fn review_unchanged_images_reuse_textures_under_collective_pressure(cx: &mut gpui::TestAppContext) {
+#[sprite_ui::test]
+fn review_unchanged_images_reuse_textures_under_collective_pressure(
+    cx: &mut sprite_ui::TestAppContext,
+) {
     #[cfg(not(windows))]
     let command = shell(&[
         "--noecho",

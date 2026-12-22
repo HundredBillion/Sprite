@@ -10,8 +10,8 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, EntityId, Global};
 use sprite_term::SnapshotBundle;
+use sprite_ui::{App, EntityId, Global};
 
 pub(crate) const MARKER: &str = "SPRITE_PAINT_PROBE_7";
 const MAX_PANES: usize = 16;
@@ -93,7 +93,7 @@ pub(crate) fn capture(
     })
 }
 
-pub(crate) fn painted(paint: Option<Painted>, _window: &mut gpui::Window, cx: &mut App) {
+pub(crate) fn painted(paint: Option<Painted>, _window: &mut sprite_ui::Window, cx: &mut App) {
     let Some(paint) = paint else { return };
     let probe = cx.global_mut::<Probe>();
     if probe.paints.len() < MAX_PANES * 2
@@ -210,7 +210,7 @@ fn prompt_child(root: &std::path::Path, args: &[String]) {
 
 #[cfg(feature = "startup-benchmark")]
 fn native(root: std::path::PathBuf, args: &[String]) {
-    use gpui::{
+    use sprite_ui::{
         AppContext, Application, Bounds, Focusable, Keystroke, TitlebarOptions, WindowBounds,
         WindowOptions, px, size,
     };
@@ -250,6 +250,11 @@ fn native(root: std::path::PathBuf, args: &[String]) {
             });
             window.activate_window();
         }).expect("activate private probe window and install cleanup");
+        sprite_ui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                window.set_window_active(true, cx);
+            })
+            .expect("mark probe window active");
         cx.activate(true);
         cx.spawn(async move |cx| {
             let actions = [
@@ -263,9 +268,9 @@ fn native(root: std::path::PathBuf, args: &[String]) {
             for action in actions.into_iter().map(Some).chain(std::iter::once(None)) {
                 let sample = loop {
                     if manual_draw {
-                        gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
+                        sprite_ui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
                             window.refresh();
-                            window.draw(cx).clear();
+                            window.draw(cx);
                         }).unwrap();
                     }
                     if let Some(sample) = cx.update(|cx| cx.global_mut::<Probe>().sample.take()).unwrap() {
@@ -275,7 +280,8 @@ fn native(root: std::path::PathBuf, args: &[String]) {
                 };
                 println!("{} action_to_marker_cpu_paint_ms={:.3} constructor_to_marker_cpu_paint_ms={} generation={}", sample.label, sample.elapsed.as_secs_f64() * 1000.0, sample.constructor_elapsed.map(|elapsed| format!("{:.3}", elapsed.as_secs_f64() * 1000.0)).unwrap_or_else(|| "unavailable".into()), sample.generation);
                 if let Some((label, key)) = action {
-                    gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
+                    sprite_ui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
+                        window.set_window_active(true, cx);
                         cx.global_mut::<Probe>().arm(label);
                         window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                     }).unwrap();

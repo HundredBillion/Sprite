@@ -1,5 +1,5 @@
 #[cfg(target_os = "linux")]
-pub fn install(cx: &mut gpui::App) {
+pub fn install(cx: &mut sprite_ui::App) {
     // A refusal costs only the reference faces; the system's own fonts still
     // draw the window, so say so and carry on.
     if let Err(error) = cx.text_system().add_fonts(vec![

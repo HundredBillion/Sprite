@@ -46,7 +46,7 @@ jobs:
       - name: Install shell integration test dependencies
         run: sudo apt-get update && sudo apt-get install -y fish zsh
       - name: Test release, packaging and optional shell integration
-        run: python3 -m unittest scripts.test_release_automation scripts.test_packaging_automation scripts.test_shell_integration scripts.test_ci_policy scripts.test_findings scripts.test_capabilities scripts.test_stress_tests -v
+        run: python3 -m unittest scripts.test_release_automation scripts.test_packaging_automation scripts.test_shell_integration scripts.test_ci_policy scripts.test_findings scripts.test_capabilities scripts.test_stress_tests scripts.test_sprite_ui_boundary -v
       - name: Refuse a capability dropped without being retired
         if: github.event_name == 'pull_request'
         env:
@@ -144,7 +144,6 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          python3 scripts/check_gpui_patch.py --fetch
           cargo fetch --locked
           export ZIG_GLOBAL_CACHE_DIR="$PWD/target/zig-global-cache"
           export ZIG_LOCAL_CACHE_DIR="$PWD/target/zig-local-cache"
@@ -199,8 +198,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
-          rustfmt --edition 2024 --check vendor/gpui/src/platform/key_text_scope.rs
-          python3 -m unittest scripts.test_gpui_patch -v
+          python3 scripts/check_sprite_ui_boundary.py
+          python3 -m unittest scripts.test_sprite_ui_boundary -v
           cargo clippy --workspace --all-targets --locked --offline -- -D warnings
           # `--no-fail-fast`: without it cargo stops at the first failing test
           # binary, so a run reports one failure and silently skips the rest of
@@ -313,7 +312,6 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          python3 scripts/check_gpui_patch.py --fetch
           cargo fetch --locked
           export ZIG_GLOBAL_CACHE_DIR="$PWD/target/zig-global-cache"
           export ZIG_LOCAL_CACHE_DIR="$PWD/target/zig-local-cache"
@@ -338,8 +336,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
-          rustfmt --edition 2024 --check vendor/gpui/src/platform/key_text_scope.rs
-          python3 -m unittest scripts.test_gpui_patch -v
+          python3 scripts/check_sprite_ui_boundary.py
+          python3 -m unittest scripts.test_sprite_ui_boundary -v
           cargo clippy --workspace --all-targets --locked --offline -- -D warnings
           # `--no-fail-fast`: without it cargo stops at the first failing test
           # binary, so a run reports one failure and silently skips the rest of
@@ -462,8 +460,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          python scripts/check_gpui_patch.py --fetch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo fetch --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $repoRoot = $PWD.Path
@@ -490,11 +486,9 @@ jobs:
           $ErrorActionPreference = "Stop"
           cargo fmt --all -- --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustfmt --edition 2024 --check vendor/gpui/src/platform/key_text_scope.rs
+          python scripts/check_sprite_ui_boundary.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/check_gpui_patch.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest scripts.test_gpui_patch -v
+          python -m unittest scripts.test_sprite_ui_boundary -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --workspace --all-targets --locked --offline -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

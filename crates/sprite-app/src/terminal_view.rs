@@ -23,13 +23,13 @@ mod tests;
 
 use std::sync::Arc;
 
-use gpui::{
-    ClipboardItem, Context, FocusHandle, Focusable, Pixels, SharedString, Size, Task, Window,
-    point, px,
-};
 use sprite_term::{
     Admitted, ErrorKind, Rgb, SessionConfig, SessionError, ShutdownHandle, SnapshotBundle,
     TerminalCommand, TerminalSession, TerminalSize,
+};
+use sprite_ui::{
+    ClipboardItem, Context, FocusHandle, Focusable, Pixels, SharedString, Size, Task, Window,
+    point, px,
 };
 
 use crate::grid::ScrollAccumulator;
@@ -77,7 +77,8 @@ enum SessionState {
 /// Each placeholder tile painted in the last frame: its cell, and its bounds
 /// in the window.
 #[cfg(test)]
-pub(crate) type TileLog = std::rc::Rc<std::cell::RefCell<Vec<(u16, usize, gpui::Bounds<Pixels>)>>>;
+pub(crate) type TileLog =
+    std::rc::Rc<std::cell::RefCell<Vec<(u16, usize, sprite_ui::Bounds<Pixels>)>>>;
 
 pub struct TerminalView {
     applied_settings: crate::config::Settings,
@@ -124,7 +125,7 @@ pub struct TerminalView {
     watch: Option<(crate::control::watch::Hub, u64)>,
     /// What programs have asked this pane to draw beside or over its grid.
     surfaces: SurfaceHost<HostedSurface>,
-    surface_window: gpui::AnyWindowHandle,
+    surface_window: sprite_ui::AnyWindowHandle,
     dock_drag: Option<DockDrag>,
     /// The pixels this pane has been given.
     ///
@@ -166,7 +167,7 @@ pub struct TerminalView {
     ///
     /// Not the pane's own corner: the padding and the leftover from rounding
     /// the pane down to whole cells sit between the two.
-    origin: gpui::Point<Pixels>,
+    origin: sprite_ui::Point<Pixels>,
     /// The same corner in window coordinates, learned during paint.
     ///
     /// Mouse positions arrive in window coordinates, and a pane is not
@@ -174,7 +175,7 @@ pub struct TerminalView {
     /// beside a sibling. Only the laid-out element knows where it ended up, so
     /// hit testing uses what paint reported rather than a position computed
     /// twice and liable to disagree.
-    content_origin: Option<gpui::Point<Pixels>>,
+    content_origin: Option<sprite_ui::Point<Pixels>>,
     /// Where this frame painted each placeholder tile, for tests that check
     /// it against the cells.
     #[cfg(test)]
@@ -194,7 +195,7 @@ pub struct TerminalView {
     /// key or a control request, so it lands where it was.
     keyboard_surface: Option<crate::surface::SurfaceId>,
     /// Keeps the focus and window-activation observers alive.
-    _focus_observers: [gpui::Subscription; 3],
+    _focus_observers: [sprite_ui::Subscription; 3],
     /// Text an input method is composing.
     ///
     /// Shown at the cursor and deliberately *not* sent: the terminal learns
@@ -209,7 +210,7 @@ pub struct TerminalView {
     _retry: Task<()>,
     retry_wake: async_channel::Sender<()>,
     /// Keeps the settings subscription alive for as long as the view is.
-    _settings: gpui::Subscription,
+    _settings: sprite_ui::Subscription,
 }
 
 /// Where an ordinary child exit is reported, with its owning tab and pane.
@@ -844,7 +845,7 @@ impl TerminalView {
         focus: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [gpui::Subscription; 3] {
+    ) -> [sprite_ui::Subscription; 3] {
         [
             cx.on_focus_in(focus, window, |view, window, cx| {
                 view.refresh_pane_focus(window, cx)
@@ -1017,10 +1018,10 @@ impl TerminalView {
                 let (logical_key, control) = key
                     .strip_prefix("ctrl-")
                     .map_or((key.as_str(), false), |key| (key, true));
-                let keystroke = gpui::Keystroke {
+                let keystroke = sprite_ui::Keystroke {
                     key: logical_key.to_owned(),
                     key_char: control.then(|| logical_key.to_owned()),
-                    modifiers: gpui::Modifiers {
+                    modifiers: sprite_ui::Modifiers {
                         control,
                         ..Default::default()
                     },
@@ -1141,12 +1142,12 @@ impl TerminalView {
     }
 
     #[cfg(test)]
-    pub(crate) fn painted_tiles_for_test(&self) -> Vec<(u16, usize, gpui::Bounds<Pixels>)> {
+    pub(crate) fn painted_tiles_for_test(&self) -> Vec<(u16, usize, sprite_ui::Bounds<Pixels>)> {
         self.painted_tiles.borrow().clone()
     }
 
     #[cfg(test)]
-    pub(crate) fn content_origin_for_test(&self) -> Option<gpui::Point<Pixels>> {
+    pub(crate) fn content_origin_for_test(&self) -> Option<sprite_ui::Point<Pixels>> {
         self.content_origin
     }
 
@@ -1158,7 +1159,7 @@ impl TerminalView {
         column: u16,
         row: usize,
         scale: f32,
-    ) -> Option<gpui::Bounds<Pixels>> {
+    ) -> Option<sprite_ui::Bounds<Pixels>> {
         use crate::grid::{Col, Row, column_edge, row_edge};
         let origin = self.content_origin?;
         let (width, height) = (self.metrics.width(), self.metrics.height());
@@ -1167,9 +1168,9 @@ impl TerminalView {
         let right = column_edge(origin.x, width, Col(column + 1), scale).pixels();
         let top = row_edge(origin.y, height, Row(row), scale).pixels();
         let bottom = row_edge(origin.y, height, Row(row + 1), scale).pixels();
-        Some(gpui::Bounds::new(
-            gpui::point(left, top),
-            gpui::size(right - left, bottom - top),
+        Some(sprite_ui::Bounds::new(
+            sprite_ui::point(left, top),
+            sprite_ui::size(right - left, bottom - top),
         ))
     }
 
@@ -1195,7 +1196,7 @@ impl TerminalView {
     }
 }
 
-impl gpui::EventEmitter<sprite_pane::TitleChanged> for TerminalView {}
+impl sprite_ui::EventEmitter<sprite_pane::TitleChanged> for TerminalView {}
 
 impl Drop for TerminalView {
     fn drop(&mut self) {
@@ -1209,7 +1210,7 @@ impl Drop for TerminalView {
 }
 
 impl Focusable for TerminalView {
-    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _cx: &sprite_ui::App) -> FocusHandle {
         self.focus.clone()
     }
 }
@@ -1230,7 +1231,7 @@ impl sprite_pane::Pane for TerminalView {
         self.cycle_focus(window, cx);
     }
 
-    fn keyboard_handle(&self, _cx: &gpui::App) -> FocusHandle {
+    fn keyboard_handle(&self, _cx: &sprite_ui::App) -> FocusHandle {
         self.keyboard_return_handle()
     }
 

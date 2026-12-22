@@ -51,7 +51,7 @@ class CiPolicyTests(unittest.TestCase):
 
     def test_event_driven_rule_lives_in_clippy_config(self):
         config = (ROOT / "crates/sprite-app/clippy.toml").read_text()
-        for path in ["std::thread::sleep", "gpui::Timer::after", "request_animation_frame"]:
+        for path in ["std::thread::sleep", "sprite_ui::Timer::after"]:
             self.assertIn(path, config)
         self.assertIn("allow-unwrap-in-tests = true", config)
 

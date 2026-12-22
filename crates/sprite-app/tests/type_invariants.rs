@@ -90,7 +90,7 @@ fn private_type_contracts_compile_only_valid_constructions() {
         .parent()
         .unwrap()
         .to_owned();
-    let externs: Vec<_> = ["gpui", "sprite_term"]
+    let externs: Vec<_> = ["sprite_ui", "sprite_term"]
         .map(|name| {
             format!(
                 "{name}={}",
@@ -372,19 +372,19 @@ fn settings_cannot_bypass_validation_or_canonical_collection_construction() {
         })
         .collect();
     // A loadable cache artifact can still use different transitive crate types.
-    // Match GPUI to the built application before choosing its image companion.
-    let gpui = dependency_for_source(
+    // Match sprite_ui to the built application before choosing its image companion.
+    let sprite_ui = dependency_for_source(
         &dependencies,
         &scratch,
-        "gpui",
+        "sprite_ui",
         &externs,
-        "fn require_render<T: gpui::Render>() {}
+        "fn require_render<T: sprite_ui::Render>() {}
          fn probe() { require_render::<sprite_app::Workspace>(); }
-         fn fallback(handler: &mut impl gpui::InputHandler, window: &mut gpui::Window, cx: &mut gpui::App) {
+         fn fallback(handler: &mut impl sprite_ui::InputHandler, window: &mut sprite_ui::Window, cx: &mut sprite_ui::App) {
              handler.replace_text_in_range_from_key(None, \"a\", window, cx);
          }",
     );
-    externs.push(format!("gpui={}", gpui.display()));
+    externs.push(format!("sprite_ui={}", sprite_ui.display()));
     let image = dependency_for_source(
         &dependencies,
         &scratch,
@@ -392,7 +392,7 @@ fn settings_cannot_bypass_validation_or_canonical_collection_construction() {
         &externs,
         "fn probe() {
              let buffer = image::RgbaImage::new(1, 1);
-             let _ = gpui::RenderImage::new(vec![image::Frame::new(buffer)]);
+             let _ = sprite_ui::RenderImage::from_rgba(buffer.width(), buffer.height(), buffer.into_raw());
          }",
     );
     externs.push(format!("image={}", image.display()));

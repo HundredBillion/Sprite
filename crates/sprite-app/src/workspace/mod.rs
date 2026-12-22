@@ -29,12 +29,12 @@ mod control_tests;
 pub(crate) mod test_support;
 pub(crate) use reload::{Patience, RelayError, Relayed, ReloadRequest, relay};
 
-use gpui::prelude::*;
-use gpui::{
+use sprite_pane::PaneHandle;
+use sprite_ui::prelude::*;
+use sprite_ui::{
     Context, CursorStyle, FocusHandle, Focusable, KeyDownEvent, Pixels, SharedString, Size, Window,
     div, px, rgb,
 };
-use sprite_pane::PaneHandle;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -110,7 +110,7 @@ pub struct Workspace {
     command: Option<Vec<std::ffi::OsString>>,
     mode: Mode,
     quit_gesture: QuitGesture,
-    quit_timer: Option<gpui::Task<()>>,
+    quit_timer: Option<sprite_ui::Task<()>>,
     quit_key_claimed: bool,
     pending_cleanups: Vec<PendingCleanup>,
     /// When resources were last sampled, and how many panes there were then.
@@ -118,7 +118,7 @@ pub struct Workspace {
     stopping: bool,
     /// The platform's Quit Request this window answers when its pane cleanup
     /// finishes: a Quit from the Dock or the menu bar, or the session ending.
-    quit_request: Option<gpui::TerminateReply>,
+    quit_request: Option<sprite_ui::TerminateReply>,
     #[cfg(test)]
     cleanup_gates: std::collections::VecDeque<async_channel::Receiver<()>>,
     /// Each pane cleanup thread, in the order it started, so a test can wait
@@ -132,40 +132,40 @@ pub struct Workspace {
     /// must not change which file it obeys halfway through its life.
     config_path: Option<std::path::PathBuf>,
     /// Keeps the reload listener alive for as long as the window is.
-    _reload: gpui::Task<()>,
+    _reload: sprite_ui::Task<()>,
     #[cfg(test)]
     reload_sender: async_channel::Sender<ReloadRequest>,
     /// The Surface Channel, if the window could open one.
     surfaces: Option<SurfaceEndpoint>,
     /// Keeps the surface request loop alive for as long as the window is.
-    _surface_requests: [gpui::Task<()>; 2],
+    _surface_requests: [sprite_ui::Task<()>; 2],
     /// Ordinary shell exits are handled here, where the owning tab is known.
     exit_sender: async_channel::Sender<(TabId, PaneId)>,
-    _exits: gpui::Task<()>,
+    _exits: sprite_ui::Task<()>,
     /// What the title bar currently says, so it is set only when it changes:
     /// the platform call is not free, and render runs every frame.
     window_title: Option<SharedString>,
     wanted_title: SharedString,
-    pane_titles: std::collections::HashMap<gpui::EntityId, PaneTitle>,
+    pane_titles: std::collections::HashMap<sprite_ui::EntityId, PaneTitle>,
     labels: Vec<(TabId, SharedString)>,
     viewport: Size<Pixels>,
     placements: Vec<PanePlacement>,
     dividers: Vec<(DividerPlacement, SharedString)>,
     published: Vec<(PaneId, Placement)>,
-    _bounds: gpui::Subscription,
+    _bounds: sprite_ui::Subscription,
     /// Withdraws a close question when the window stops being the active one.
-    _activation: gpui::Subscription,
+    _activation: sprite_ui::Subscription,
     /// The window's one clock: blink phase and title discovery for every pane.
-    _clock: gpui::Task<()>,
+    _clock: sprite_ui::Task<()>,
     control: ControlState,
     #[cfg(test)]
     control_sender: async_channel::Sender<crate::control::Message>,
-    _control_task: gpui::Task<()>,
+    _control_task: sprite_ui::Task<()>,
 }
 
 struct PaneTitle {
     title: Option<SharedString>,
-    _subscription: gpui::Subscription,
+    _subscription: sprite_ui::Subscription,
 }
 
 enum Mode {
@@ -413,7 +413,7 @@ impl Workspace {
                 *w == width && *h == height && Rc::ptr_eq(old_handle, handle)
             });
             if !unchanged {
-                handle.set_allocated(gpui::size(px(*width), px(*height)), cx);
+                handle.set_allocated(sprite_ui::size(px(*width), px(*height)), cx);
             }
         }
         self.placements = placements;
@@ -468,7 +468,7 @@ fn pane_allocation(
     rect: crate::pane_tree::Rect,
 ) -> Size<Pixels> {
     let (width, height, _) = pane_area(viewport, tabs);
-    gpui::size(
+    sprite_ui::size(
         px((rect.width * width - DIVIDER_PX).max(1.0)),
         px((rect.height * height - DIVIDER_PX).max(1.0)),
     )
@@ -485,7 +485,7 @@ type PanePlacement = (
 );
 
 impl Focusable for Workspace {
-    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _cx: &sprite_ui::App) -> FocusHandle {
         self.focus.clone()
     }
 }
@@ -512,7 +512,7 @@ impl Render for Workspace {
 
         // Built before the outer element so each listener's borrow of `cx`
         // ends here rather than spanning the rest of the chain.
-        let pane_children: Vec<gpui::Div> = self
+        let pane_children: Vec<sprite_ui::Div> = self
             .placements
             .iter()
             .cloned()
@@ -528,8 +528,8 @@ impl Render for Workspace {
                     .overflow_hidden()
                     .bg(rgb(BACKGROUND))
                     .capture_any_mouse_down(cx.listener(
-                        move |workspace, event: &gpui::MouseDownEvent, _window, cx| {
-                            if event.button == gpui::MouseButton::Left {
+                        move |workspace, event: &sprite_ui::MouseDownEvent, _window, cx| {
+                            if event.button == sprite_ui::MouseButton::Left {
                                 workspace.focus_pane(pane, cx);
                             }
                         },
@@ -539,18 +539,18 @@ impl Render for Workspace {
                     .child(
                         handle
                             .view()
-                            .cached(gpui::StyleRefinement::default().size_full()),
+                            .cached(sprite_ui::StyleRefinement::default().size_full()),
                     )
                     .when(!is_focused, |element| {
                         // Parent opacity makes Surface backgrounds reveal the content they cover.
                         // Tint the completed pane so its internal layers stay opaque.
                         element.child(
-                            gpui::canvas(
+                            sprite_ui::canvas(
                                 |_, _, _| (),
                                 |bounds, (), window, _| {
-                                    window.paint_quad(gpui::fill(
+                                    window.paint_quad(sprite_ui::fill(
                                         bounds,
-                                        gpui::Hsla::from(rgb(BACKGROUND)).opacity(0.08),
+                                        sprite_ui::Hsla::from(rgb(BACKGROUND)).opacity(0.08),
                                     ));
                                 },
                             )
@@ -569,7 +569,7 @@ impl Render for Workspace {
         let divider_children = self.divider_elements(strip, cx);
 
         let tab_children = self.tab_elements(cx);
-        let quit_scroll = cx.listener(|workspace, _: &gpui::ScrollWheelEvent, _window, cx| {
+        let quit_scroll = cx.listener(|workspace, _: &sprite_ui::ScrollWheelEvent, _window, cx| {
             if workspace.quit_gesture.visible() {
                 workspace.dismiss_pending_close(cx);
             }
@@ -607,17 +607,17 @@ impl Render for Workspace {
             // withdraws a close question wherever it lands. Capture phase, so a
             // pane or divider that handles the press itself cannot hide it.
             .capture_any_mouse_down(cx.listener(
-                |workspace, _: &gpui::MouseDownEvent, _window, cx| {
+                |workspace, _: &sprite_ui::MouseDownEvent, _window, cx| {
                     workspace.dismiss_pending_close(cx);
                 },
             ))
             .child(
-                gpui::canvas(
+                sprite_ui::canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
                         window.on_mouse_event(
-                            move |event: &gpui::ScrollWheelEvent, phase, window, cx| {
-                                if phase == gpui::DispatchPhase::Capture {
+                            move |event: &sprite_ui::ScrollWheelEvent, phase, window, cx| {
+                                if phase == sprite_ui::DispatchPhase::Capture {
                                     quit_scroll(event, window, cx);
                                 }
                             },
@@ -661,7 +661,7 @@ impl Render for Workspace {
                                 .bg(rgb(0x27272a))
                                 .text_color(rgb(0xf4f4f5))
                                 .text_size(px(22.0))
-                                .font_weight(gpui::FontWeight::BOLD)
+                                .font_weight(sprite_ui::FontWeight::BOLD)
                                 .shadow_lg()
                                 .child(if cfg!(target_os = "macos") {
                                     "Hold ⌘Q or press twice to quit"
