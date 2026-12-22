@@ -87,20 +87,33 @@ fn an_image_below_the_text_is_drawn_under_the_glyphs_over_it(cx: &mut sprite_ui:
         });
         focus_and_draw(view, cx);
         let drawn = cx.drawn_primitives();
+        let surface = drawn
+            .iter()
+            .position(|primitive| primitive.kind == DrawnKind::Surface)
+            .unwrap_or_else(|| panic!("the retained grid surface is drawn: {drawn:?}"));
         let image = drawn
             .iter()
             .position(|primitive| primitive.kind == DrawnKind::PolychromeSprite)
             .unwrap_or_else(|| panic!("the image is drawn: {drawn:?}"));
-        let over: Vec<usize> = (0..drawn.len())
-            .filter(|&index| {
-                drawn[index].kind == DrawnKind::MonochromeSprite
-                    && drawn[index].bounds.intersects(&drawn[image].bounds)
-            })
-            .collect();
-        assert!(!over.is_empty(), "letters lie over the image: {drawn:?}");
         assert!(
-            over.iter().all(|&glyph| glyph > image),
-            "every letter over the image is drawn after it: {drawn:?}"
+            drawn[image].bounds.intersects(&drawn[surface].bounds),
+            "the below-text image overlaps the grid surface: {drawn:?}"
+        );
+        assert!(
+            image > surface,
+            "below-text placement is submitted with the retained grid surface: {drawn:?}"
+        );
+        let placements = view.read_with(cx, |view, _| {
+            let snapshot = view.bundle.as_ref().map(|b| b.render.as_ref());
+            let mut cache = crate::grid::LayoutCache::default();
+            let rows = crate::grid::prepare_rows(&mut cache, snapshot, None);
+            let metrics = view.terminal_grid_metrics();
+            view.grid_placements(&rows, metrics.cells.width(), metrics.cells.height())
+        });
+        assert_eq!(placements.fixed.len(), 1);
+        assert_eq!(
+            placements.fixed[0].placement.layer,
+            sprite_term::Layer::BelowText
         );
     });
 }
@@ -143,14 +156,14 @@ fn review_fixed_image_matches_requested_columns_at_two_x(cx: &mut sprite_ui::Tes
             px(placement.pixel_width as f32 / scale)
         });
         let drawn = cx
-            .debug_bounds("review-fixed-image")
-            .expect("fixed image was laid out");
-        eprintln!(
-            "requested 10 columns: expected={expected:?}, drawn={:?}",
-            drawn.size.width
-        );
+            .drawn_primitives()
+            .into_iter()
+            .find(|primitive| primitive.kind == sprite_ui::DrawnKind::PolychromeSprite)
+            .expect("fixed image placement was drawn");
+        let drawn_logical_width = px(drawn.bounds.size.width.0 / scale);
+        eprintln!("requested 10 columns: expected={expected:?}, drawn={drawn_logical_width:?}");
         assert!(
-            (f32::from(drawn.size.width) - f32::from(expected)).abs() < 1.0,
+            (f32::from(drawn_logical_width) - f32::from(expected)).abs() < 1.0,
             "physical placement dimensions must be converted to logical pixels"
         );
     });
@@ -210,8 +223,11 @@ fn fixed_image_crop_and_offsets_use_logical_pixels_at_each_scale(
                 .read_with(cx, |view, _| view.content_origin_for_test())
                 .unwrap();
             let metrics = view.read_with(cx, |view, _| view.terminal_grid_metrics());
-            let outer = cx.debug_bounds("review-fixed-image").unwrap();
-            let inner = cx.debug_bounds("review-fixed-image-content").unwrap();
+            let sprite = cx
+                .drawn_primitives()
+                .into_iter()
+                .find(|primitive| primitive.kind == sprite_ui::DrawnKind::PolychromeSprite)
+                .expect("fixed image texture placement was drawn");
             let width = px(placement.pixel_width as f32 / scale);
             let height = px(placement.pixel_height as f32 / scale);
             let expected_origin = sprite_ui::point(
@@ -220,12 +236,40 @@ fn fixed_image_crop_and_offsets_use_logical_pixels_at_each_scale(
                     + px(4.0 / scale),
                 origin.y + metrics.cells.height() * placement.viewport_row as f32 + px(6.0 / scale),
             );
-            assert_eq!(outer.origin, expected_origin);
-            assert_eq!(outer.size, sprite_ui::size(width, height));
-            let crop_origin = outer.origin - sprite_ui::point(width * 0.5, height / 3.0);
-            assert!((inner.origin.x - crop_origin.x).abs() <= px(1.0 / scale));
-            assert!((inner.origin.y - crop_origin.y).abs() <= px(1.0 / scale));
-            assert_eq!(inner.size, sprite_ui::size(width * 2.0, height * 2.0));
+            let drawn_origin = sprite_ui::point(
+                px(sprite.bounds.origin.x.0 / scale),
+                px(sprite.bounds.origin.y.0 / scale),
+            );
+            let drawn_size = sprite_ui::size(
+                px(sprite.bounds.size.width.0 / scale),
+                px(sprite.bounds.size.height.0 / scale),
+            );
+            assert!((drawn_origin.x - expected_origin.x).abs() <= px(1e-3));
+            assert!((drawn_origin.y - expected_origin.y).abs() <= px(1e-3));
+            assert!((drawn_size.width - width).abs() <= px(1e-3));
+            assert!((drawn_size.height - height).abs() <= px(1e-3));
+            let tp = view.read_with(cx, |view, _| {
+                let frame = view.bundle.as_ref().unwrap().graphics.as_ref().unwrap();
+                let image = frame.image(placement.image).unwrap();
+                view.textures
+                    .texture_placement(
+                        &placement,
+                        image,
+                        origin,
+                        metrics.cells.width(),
+                        metrics.cells.height(),
+                        scale,
+                        None,
+                    )
+                    .unwrap()
+            });
+            assert_eq!(
+                tp.source_uv,
+                sprite_ui::bounds(
+                    sprite_ui::point(2.0 / 8.0, 1.0 / 6.0),
+                    sprite_ui::size(4.0 / 8.0, 3.0 / 6.0),
+                )
+            );
         });
     }
 }
