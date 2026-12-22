@@ -13,7 +13,13 @@ from pathlib import Path
 VERSION_RE = re.compile(
     r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z"
 )
-WORKSPACE_PACKAGES = ("sprite-app", "sprite-pane", "sprite-term")
+WORKSPACE_PACKAGES = (
+    "sprite-app",
+    "sprite-pane",
+    "sprite-term",
+    "sprite-ui",
+    "sprite-ui-macros",
+)
 
 
 def replace_once(
