@@ -49,7 +49,9 @@ class PrepareReleaseTests(unittest.TestCase):
             (root / "Cargo.lock").write_text(
                 '[[package]]\nname = "sprite-app"\nversion = "0.2.0"\n\n'
                 '[[package]]\nname = "sprite-pane"\nversion = "0.2.0"\n\n'
-                '[[package]]\nname = "sprite-term"\nversion = "0.2.0"\n'
+                '[[package]]\nname = "sprite-term"\nversion = "0.2.0"\n\n'
+                '[[package]]\nname = "sprite-ui"\nversion = "0.2.0"\n\n'
+                '[[package]]\nname = "sprite-ui-macros"\nversion = "0.2.0"\n'
             )
             (root / "packaging").mkdir()
             (root / "packaging" / "PKGBUILD").write_text("pkgver=0.2.0\n")
@@ -66,7 +68,7 @@ class PrepareReleaseTests(unittest.TestCase):
 
             self.assertIn('version = "0.2.1"', (root / "Cargo.toml").read_text())
             self.assertEqual(
-                3,
+                5,
                 (root / "Cargo.lock").read_text().count('version = "0.2.1"'),
             )
             self.assertEqual(
@@ -167,6 +169,12 @@ class PrepareReleaseTests(unittest.TestCase):
                 'name = "sprite-term"\n'
                 'version = "0.2.0"\n\n'
                 '[[package]]\n'
+                'name = "sprite-ui"\n'
+                'version = "0.2.0"\n\n'
+                '[[package]]\n'
+                'name = "sprite-ui-macros"\n'
+                'version = "0.2.0"\n\n'
+                '[[package]]\n'
                 'name = "other-package"\n'
                 'version = "0.2.0"\n'
             )
@@ -184,7 +192,7 @@ class PrepareReleaseTests(unittest.TestCase):
             )
 
             lockfile = (root / "Cargo.lock").read_text()
-            self.assertEqual(3, lockfile.count('version = "0.2.1"'))
+            self.assertEqual(5, lockfile.count('version = "0.2.1"'))
             self.assertIn('name = "other-package"\nversion = "0.2.0"', lockfile)
 
 
@@ -242,8 +250,9 @@ class ReleaseWriteRecoveryTests(unittest.TestCase):
                 import tomllib
                 self.assertEqual(tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['package']['version'], '0.2.3')
                 packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
-                versions = {package["name"]: package["version"] for package in packages if package["name"] in ("sprite-app", "sprite-pane", "sprite-term")}
-                self.assertEqual(versions, {name: "0.2.3" for name in ("sprite-app", "sprite-pane", "sprite-term")})
+                workspace_names = ("sprite-app", "sprite-pane", "sprite-term", "sprite-ui", "sprite-ui-macros")
+                versions = {package["name"]: package["version"] for package in packages if package["name"] in workspace_names}
+                self.assertEqual(versions, {name: "0.2.3" for name in workspace_names})
             self.assertEqual(lock.stat().st_mode & 0o777, 0o444)
 
     def test_late_replacement_failure_restores_bytes_modes_and_cleans_staging(self):
