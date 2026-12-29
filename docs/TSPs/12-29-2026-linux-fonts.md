@@ -48,7 +48,7 @@ PRD: [Run Sprite on Linux with `sprite-ui`](../PRDs/12-29-2026-linux-desktop-bac
 - Consumes: `TextBackend`, `Font`, `FontRun`, `LineLayout` and `RenderGlyphParams` from `crate::platform`; `HandleTable` from `crate::id`.
 - Produces: `sprite_ui::platform::linux::CosmicTextBackend` with `new() -> Self`; `TextBackend::system_monospace_family(&self) -> Option<String>`, `None` by default; `TextSystem::system_monospace_family(&self) -> Option<String>`.
 
-- [ ] **Step 1: Create the branch**
+- [x] **Step 1: Create the branch**
 
 ```sh
 cd /home/hundredbillion/Projects/Sprite
@@ -57,7 +57,7 @@ cd .worktrees/linux-fonts
 git submodule update --init
 ```
 
-- [ ] **Step 2: Add the dependency, the module and the trait method**
+- [x] **Step 2: Add the dependency, the module and the trait method**
 
 `system_monospace_family` has a default, so macOS and the test backends need no change. Linux's fallback list names only `.SystemUIFont`, because `all_font_names` reports every name in that list as installed: with `Menlo` there, Sprite would choose a font that Linux does not have.
 
@@ -164,7 +164,7 @@ mod text;
 pub use text::CosmicTextBackend;
 ```
 
-- [ ] **Step 3: Write the tests**
+- [x] **Step 3: Write the tests**
 
 Create `crates/sprite-ui/src/platform/linux/text.rs` with the tests. They use the bundled Adwaita Sans where possible. Emoji, icon and monospace tests need system fonts; a missing font fails the test and does not skip it.
 
@@ -387,13 +387,13 @@ mod tests {
 }
 ```
 
-- [ ] **Step 4: Run them and see them fail**
+- [x] **Step 4: Run them and see them fail**
 
 Run: `cargo test -p sprite-ui --lib linux::`
 
 Expected: FAIL to compile, `CosmicTextBackend` not found.
 
-- [ ] **Step 5: Write the backend**
+- [x] **Step 5: Write the backend**
 
 Put this above the tests:
 
@@ -960,7 +960,7 @@ fn premultiply(pixel: &[u8; 4]) -> [u8; 4] {
 }
 ```
 
-- [ ] **Step 6: Test and lint side by side**
+- [x] **Step 6: Test and lint side by side**
 
 ```sh
 (CARGO_TARGET_DIR=target/lint cargo clippy -p sprite-ui --all-targets -- -D warnings) & lint=$!
@@ -970,7 +970,7 @@ wait $lint && [ $tests -eq 0 ] && cargo fmt --all --check && echo PASS
 
 Expected: the 11 tests in `platform::linux::text` pass with the rest of the crate, then `PASS`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```sh
 git add Cargo.toml Cargo.lock crates/sprite-ui
@@ -989,7 +989,7 @@ git commit -m "feat(sprite-ui): find, shape and draw fonts on Linux (#192)"
 - Consumes: `TextSystem::system_monospace_family() -> Option<String>` from Task 1.
 - Produces: `chosen_family` keeps its signature. With no configured family it now returns a complaint if only the proportional last resort is available.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Add to `font_catalog_tests`:
 
@@ -1017,13 +1017,13 @@ Add to `font_catalog_tests`:
     }
 ```
 
-- [ ] **Step 2: Run it and see it fail**
+- [x] **Step 2: Run it and see it fail**
 
 Run: `cargo test -p sprite-app --lib a_proportional_last_resort`
 
 Expected: FAIL. The second case returns `monospace`, not `Adwaita Sans`.
 
-- [ ] **Step 3: Make the change**
+- [x] **Step 3: Make the change**
 
 The diff includes the test from step 1.
 
@@ -1120,13 +1120,13 @@ index bd0501b..d6a047a 100644
          cx.set_global(FontDiscoveryProbe {
 ```
 
-- [ ] **Step 4: Test and lint**
+- [x] **Step 4: Test and lint**
 
 Run: `cargo test -p sprite-app --lib terminal_view`, then `cargo clippy --workspace --all-targets -- -D warnings`
 
 Expected: PASS, no warnings.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```sh
 git add crates/sprite-app/src/terminal_view/theme.rs
@@ -1144,7 +1144,7 @@ git commit -m "feat(sprite-app): prefer the system's monospace font (#192)"
 - Consumes: Task 1's dependency and tests.
 - Produces: a CI image and an Arch package with what the backend needs at run time.
 
-- [ ] **Step 1: State the license**
+- [x] **Step 1: State the license**
 
 In `crates/sprite-ui/Cargo.toml`, replace `license.workspace = true` with:
 
@@ -1153,7 +1153,7 @@ In `crates/sprite-ui/Cargo.toml`, replace `license.workspace = true` with:
 license = "(MIT OR Apache-2.0) AND Apache-2.0"
 ```
 
-- [ ] **Step 2: Record the dependency**
+- [x] **Step 2: Record the dependency**
 
 In `DEPENDENCIES.md`, change "Eleven direct external runtime crates: ten exact version requirements" to "Thirteen direct external runtime crates: twelve exact version requirements", and add this before the `png` entry:
 
@@ -1191,7 +1191,7 @@ Sprite implements to try color emoji before fonts with black and white ones.
 **Pin and updates.** Exact pin, equal to the version `cosmic-text` resolves.
 ```
 
-- [ ] **Step 3: Credit GPUI and regenerate the notices**
+- [x] **Step 3: Credit GPUI and regenerate the notices**
 
 In `packaging/third-party-notices.py`, add this before `out.write(f"## Rust packages`:
 
@@ -1208,7 +1208,7 @@ Run: `python3 packaging/third-party-notices.py > THIRD-PARTY-NOTICES.md`, then r
 
 Expected: the new section appears, and `cosmic-text`, `swash`, `skrifa` and `harfrust` are listed. `gpui` and its packages disappear, because v0.10.0 removed them without regenerating the file.
 
-- [ ] **Step 4: Give CI the fonts, and the package Fontconfig**
+- [x] **Step 4: Give CI the fonts, and the package Fontconfig**
 
 In `.github/workflows/ci.yml`, in the Arch job's `pacman` command, add this line after `fontconfig freetype2 openssl alsa-lib`, with a `\` at the end of that line:
 
@@ -1218,19 +1218,21 @@ In `.github/workflows/ci.yml`, in the Arch job's `pacman` command, add this line
 
 In `packaging/PKGBUILD`, add `'fontconfig'` as the first entry of `depends`. It provides `fc-match`.
 
-- [ ] **Step 5: Run every check**
+- [x] **Step 5: Run every check**
 
 ```sh
 (CARGO_TARGET_DIR=target/lint cargo clippy --workspace --all-targets --locked -- -D warnings) & lint=$!
 (python3 scripts/check_sprite_ui_boundary.py &&
   python3 -m unittest scripts.test_ci_policy scripts.test_packaging_automation scripts.test_release_automation scripts.test_sprite_ui_boundary) & scripts=$!
-SPRITE_TEST_WATCHDOG_SECS=20 cargo test --workspace --locked --no-fail-fast; tests=$?
+env -u SPRITE_PANE SPRITE_TEST_WATCHDOG_SECS=20 cargo test --workspace --locked --no-fail-fast; tests=$?
 wait $lint && wait $scripts && [ $tests -eq 0 ] && cargo fmt --all --check && echo PASS
 ```
 
+`SPRITE_PANE` must be unset: inside a Sprite terminal it makes `the_cli_lists_renames_and_types_with_no_access_file` fail, with or without this work.
+
 Expected: `PASS`. If `pty::unix::processes::tests::capture_after_leader_exit_retains_live_ordinary_jobs` alone fails, run it once more by itself and report both results; it has failed on `master` before.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```sh
 git add DEPENDENCIES.md THIRD-PARTY-NOTICES.md crates/sprite-ui/Cargo.toml Cargo.lock .github/workflows/ci.yml packaging
