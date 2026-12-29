@@ -1210,6 +1210,7 @@ impl App {
             });
 
         let params = WindowParams {
+            app_id: options.app_id.clone(),
             bounds,
             titlebar: options.titlebar.clone(),
             kind: options.kind,
