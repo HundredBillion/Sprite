@@ -469,26 +469,32 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 copyright Zed Industries, Inc., https://github.com/zed-industries/zed,
 under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 
-## Rust packages (275)
+## Rust packages (336)
 
 | Package | Version | Licence | Source |
 |---|---|---|---|
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://github.com/oyvindln/adler2 |
 | `aho-corasick` | 1.1.5 | Unlicense OR MIT | https://github.com/BurntSushi/aho-corasick |
+| `allocator-api2` | 0.2.22 | MIT OR Apache-2.0 | https://github.com/zakarumych/allocator-api2 |
+| `android_system_properties` | 0.1.7 | MIT OR Apache-2.0 | https://github.com/nical/android_system_properties |
 | `anyhow` | 1.0.104 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
 | `arrayref` | 0.3.9 | BSD-2-Clause | https://github.com/droundy/arrayref |
 | `arrayvec` | 0.7.8 | MIT OR Apache-2.0 | https://github.com/bluss/arrayvec |
+| `ash` | 0.38.0+1.3.281 | MIT OR Apache-2.0 | https://github.com/ash-rs/ash |
 | `async-channel` | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/async-channel |
 | `async-task` | 4.7.1 | Apache-2.0 OR MIT | https://github.com/smol-rs/async-task |
 | `autocfg` | 1.5.1 | Apache-2.0 OR MIT | https://github.com/cuviper/autocfg |
 | `base64` | 0.22.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
 | `bincode` | 1.3.3 | MIT | https://github.com/servo/bincode |
+| `bit-set` | 0.11.1 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec |
 | `bit-set` | 0.8.0 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-set |
+| `bit-vec` | 0.10.2 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec |
 | `bit-vec` | 0.8.0 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec |
 | `bitflags` | 1.3.2 | MIT/Apache-2.0 | https://github.com/bitflags/bitflags |
 | `bitflags` | 2.13.1 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
 | `block` | 0.1.6 | MIT | http://github.com/SSheldon/rust-block |
 | `block2` | 0.6.2 | MIT | https://github.com/madsmtm/objc2 |
+| `bumpalo` | 3.20.4 | MIT OR Apache-2.0 | https://github.com/fitzgen/bumpalo |
 | `bytemuck` | 1.25.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck |
 | `bytemuck_derive` | 1.12.0 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck |
 | `byteorder` | 1.5.0 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder |
@@ -496,7 +502,9 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `cc` | 1.4.3 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `cfg-if` | 1.0.4 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if |
 | `cfg_aliases` | 0.1.1 | MIT | https://github.com/katharostech/cfg_aliases |
+| `cfg_aliases` | 0.2.2 | MIT | https://github.com/katharostech/cfg_aliases |
 | `cgl` | 0.3.2 | MIT / Apache-2.0 | https://github.com/servo/cgl-rs |
+| `codespan-reporting` | 0.13.1 | Apache-2.0 | https://github.com/brendanzab/codespan |
 | `color_quant` | 1.1.0 | MIT | https://github.com/image-rs/color_quant.git |
 | `concurrent-queue` | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/concurrent-queue |
 | `core-foundation` | 0.10.0 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
@@ -510,12 +518,14 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `cosmic-text` | 0.19.0 | MIT OR Apache-2.0 | https://github.com/pop-os/cosmic-text |
 | `crc32fast` | 1.5.0 | MIT OR Apache-2.0 | https://github.com/srijs/rust-crc32fast |
 | `crossbeam-utils` | 0.8.22 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam |
+| `crunchy` | 0.2.4 | MIT | https://github.com/eira-fransham/crunchy |
 | `cssparser` | 0.35.0 | MPL-2.0 | https://github.com/servo/rust-cssparser |
 | `cssparser-macros` | 0.6.1 | MPL-2.0 | https://github.com/servo/rust-cssparser |
 | `data-url` | 0.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
 | `derive_more` | 2.1.1 | MIT | https://github.com/JelteF/derive_more |
 | `derive_more-impl` | 2.1.1 | MIT | https://github.com/JelteF/derive_more |
 | `dispatch2` | 0.3.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| `document-features` | 0.2.12 | MIT OR Apache-2.0 | https://github.com/slint-ui/document-features |
 | `downcast-rs` | 1.2.1 | MIT/Apache-2.0 | https://github.com/marcianx/downcast-rs |
 | `dtoa` | 1.0.11 | MIT OR Apache-2.0 | https://github.com/dtolnay/dtoa |
 | `dtoa-short` | 0.3.5 | MPL-2.0 | https://github.com/upsuper/dtoa-short |
@@ -543,10 +553,15 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `foreign-types-shared` | 0.3.1 | MIT/Apache-2.0 | https://github.com/sfackler/foreign-types |
 | `futf` | 0.1.5 | MIT / Apache-2.0 | https://github.com/servo/futf |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
+| `futures-task` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
+| `futures-util` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
 | `fxhash` | 0.2.1 | Apache-2.0/MIT | https://github.com/cbreeden/fxhash |
 | `gif` | 0.14.2 | MIT OR Apache-2.0 | https://github.com/image-rs/image-gif |
+| `gpu-allocator` | 0.28.0 | MIT OR Apache-2.0 | https://github.com/Traverse-Research/gpu-allocator |
 | `grid` | 0.18.0 | MIT | https://github.com/becheran/grid |
+| `half` | 2.7.1 | MIT OR Apache-2.0 | https://github.com/VoidStarKat/half-rs |
 | `harfrust` | 0.5.2 | MIT | https://github.com/harfbuzz/harfrust |
+| `hashbrown` | 0.16.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | `hashbrown` | 0.17.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | `html5ever` | 0.35.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | `image` | 0.25.10 | MIT OR Apache-2.0 | https://github.com/image-rs/image |
@@ -556,6 +571,7 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `int-enum` | 1.2.0 | MIT OR Apache-2.0 | https://github.com/Juici/int-enum-rs |
 | `io-surface` | 0.16.1 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | `itoa` | 1.0.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
+| `js-sys` | 0.3.108 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
 | `kurbo` | 0.11.3 | Apache-2.0 OR MIT | https://github.com/linebender/kurbo |
 | `lazy_static` | 1.5.0 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs |
 | `leak` | 0.1.2 | Apache-2.0 OR MIT | https://github.com/jmesmon/leak.git |
@@ -563,11 +579,15 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `libc` | 0.2.189 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
 | `libghostty-vt` | 0.2.1 | MIT OR Apache-2.0 | https://github.com/uzaaft/libghostty-rs |
 | `libghostty-vt-sys` | 0.2.1 | MIT OR Apache-2.0 | https://github.com/uzaaft/libghostty-rs |
+| `libloading` | 0.8.9 | ISC | https://github.com/nagisa/rust_libloading/ |
 | `libm` | 0.2.16 | MIT | https://github.com/rust-lang/compiler-builtins |
 | `linebender_resource_handle` | 0.1.1 | Apache-2.0 OR MIT | https://github.com/linebender/raw_resource_handle |
+| `litrs` | 1.1.0 | MIT OR Apache-2.0 | https://github.com/LukasKalbertodt/litrs |
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | `log` | 0.4.33 | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
 | `mac` | 0.1.1 | MIT/Apache-2.0 | https://github.com/reem/rust-mac.git |
+| `macro_rules_attribute` | 0.2.3 | Apache-2.0 OR MIT OR Zlib | https://github.com/danielhenrymantilla/macro_rules_attribute-rs |
+| `macro_rules_attribute-proc_macro` | 0.2.3 | Apache-2.0 OR MIT OR Zlib | https://github.com/danielhenrymantilla/macro_rules_attribute-rs |
 | `markup5ever` | 0.35.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | `match_token` | 0.35.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | `matchers` | 0.2.0 | MIT | https://github.com/hawkw/matchers |
@@ -575,6 +595,8 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `memmap2` | 0.9.11 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/memmap2-rs |
 | `miniz_oxide` | 0.8.9 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
 | `moxcms` | 0.8.1 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/moxcms.git |
+| `naga` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| `naga-types` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
 | `new_debug_unreachable` | 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable |
 | `nix` | 0.28.0 | MIT | https://github.com/nix-rust/nix |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 | https://github.com/rust-num/num-traits |
@@ -586,9 +608,11 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `objc2-metal` | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | `objc2-quartz-core` | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell |
+| `ordered-float` | 5.5.1 | MIT | https://github.com/reem/rust-ordered-float |
 | `parking` | 2.2.1 | Apache-2.0 OR MIT | https://github.com/smol-rs/parking |
 | `parking_lot` | 0.12.5 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
+| `pastey` | 0.2.4 | MIT OR Apache-2.0 | https://github.com/as1100k/pastey |
 | `phf` | 0.11.3 | MIT | https://github.com/rust-phf/rust-phf |
 | `phf_codegen` | 0.11.3 | MIT | https://github.com/rust-phf/rust-phf |
 | `phf_generator` | 0.11.3 | MIT | https://github.com/rust-phf/rust-phf |
@@ -598,10 +622,14 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | `png` | 0.17.16 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | `png` | 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
+| `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
+| `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic-util |
 | `portable-pty` | 0.9.0 | MIT | https://github.com/wezterm/wezterm |
 | `precomputed-hash` | 0.1.1 | MIT | https://github.com/emilio/precomputed-hash |
+| `presser` | 0.3.1 | MIT OR Apache-2.0 | https://github.com/EmbarkStudios/presser |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 |
 | `proc-macro2-diagnostics` | 0.10.1 | MIT/Apache-2.0 | https://github.com/SergioBenitez/proc-macro2-diagnostics |
+| `profiling` | 1.0.18 | MIT OR Apache-2.0 | https://github.com/aclysma/profiling |
 | `pulldown-cmark` | 0.13.0 | MIT | https://github.com/raphlinus/pulldown-cmark |
 | `pxfm` | 0.1.30 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/pxfm |
 | `quick-error` | 2.0.1 | MIT/Apache-2.0 | http://github.com/tailhook/quick-error |
@@ -609,16 +637,21 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `rand` | 0.8.7 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | `rand_core` | 0.6.4 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | `rangemap` | 1.10.0 | MIT/Apache-2.0 | https://github.com/jeffparsons/rangemap |
+| `raw-window-handle` | 0.6.2 | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/raw-window-handle |
+| `raw-window-metal` | 1.1.0 | MIT OR Apache-2.0 | https://github.com/rust-windowing/raw-window-metal |
 | `read-fonts` | 0.37.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | `read-fonts` | 0.47.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | `redox_syscall` | 0.5.18 | MIT | https://gitlab.redox-os.org/redox-os/syscall |
 | `regex-automata` | 0.4.18 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-syntax` | 0.8.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
+| `renderdoc-sys` | 1.1.0 | MIT OR Apache-2.0 | https://github.com/ebkalderon/renderdoc-rs |
 | `resvg` | 0.45.1 | Apache-2.0 OR MIT | https://github.com/linebender/resvg |
 | `rgb` | 0.8.53 | MIT | https://github.com/kornelski/rust-rgb |
 | `roxmltree` | 0.20.0 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/roxmltree |
+| `rustc-hash` | 1.1.0 | Apache-2.0/MIT | https://github.com/rust-lang-nursery/rustc-hash |
 | `rustc-hash` | 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
 | `rustc_version` | 0.4.1 | MIT OR Apache-2.0 | https://github.com/djc/rustc-version-rs |
+| `rustversion` | 1.0.23 | MIT OR Apache-2.0 | https://github.com/dtolnay/rustversion |
 | `rustybuzz` | 0.20.1 | MIT | https://github.com/harfbuzz/rustybuzz |
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 | https://github.com/dtolnay/ryu |
 | `same-file` | 1.0.6 | Unlicense/MIT | https://github.com/BurntSushi/same-file |
@@ -645,13 +678,16 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `siphasher` | 1.0.3 | MIT/Apache-2.0 | https://github.com/jedisct1/rust-siphash |
 | `skrifa` | 0.40.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | `skrifa` | 0.50.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
+| `slab` | 0.4.12 | MIT | https://github.com/tokio-rs/slab |
 | `slotmap` | 1.1.1 | Zlib | https://github.com/orlp/slotmap |
 | `smallvec` | 1.15.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-smallvec |
 | `smol_str` | 0.3.7 | MIT OR Apache-2.0 | https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str |
+| `spirv` | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | https://github.com/gfx-rs/rspirv |
 | `sprite-pane` | 0.10.1 | MIT OR Apache-2.0 |  |
 | `sprite-ui` | 0.10.1 | (MIT OR Apache-2.0) AND Apache-2.0 |  |
 | `sprite-ui-macros` | 0.10.1 | MIT OR Apache-2.0 |  |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/stable_deref_trait |
+| `static_assertions` | 1.1.0 | MIT OR Apache-2.0 | https://github.com/nvzqz/static-assertions-rs |
 | `strict-num` | 0.1.1 | MIT | https://github.com/RazrFalcon/strict-num |
 | `string_cache` | 0.8.9 | MIT OR Apache-2.0 | https://github.com/servo/string-cache |
 | `string_cache_codegen` | 0.5.4 | MIT OR Apache-2.0 | https://github.com/servo/string-cache |
@@ -674,6 +710,7 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `tiny-skia-path` | 0.11.4 | BSD-3-Clause | https://github.com/RazrFalcon/tiny-skia/tree/master/path |
 | `tinyvec` | 1.12.0 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/tinyvec |
 | `tinyvec_macros` | 0.1.1 | MIT OR Apache-2.0 OR Zlib | https://github.com/Soveu/tinyvec_macros |
+| `tokio` | 1.55.1 | MIT | https://github.com/tokio-rs/tokio |
 | `toml` | 0.8.23 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml` | 1.1.4+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml_datetime` | 0.6.11 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
@@ -705,27 +742,49 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `vswhom` | 0.1.0 | MIT | https://github.com/nabijaczleweli/vswhom.rs |
 | `vswhom-sys` | 0.1.3 | MIT | https://github.com/nabijaczleweli/vswhom-sys.rs |
 | `walkdir` | 2.5.0 | Unlicense/MIT | https://github.com/BurntSushi/walkdir |
+| `wasm-bindgen` | 0.2.131 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen |
+| `wasm-bindgen-futures` | 0.4.81 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures |
+| `wasm-bindgen-macro` | 0.2.131 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro |
+| `wasm-bindgen-macro-support` | 0.2.131 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support |
+| `wasm-bindgen-shared` | 0.2.131 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared |
+| `web-sys` | 0.3.108 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys |
 | `web_atoms` | 0.1.3 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | `weezl` | 0.1.12 | MIT OR Apache-2.0 | https://github.com/image-rs/weezl |
+| `wgpu` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| `wgpu-core` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| `wgpu-core-deps-linux-android-bsd` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| `wgpu-core-deps-windows` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| `wgpu-hal` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| `wgpu-naga-bridge` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| `wgpu-sync` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| `wgpu-types` | 31.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
 | `winapi` | 0.3.9 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs |
 | `winapi-i686-pc-windows-gnu` | 0.4.0 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs |
 | `winapi-util` | 0.1.11 | Unlicense OR MIT | https://github.com/BurntSushi/winapi-util |
 | `winapi-x86_64-pc-windows-gnu` | 0.4.0 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs |
 | `windows` | 0.61.3 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows` | 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-collections` | 0.2.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-collections` | 0.3.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-core` | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-core` | 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-future` | 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-future` | 0.3.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-implement` | 0.60.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-interface` | 0.59.3 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-link` | 0.1.3 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-numerics` | 0.2.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-numerics` | 0.3.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-result` | 0.3.4 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-result` | 0.4.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-strings` | 0.4.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-strings` | 0.5.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-sys` | 0.59.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-targets` | 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-threading` | 0.1.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-threading` | 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows_aarch64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows_aarch64_msvc` | 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows_i686_gnu` | 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
@@ -743,6 +802,8 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `yoke` | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `yoke-derive` | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `zeno` | 0.3.3 | Apache-2.0 OR MIT | https://github.com/dfrg/zeno |
+| `zerocopy` | 0.8.56 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy |
+| `zerocopy-derive` | 0.8.56 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy |
 | `zerofrom` | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `zerofrom-derive` | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `zmij` | 1.0.23 | MIT | https://github.com/dtolnay/zmij |

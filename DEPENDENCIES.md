@@ -21,7 +21,7 @@ the dependency removes from Sprite.
 
 ## Current direct dependencies
 
-Thirteen direct external runtime crates: twelve exact version requirements and
+Fourteen direct external runtime crates: thirteen exact version requirements and
 `resvg` with a compatible `0.45.1` requirement. All resolved versions are locked
 in `Cargo.lock`. Test-only dependencies `flate2 =1.1.9` (`sprite-term`) and
 `proptest =1.10.0` (`sprite-app`) are separate from the runtime count.
@@ -187,6 +187,23 @@ Sprite implements to try color emoji before fonts with black and white ones.
 <https://github.com/unicode-rs/unicode-script>.
 
 **Pin and updates.** Exact pin, equal to the version `cosmic-text` resolves.
+
+### `wgpu` `=31.0.1` (Linux only)
+
+**Capability.** Drawing on Linux: `sprite-ui`'s renderer reaches Vulkan through
+it. macOS uses Metal directly.
+
+**Why not std.** The standard library has no GPU access. Calling Vulkan directly
+would leave Sprite to own its memory, synchronization and validation code.
+
+**Features.** Defaults off; `std`, `vulkan` and `wgsl` (the shader language) are
+enabled. OpenGL, which it could fall back to, is off.
+
+**License and source.** MIT OR Apache-2.0.
+<https://github.com/gfx-rs/wgpu>.
+
+**Pin and updates.** Exact pin. Major versions change the API often. Updates need
+the `gpu::wgpu` tests on a real GPU and on Mesa's software driver.
 
 ### `png` `=0.18.1`
 

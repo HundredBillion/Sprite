@@ -73,9 +73,10 @@ Linux needs:
   field. Without it, compositor rules that match the class `sprite` stop
   working. `WindowParams` gains `app_id`; macOS ignores it.
 - **Lost GPU.** `GpuBackend` has no way to report that the device was lost, or
-  that atlas tiles and textures it held are gone. It gains one, and `Window`
-  responds by clearing its glyph and texture caches and drawing everything
-  again. Metal never reports a loss.
+  that atlas tiles and textures it held are gone. It gains one. `Window`
+  responds by uploading its cached glyphs again to the same atlas positions,
+  because terminal grids remember those, and by clearing its image cache and
+  drawing again. Metal never reports a loss.
 
 | Unit | Location in `sprite-ui/src` | Implements | Depends on |
 | --- | --- | --- | --- |
