@@ -1215,7 +1215,7 @@ mod tests {
                 let connection = SurfaceConnection::new(&stream).unwrap();
                 let writer = connection.writer();
                 assert!(connection.establish(SurfaceId(1)));
-                drop(peer);
+                close(peer);
                 let _ = connection.send("{}");
                 assert!(writer.finished_within(WRITE_TIMEOUT * 10));
             });
@@ -1309,13 +1309,20 @@ mod tests {
         assert!(warning.contains("surface=5"), "{warning}");
     }
 
+    /// Closes `peer` even if a program another test is starting still holds a
+    /// copy of it.
+    fn close(peer: LocalStream) {
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(peer);
+    }
+
     #[test]
     fn a_failed_write_leaves_later_batches_unconsumed() {
         let (stream, peer) = LocalStream::pair().unwrap();
         let connection = SurfaceConnection::new(&stream).unwrap();
         let writer = connection.writer();
         assert!(connection.establish(SurfaceId(1)));
-        drop(peer);
+        close(peer);
         // Whether the writer meets the closed peer on `opened` or on this
         // line, its write fails and the connection dies.
         let _ = connection.send("{}");
@@ -1629,7 +1636,7 @@ mod tests {
         let writer = connection.writer();
         assert!(connection.establish(SurfaceId(1)));
         assert!(connection.send_batch(["one", "two"]));
-        drop(peer);
+        close(peer);
         let _ = connection.send_batch(["gone"]);
         assert!(writer.finished_within(WRITE_TIMEOUT * 10));
         assert!(connection.is_dead());
