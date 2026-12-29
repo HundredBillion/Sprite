@@ -259,15 +259,8 @@ impl Render for TerminalView {
         #[cfg(test)]
         self.painted_tiles.borrow_mut().clear();
         let placements = self.grid_placements(&rows, cell_width, cell_height);
-        let (grid, _) = GridPaint::prepare(
-            snapshot,
-            rows,
-            &metrics,
-            false,
-            &self.shape_cache,
-            &self.row_paints,
-        );
-        let grid = grid.with_placements(placements);
+        let grid = GridPaint::prepare(snapshot, rows, &metrics, &self.row_paints)
+            .with_placements(placements);
 
         // With nothing hosted, the frame must cost what it cost before
         // Surfaces existed: no registry clone, no layer construction.

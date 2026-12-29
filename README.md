@@ -74,7 +74,7 @@ git checkout v0.9.1
 (cd packaging && makepkg -si)
 ```
 
-Don't install `sprite-0.10.1-1-x86_64.pkg.tar.zst`, which the current recipe
+Don't install `sprite-0.10.2-1-x86_64.pkg.tar.zst`, which the current recipe
 builds: it installs, but no window opens.
 
 On **macOS**, fetch the build dependencies and install the app with:

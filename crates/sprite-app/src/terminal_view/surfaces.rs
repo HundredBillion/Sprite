@@ -128,8 +128,6 @@ pub(super) enum Body {
         /// element root's box does. A grid root refuses `style` and `border`,
         /// so those never arrive here.
         root: Element,
-        /// The grid's shaped glyphs, kept between frames as the terminal's are.
-        shapes: std::rc::Rc<std::cell::RefCell<crate::grid_paint::ShapeCache>>,
     },
     /// The renderer replaces this model later without changing the wire mutation seam.
     List {
@@ -230,7 +228,6 @@ impl Body {
                 minimap: Default::default(),
                 markdown: Default::default(),
                 root,
-                shapes: Default::default(),
             },
             Element::VirtualList { config } => {
                 let config = config.as_ref().clone();
@@ -1456,6 +1453,7 @@ impl TerminalView {
         cx.notify();
     }
 
+    #[cfg_attr(not(feature = "native-markdown"), allow(dead_code))]
     pub(super) fn native_markdown_focus(
         &mut self,
         id: SurfaceId,
@@ -1483,6 +1481,7 @@ impl TerminalView {
         window.focus(&surface.focus);
     }
 
+    #[cfg_attr(not(feature = "native-markdown"), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn native_markdown_action(
         &mut self,
@@ -1987,7 +1986,7 @@ impl TerminalView {
         let footer = self.surfaces.fill.as_mut().and_then(|surface| {
             let id = surface.id;
             let previous = surface.drawn_row_height(metrics.cells.natural_height());
-            let Body::Grid { grid, shapes, .. } = &mut surface.body else {
+            let Body::Grid { grid, .. } = &mut surface.body else {
                 return None;
             };
             // The footer covers a row of the fill's grid, so it is placed
@@ -2046,7 +2045,6 @@ impl TerminalView {
                         &mut footer.grid,
                         highlights,
                         metrics,
-                        shapes,
                     ))
                     .children(follow)
                     .on_mouse_down(
@@ -2175,7 +2173,6 @@ impl TerminalView {
             }
             Body::Grid {
                 grid,
-                shapes,
                 tabs,
                 minimap,
                 markdown,
@@ -2227,7 +2224,7 @@ impl TerminalView {
                     minimap.cancel();
                     None
                 };
-                let cells = crate::surface::render::render_grid(grid, highlights, metrics, shapes);
+                let cells = crate::surface::render::render_grid(grid, highlights, metrics);
                 let labels: Vec<_> = grid
                     .ui_labels()
                     .map(|(row, label)| {
@@ -2840,6 +2837,7 @@ mod tests {
         assert!(list.upgrade().is_none());
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn legacy_svg_cache_follows_description_update_and_surface_close(
         cx: &mut sprite_ui::TestAppContext,
@@ -2901,6 +2899,7 @@ mod tests {
         drop(host);
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn an_update_keeps_the_decode_of_an_unchanged_svg_and_decodes_a_changed_one_once(
         cx: &mut sprite_ui::TestAppContext,
@@ -3004,6 +3003,7 @@ mod tests {
         drop(host);
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn an_svg_is_decoded_off_the_ui_thread_and_its_view_told_when_it_is_ready(
         cx: &mut sprite_ui::TestAppContext,
@@ -3139,6 +3139,7 @@ mod tests {
 
     /// Builds the fill Surface's elements as a frame does, starts the
     /// decodes that frame asked for, and lets them all finish.
+    #[cfg(feature = "svg-surfaces")]
     fn settle_fill_images(
         host: &Entity<TerminalView>,
         cx: &mut sprite_ui::VisualTestContext,
@@ -3158,6 +3159,7 @@ mod tests {
 
     /// The picture the fill Surface's cache holds for `svg`, once its decode
     /// is ready.
+    #[cfg(feature = "svg-surfaces")]
     fn fill_image(
         view: &TerminalView,
         svg: &str,
@@ -6535,6 +6537,7 @@ mod tests {
             }
         }
     }
+    #[cfg(feature = "native-markdown")]
     #[sprite_ui::test]
     fn native_markdown_hides_source_when_focus_moves_between_panes(
         cx: &mut sprite_ui::TestAppContext,
@@ -6637,6 +6640,7 @@ mod tests {
         sprite_ui::ink_test_glyphs(false);
     }
 
+    #[cfg(feature = "native-markdown")]
     #[sprite_ui::test]
     fn native_markdown_toolbar_pointer_copy_links_and_source_transition(
         cx: &mut sprite_ui::TestAppContext,
@@ -7016,6 +7020,7 @@ mod tests {
             assert_eq!(markdown.offset(1001, 2).unwrap().y, px(0.0));
         });
     }
+    #[cfg(feature = "native-markdown")]
     #[sprite_ui::test]
     fn native_markdown_linked_images_decode_urls_stay_inside_table_cells_and_open_links(
         cx: &mut sprite_ui::TestAppContext,
@@ -7121,6 +7126,7 @@ mod tests {
             assert!(!emitted.iter().any(|e| e["type"] == "mouse"));
         }
     }
+    #[cfg(feature = "native-markdown")]
     #[sprite_ui::test]
     fn native_markdown_front_matter_wraps_values_in_contiguous_table_rows(
         cx: &mut sprite_ui::TestAppContext,
@@ -7183,6 +7189,7 @@ mod tests {
         assert_eq!(description.size.height, value.size.height);
         assert!(value.size.height > name.size.height * 2.0);
     }
+    #[cfg(feature = "native-markdown")]
     #[sprite_ui::test]
     fn native_markdown_reading_layout_centers_wraps_lists_and_scrolls_tables(
         cx: &mut sprite_ui::TestAppContext,
@@ -7272,6 +7279,7 @@ mod tests {
             }
         }
     }
+    #[cfg(feature = "native-markdown")]
     #[sprite_ui::test]
     fn native_markdown_duplicate_heading_link_scrolls_past_a_grouped_table(
         cx: &mut sprite_ui::TestAppContext,

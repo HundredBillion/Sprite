@@ -71,6 +71,8 @@ pub struct WindowArgs {
     /// later `sprite config reload` re-reads *this* file rather than quietly
     /// switching to the one discovery would have found.
     pub config: Option<PathBuf>,
+    /// Start with compact memory budgets (`profile = "compact"`).
+    pub low_memory: bool,
 }
 
 /// Why a command line could not be acted on.
@@ -89,6 +91,7 @@ sprite — a terminal
     sprite                       open a window
     sprite -e <program> [args]   open a window running <program>
     sprite --config <path>       open a window reading settings from <path>
+    sprite --low-memory          open a window with compact memory budgets
     sprite panes <command>       list/read/watch/create/rename/move/focus/resize/close/input
     sprite config reload         re-read the configuration file in a window
     sprite config print          print the settings that are actually in effect
@@ -139,10 +142,10 @@ where
     match text(&first).as_deref() {
         Some("--help" | "-h") => Ok(Invocation::Help),
         Some("--version" | "-V") => Ok(Invocation::Version),
-        Some("-e" | "--config") => {
-            // Both open a window, and `--config` may precede `-e`, so window
-            // options are read by one loop rather than by matching on the first
-            // word alone.
+        Some("-e" | "--config" | "--low-memory") => {
+            // All open a window, and `--config` / `--low-memory` may precede
+            // `-e`, so window options are read by one loop rather than by
+            // matching on the first word alone.
             let mut rest = vec![first];
             rest.extend(arguments);
             window(rest).map(Invocation::Window)
@@ -222,6 +225,9 @@ fn window(arguments: Vec<OsString>) -> Result<WindowArgs, UsageError> {
                     return Err(UsageError("--config needs a path".to_owned()));
                 }
                 parsed.config = Some(PathBuf::from(path));
+            }
+            "--low-memory" => {
+                parsed.low_memory = true;
             }
             "-e" => {
                 let command: Vec<OsString> = arguments.collect();
@@ -403,6 +409,7 @@ mod tests {
             Invocation::Window(WindowArgs {
                 command: None,
                 config: Some(PathBuf::from("/tmp/other.toml")),
+                low_memory: false,
             })
         );
         // Both, and in this order: `-e` swallows the rest of the line, so
@@ -412,9 +419,54 @@ mod tests {
             Invocation::Window(WindowArgs {
                 command: Some(vec![OsString::from("cat")]),
                 config: Some(PathBuf::from("/tmp/other.toml")),
+                low_memory: false,
             })
         );
         assert_eq!(rejected(&["--config"]), "--config needs a path");
+    }
+
+    #[test]
+    fn low_memory_flag_is_parsed_for_window_invocations() {
+        assert_eq!(
+            parsed(&["--low-memory"]),
+            Invocation::Window(WindowArgs {
+                command: None,
+                config: None,
+                low_memory: true,
+            })
+        );
+        assert_eq!(
+            parsed(&[
+                "--low-memory",
+                "--config",
+                "/tmp/compact.toml",
+                "-e",
+                "sh",
+                "--low-memory"
+            ]),
+            Invocation::Window(WindowArgs {
+                command: Some(vec![OsString::from("sh"), OsString::from("--low-memory")]),
+                config: Some(PathBuf::from("/tmp/compact.toml")),
+                low_memory: true,
+            })
+        );
+        assert_eq!(
+            parsed(&["--config", "/tmp/compact.toml", "--low-memory"]),
+            Invocation::Window(WindowArgs {
+                command: None,
+                config: Some(PathBuf::from("/tmp/compact.toml")),
+                low_memory: true,
+            })
+        );
+        assert_eq!(
+            parsed(&["-e", "echo", "--low-memory"]),
+            Invocation::Window(WindowArgs {
+                command: Some(vec![OsString::from("echo"), OsString::from("--low-memory")]),
+                config: None,
+                low_memory: false,
+            })
+        );
+        assert!(USAGE.contains("--low-memory"));
     }
 
     #[test]
@@ -490,6 +542,7 @@ mod tests {
             Invocation::Window(WindowArgs {
                 command: Some(vec![OsString::from("cat"), OsString::from("big-file")]),
                 config: None,
+                low_memory: false,
             })
         );
         assert_eq!(rejected(&["-e"]), "-e needs a program to run");
@@ -508,6 +561,7 @@ mod tests {
                         .collect()
                 ),
                 config: None,
+                low_memory: false,
             })
         );
     }
