@@ -243,6 +243,13 @@ impl InputQueue {
         wake.notify_all();
     }
 
+    // Include the chunk blocked in write_all in the budget. Close may
+    // have already cleared the counter while the writer was asleep.
+    fn written(&self, bytes: usize) {
+        let mut state = crate::locked::locked(&self.inner.0);
+        state.waiting = state.waiting.saturating_sub(bytes);
+    }
+
     fn next_chunk(&self) -> Option<Vec<u8>> {
         let (lock, wake) = &*self.inner;
         let mut state = crate::locked::locked(lock);
@@ -251,7 +258,6 @@ impl InputQueue {
                 return None;
             }
             if let Some(chunk) = state.backlog.pop_front() {
-                state.waiting = state.waiting.saturating_sub(chunk.len());
                 return Some(chunk);
             }
             state = match wake.wait(state) {
@@ -431,6 +437,7 @@ fn run_writer(mut writer: Box<dyn Write + Send>, input: &InputQueue, permits: &P
             }
             break;
         }
+        input.written(chunk.len());
         writer.flush().ok();
     }
 }
@@ -454,4 +461,20 @@ pub(crate) fn spawner_name() -> Option<String> {
 /// Uses the child's PID as the initial process-group identifier on Windows.
 pub(crate) fn process_group_of(pid: u32) -> Option<i32> {
     i32::try_from(pid).ok()
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    #[test]
+    fn blocked_write_stays_charged() {
+        let input = InputQueue::new();
+        input.write(vec![0; INPUT_BACKLOG_BYTES]).unwrap();
+        let chunk = input.next_chunk().unwrap();
+        assert!(input.write(vec![1]).is_err());
+        input.written(chunk.len());
+        input.write(vec![1]).unwrap();
+        input.close();
+        input.written(1);
+    }
 }

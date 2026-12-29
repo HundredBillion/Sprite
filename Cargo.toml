@@ -276,3 +276,13 @@ opt-level = "s"
 
 [profile.release.package.rustybuzz]
 opt-level = "s"
+
+# Retain diagnostics and filters while minimizing their linked code.
+[profile.release.package.tracing]
+opt-level = "z"
+
+[profile.release.package.tracing-core]
+opt-level = "z"
+
+[profile.release.package.tracing-subscriber]
+opt-level = "z"

@@ -281,12 +281,20 @@ fn register_pwd(
 }
 
 struct Pending {
+    selection_only: bool,
     generation: u64,
     dirty: bool,
 }
 
 impl Pending {
+    fn selection_changed(&mut self) {
+        self.selection_only |= !self.dirty;
+        self.generation += 1;
+        self.dirty = true;
+    }
+
     fn mutated(&mut self) {
+        self.selection_only = false;
         self.generation += 1;
         self.dirty = true;
     }
@@ -410,6 +418,7 @@ pub(crate) fn run(
         clipboard_pending,
         notices,
         pending: Pending {
+            selection_only: false,
             generation: 0,
             dirty: true,
         },
@@ -739,7 +748,7 @@ impl Session {
                         // `Select`s name, as a selection without a press does.
                         Err(error) => emit(events, TerminalEvent::Error(error))?,
                     }
-                    pending.mutated();
+                    pending.selection_changed();
                 }
                 TerminalCommand::Select {
                     anchor,
@@ -757,7 +766,7 @@ impl Session {
                         // and the selection was cleared rather than moved.
                         Ok(installed) => {
                             *has_selection = installed;
-                            pending.mutated();
+                            pending.selection_changed();
                         }
                         // A selection that cannot be resolved is reported, but
                         // it does not end the session: the next gesture may
@@ -776,7 +785,7 @@ impl Session {
                     {
                         emit(events, TerminalEvent::Error(error))?;
                     }
-                    pending.mutated();
+                    pending.selection_changed();
                 }
                 TerminalCommand::CopySelection => {
                     let event = match selection_text(terminal) {
@@ -849,15 +858,20 @@ impl Session {
                     position,
                     request_id,
                 } => {
-                    let resolved = resolve_hyperlink(terminal, position);
+                    let frame = if pending.dirty {
+                        None
+                    } else {
+                        projector.current_render(pending.generation)
+                    };
+                    let resolved = resolve_hyperlink(terminal, position, frame);
                     emit(
                         events,
                         TerminalEvent::Hyperlink {
                             position,
                             request_id,
                             generation: pending.generation,
-                            uri: resolved.as_ref().map(|link| link.uri.clone()),
-                            span: resolved.map(|link| link.span),
+                            span: resolved.as_ref().map(|link| link.span),
+                            uri: resolved.map(|link| link.uri),
                         },
                     )?;
                 }
@@ -972,9 +986,11 @@ impl Session {
                     self.pending.generation,
                     self.size,
                     self.has_selection,
+                    self.pending.selection_only,
                     &self.owned.terminal,
                 )
             };
+            self.pending.selection_only = false;
             self.pending.dirty = match capture {
                 Ok(bundle) => self.snapshots.try_send(Arc::new(bundle)).is_err(),
                 Err(error) => {
@@ -1036,6 +1052,7 @@ impl Session {
                     self.pending.generation,
                     self.size,
                     self.has_selection,
+                    self.pending.selection_only,
                     &self.owned.terminal,
                 )
             }
@@ -1205,3 +1222,23 @@ thread_local! {
 
 #[cfg(test)]
 mod cadence_tests;
+
+#[cfg(test)]
+mod pending_tests {
+    use super::Pending;
+    #[test]
+    fn output_and_selection_in_either_order_require_content_refresh() {
+        let mut pending = Pending {
+            dirty: false,
+            generation: 0,
+            selection_only: false,
+        };
+        pending.selection_changed();
+        pending.selection_changed();
+        assert!(pending.selection_only);
+        pending.mutated();
+        assert!(!pending.selection_only);
+        pending.selection_changed();
+        assert!(!pending.selection_only);
+    }
+}
