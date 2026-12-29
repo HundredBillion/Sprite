@@ -4504,6 +4504,7 @@ Task 2's diff leaves `DEV_W`, `DEV_H` and `SCALE` unused on Windows, which lint 
 ## Not in this step
 
 - Nothing uses `WgpuGpu` in the running application until PRD step 4. The limits on processor use, memory, drawing time and binary size are measured after that.
+- `WgpuGpu` always uses 1024-pixel atlas pages and the default GPU memory budget. v0.10.2 added `atlas_page_size` and `vram_budget_bytes` to `WindowParams` for the compact preset, so PRD step 4 must pass both to `WgpuGpu`, as `MetalGpu::new_for_layer_with_limits` does.
 - The window step must request another frame when one is skipped (`FrameStats::shown` is `false`), and must notice a GPU lost while Sprite is idle. Until something draws, neither is repaired.
 - Text may look lighter or heavier than in v0.9.1, whose Linux renderer may have blended it differently. This follows macOS. The two are compared side by side in the window step.
 - macOS is checked by CI once the branch is pushed. Task 2 changes a macOS test that cannot be compiled on Linux.
