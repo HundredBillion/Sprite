@@ -103,6 +103,13 @@ def main():
         out.write("\n".join(line.rstrip() for line in (assets / filename).read_text().splitlines()))
         out.write("\n```\n\n")
 
+    out.write("## Code adapted from GPUI\n\n")
+    out.write(
+        "`crates/sprite-ui/src/platform/linux/text.rs` is adapted from GPUI 0.2.2,\n"
+        "copyright Zed Industries, Inc., https://github.com/zed-industries/zed,\n"
+        "under Apache-2.0 only. The full text is in `LICENSE-APACHE`.\n\n"
+    )
+
     out.write(f"## Rust packages ({len(packages)})\n\n")
     out.write("| Package | Version | Licence | Source |\n")
     out.write("|---|---|---|---|\n")

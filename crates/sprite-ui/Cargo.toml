@@ -3,7 +3,8 @@ name = "sprite-ui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# platform/linux/ holds code adapted from GPUI, which is Apache-2.0 only.
+license = "(MIT OR Apache-2.0) AND Apache-2.0"
 
 [lints]
 workspace = true
