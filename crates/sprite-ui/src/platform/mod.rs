@@ -25,6 +25,8 @@ use crate::geometry::{
 use crate::id::{EntityId, FontId, SlotAllocator, WindowId};
 use crate::input::{Capslock, DispatchEventResult, Modifiers, PlatformInput, PlatformInputHandler};
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
@@ -1330,6 +1332,11 @@ pub trait TextBackend: Send + Sync + 'static {
     /// Lists all available font family names.
     fn all_font_names(&self) -> Vec<String>;
 
+    /// The family the system uses for `monospace`, if it says and is right.
+    fn system_monospace_family(&self) -> Option<String> {
+        None
+    }
+
     /// Resolves a [`Font`] descriptor into a generational [`FontId`].
     fn resolve_font(&self, descriptor: &Font) -> Result<FontId>;
 
@@ -1399,12 +1406,18 @@ impl TextSystem {
             font_ids_by_font: RwLock::default(),
             font_metrics: RwLock::default(),
             wrapper_pool: Mutex::default(),
-            fallback_font_stack: vec![
-                font("Menlo"),
-                font("Helvetica"),
-                font("Arial"),
-                font(".SystemUIFont"),
-            ],
+            // Names listed here are also reported as installed, so Linux names
+            // only the one its backend always resolves.
+            fallback_font_stack: if cfg!(target_os = "linux") {
+                vec![font(".SystemUIFont")]
+            } else {
+                vec![
+                    font("Menlo"),
+                    font("Helvetica"),
+                    font("Arial"),
+                    font(".SystemUIFont"),
+                ]
+            },
         }
     }
 
@@ -1423,6 +1436,11 @@ impl TextSystem {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// The family the system uses for `monospace`, if it says and is right.
+    pub fn system_monospace_family(&self) -> Option<String> {
+        self.backend.system_monospace_family()
     }
 
     /// Registers font file data with the backend.

@@ -22,6 +22,8 @@ wildcard_enum_match_arm = "deny"
 significant_drop_tightening = "deny"
 
 [workspace.dependencies]
+unicode-script = "=0.5.8"
+cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash", "fontconfig"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 async-channel = "=2.5.0"
 # From upstream libghostty-rs at an exact commit until a crates.io release is
