@@ -54,14 +54,14 @@ PRD: [Run Sprite on Linux with `sprite-ui`](../PRDs/12-29-2026-linux-desktop-bac
 
 The tests close one end of a socket and expect the next write to fail. While another test starts a program, that program briefly holds a copy of the socket, so the write succeeds and the writer waits for good. In a trial with programs starting all the time, 304 of 500 attempts got stuck; with none starting, 0 did. Sprite itself is not affected: its next write notices. `shutdown` closes the socket for every copy, and then 0 of 282,961 attempts got stuck.
 
-- [ ] **Step 1: Prepare the worktree**
+- [x] **Step 1: Prepare the worktree**
 
 ```sh
 cd /home/hundredbillion/Projects/Sprite/.worktrees/linux-keyboard
 git submodule update --init
 ```
 
-- [ ] **Step 2: Shut the socket down**
+- [x] **Step 2: Shut the socket down**
 
 ```diff
 diff --git a/crates/sprite-app/src/surface/channel.rs b/crates/sprite-app/src/surface/channel.rs
@@ -110,13 +110,13 @@ index 81157d9..a57c23b 100644
          assert!(connection.is_dead());
 ```
 
-- [ ] **Step 3: Run the tests**
+- [x] **Step 3: Run the tests**
 
 Run: `cargo test -p sprite-app --lib surface::channel`
 
 Expected: 48 tests pass.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```sh
 git add crates/sprite-app/src/surface/channel.rs
@@ -145,7 +145,7 @@ git commit -m "test(sprite-app): close test sockets that a starting program may 
   - `leave(&mut self) -> Option<KeyOutput>`
   - with `test-support`: `for_test(layouts: &str, compose: &str) -> Self`
 
-- [ ] **Step 1: Add the dependency and the module**
+- [x] **Step 1: Add the dependency and the module**
 
 ```diff
 diff --git a/Cargo.toml b/Cargo.toml
@@ -186,7 +186,7 @@ index 9f4cd68..2f361b6 100644
  pub use text::CosmicTextBackend;
 ```
 
-- [ ] **Step 2: Write the tests**
+- [x] **Step 2: Write the tests**
 
 Create `crates/sprite-ui/src/platform/linux/keyboard.rs` with the tests. They use the layouts installed with `libxkbcommon`; a missing layout fails the test and does not skip it.
 
@@ -640,13 +640,13 @@ index 8bc76ae..1ecbd0a 100644
  }
 ```
 
-- [ ] **Step 3: Run them and see them fail**
+- [x] **Step 3: Run them and see them fail**
 
 Run: `cargo test -p sprite-ui --lib linux::keyboard`
 
 Expected: FAIL to compile, `Keyboard` and `KeyOutput` not found.
 
-- [ ] **Step 4: Write the keyboard**
+- [x] **Step 4: Write the keyboard**
 
 Put this above the tests in `keyboard.rs`:
 
@@ -1077,7 +1077,7 @@ fn us_characters(code: Keycode) -> Option<(char, char)> {
 }
 ```
 
-- [ ] **Step 5: Test and lint side by side**
+- [x] **Step 5: Test and lint side by side**
 
 ```sh
 (CARGO_TARGET_DIR=target/lint cargo clippy --workspace --all-targets -- -D warnings) & lint=$!
@@ -1087,7 +1087,7 @@ wait $lint && [ $tests -eq 0 ] && cargo fmt --all --check && echo PASS
 
 Expected: the 15 tests in `platform::linux::keyboard` pass with the rest of the crate, `linux_keys_reach_shortcuts_and_the_terminal` passes, then `PASS`. `xkbcommon` prints two errors about the broken keymap that one test gives it.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```sh
 git add Cargo.toml Cargo.lock crates
@@ -1105,7 +1105,7 @@ git commit -m "feat(sprite-ui): read the Linux keyboard (#192)"
 - Consumes: Task 2's dependency and adapted file.
 - Produces: complete license records. CI and the Arch package already install `libxkbcommon`.
 
-- [ ] **Step 1: Record the dependency and credit GPUI**
+- [x] **Step 1: Record the dependency and credit GPUI**
 
 ```diff
 diff --git a/DEPENDENCIES.md b/DEPENDENCIES.md
@@ -1162,13 +1162,13 @@ index a6e8ae3..2b5c650 100644
      )
 ```
 
-- [ ] **Step 2: Regenerate the notices**
+- [x] **Step 2: Regenerate the notices**
 
 Run: `python3 packaging/third-party-notices.py > THIRD-PARTY-NOTICES.md`, then read `git diff THIRD-PARTY-NOTICES.md`.
 
 Expected: `keyboard.rs` is credited to GPUI, and `xkbcommon` and `xkeysym` are added.
 
-- [ ] **Step 3: Run every check**
+- [x] **Step 3: Run every check**
 
 ```sh
 (CARGO_TARGET_DIR=target/lint cargo clippy --workspace --all-targets --locked -- -D warnings) & lint=$!
@@ -1182,7 +1182,7 @@ wait $lint && wait $scripts && cargo fmt --all --check &&
 
 Expected: `PASS`.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```sh
 git add DEPENDENCIES.md THIRD-PARTY-NOTICES.md packaging
