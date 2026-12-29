@@ -6,7 +6,6 @@ use crate::tokens::unpack;
 struct ShapeProbe {
     snapshot: RenderSnapshot,
     layout: crate::grid::LayoutCache,
-    shapes: Rc<RefCell<ShapeCache>>,
     row_paints: Option<Rc<RefCell<RowPaints>>>,
     blink_on: bool,
     font_size: Pixels,
@@ -21,140 +20,82 @@ impl sprite_ui::Render for ShapeProbe {
         use sprite_ui::{ParentElement, Styled};
         let rows = crate::grid::prepare_rows(&mut self.layout, Some(&self.snapshot), None);
         let cursor = Some(self.snapshot.cursor).filter(|cursor| self.blink_on || !cursor.blinking);
-        let (paint, _) = GridPaint::prepare_spec(
-            GridPaintSpec {
-                rows,
-                pass: RowPass::Whole,
-                cursor,
-                cursor_color: self.snapshot.cursor_color,
-                default_fg: self.snapshot.default_foreground,
-                default_bg: self.snapshot.default_background,
-                palette: Some(Arc::clone(&self.snapshot.palette)),
-                cell_width: px(8.4),
-                cell_height: px(18.0),
-                stroke_height: px(18.0),
-                font_family: "monospace".into(),
-                font_size: self.font_size,
-                focused: true,
-                shapes: Rc::clone(&self.shapes),
-                row_paints: self.row_paints.clone(),
-            },
-            false,
-        );
+        let paint = GridPaint::new(GridPaintSpec {
+            rows,
+            cursor,
+            cursor_color: self.snapshot.cursor_color,
+            default_fg: self.snapshot.default_foreground,
+            default_bg: self.snapshot.default_background,
+            palette: Some(Arc::clone(&self.snapshot.palette)),
+            cell_width: px(8.4),
+            cell_height: px(18.0),
+            stroke_height: px(18.0),
+            font_family: "monospace".into(),
+            font_size: self.font_size,
+            focused: true,
+            row_paints: self.row_paints.clone(),
+        });
         sprite_ui::div().size_full().child(paint)
     }
-}
-
-/// Asks the cache for one cell and reports whether it had to shape.
-fn shapes_anew(cache: &mut ShapeCache, cells: &Arc<Vec<PositionedCell>>, color: Rgba) -> bool {
-    let mut shaped = false;
-    let _ = cache.shaped(0, cells, 0, color, || {
-        shaped = true;
-        ShapedLine::default()
-    });
-    shaped
-}
-
-#[test]
-fn a_full_pool_keeps_the_shapes_rows_still_hold() {
-    let mut cache = ShapeCache::default();
-    let style = plain_style(SnapshotColor::Default, SnapshotColor::Default, false);
-    let color = Rgba {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 1.0,
-    };
-    let row_of = |text: &str| {
-        let mut cell = positioned(style);
-        cell.text = text.into();
-        Arc::new(vec![cell])
-    };
-    // A visible row whose shape the pool must keep.
-    let kept = row_of("kept");
-    let _shaped = cache.shaped(0, &kept, 0, color, ShapedLine::default);
-    // Each filler replaces the previous one in row 1's slot, so only the
-    // newest is still held; the pool fills with shapes nothing draws.
-    for n in 0..MAX_DISTINCT_SHAPES {
-        let filler = row_of(&format!("f{n}"));
-        let _shaped = cache.shaped(1, &filler, 0, color, ShapedLine::default);
-    }
-    // Row 0 still holds its shape, so asking for the same cell from a row
-    // with no slot of its own must be answered by the pool.
-    let mut shaped_again = false;
-    let _shaped = cache.shaped(2, &row_of("kept"), 0, color, || {
-        shaped_again = true;
-        ShapedLine::default()
-    });
-    assert!(
-        !shaped_again,
-        "a shape a visible slot still holds was evicted"
-    );
 }
 
 #[test]
 fn benchmark_samples_prepare_real_blink_hover_and_one_row_transitions() {
     use crate::paint_benchmark::{PaintBenchmark, Scenario};
 
-    for split in [false, true] {
-        let mut benchmark = PaintBenchmark::new();
-        let (first, first_text) = benchmark.prepare(Scenario::FirstFrame, split);
-        assert!(first.cursor.is_some());
-        assert_eq!(first_text.is_some(), split);
-        let (blink, _) = benchmark.prepare(Scenario::SameGenerationBlink, split);
-        assert!(blink.cursor.is_none());
-        assert_eq!(first.rows, blink.rows);
-        assert!(Arc::ptr_eq(&first.rows, &blink.rows));
-        assert!(Arc::ptr_eq(
-            first.palette.as_ref().unwrap(),
-            blink.palette.as_ref().unwrap()
-        ));
-        if let Some(text) = &first_text {
-            assert!(Arc::ptr_eq(&first.rows, &text.rows));
-        }
-        let (hover, _) = benchmark.prepare(Scenario::Hover, split);
-        assert!(!Arc::ptr_eq(&first.rows[12], &hover.rows[12]));
-        assert!(
-            first
-                .rows
-                .iter()
-                .zip(hover.rows.iter())
-                .enumerate()
-                .all(|(index, (before, after))| index == 12 || Arc::ptr_eq(before, after))
-        );
-        assert!(hover.rows[12].iter().any(|cell| cell.hovered_link));
-        assert!(
-            hover
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != 12)
-                .all(|(_, row)| row.iter().all(|cell| !cell.hovered_link))
-        );
-        let (unhover, _) = benchmark.prepare(Scenario::FirstFrame, split);
-        assert_eq!(first.rows, unhover.rows);
-        let (changed, _) = benchmark.prepare(Scenario::OneRowChange, split);
-        let changed_rows: Vec<_> = first
+    let mut benchmark = PaintBenchmark::new();
+    let first = benchmark.prepare(Scenario::FirstFrame);
+    assert!(first.cursor.is_some());
+    let blink = benchmark.prepare(Scenario::SameGenerationBlink);
+    assert!(blink.cursor.is_none());
+    assert_eq!(first.rows, blink.rows);
+    assert!(Arc::ptr_eq(&first.rows, &blink.rows));
+    assert!(Arc::ptr_eq(
+        first.palette.as_ref().unwrap(),
+        blink.palette.as_ref().unwrap()
+    ));
+    let hover = benchmark.prepare(Scenario::Hover);
+    assert!(!Arc::ptr_eq(&first.rows[12], &hover.rows[12]));
+    assert!(
+        first
+            .rows
+            .iter()
+            .zip(hover.rows.iter())
+            .enumerate()
+            .all(|(index, (before, after))| index == 12 || Arc::ptr_eq(before, after))
+    );
+    assert!(hover.rows[12].iter().any(|cell| cell.hovered_link));
+    assert!(
+        hover
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 12)
+            .all(|(_, row)| row.iter().all(|cell| !cell.hovered_link))
+    );
+    let unhover = benchmark.prepare(Scenario::FirstFrame);
+    assert_eq!(first.rows, unhover.rows);
+    let changed = benchmark.prepare(Scenario::OneRowChange);
+    let changed_rows: Vec<_> = first
+        .rows
+        .iter()
+        .zip(changed.rows.iter())
+        .enumerate()
+        .filter_map(|(index, (before, after))| (before != after).then_some(index))
+        .collect();
+    assert_eq!(changed_rows, [30]);
+    assert!(
+        unhover
             .rows
             .iter()
             .zip(changed.rows.iter())
             .enumerate()
-            .filter_map(|(index, (before, after))| (before != after).then_some(index))
-            .collect();
-        assert_eq!(changed_rows, [30]);
-        assert!(
-            unhover
-                .rows
-                .iter()
-                .zip(changed.rows.iter())
-                .enumerate()
-                .all(|(index, (before, after))| Arc::ptr_eq(before, after) == (index != 30))
-        );
-        assert_eq!(changed.rows[30][10].text, "Z");
-        let (fresh, _) = PaintBenchmark::new().prepare(Scenario::FirstFrame, split);
-        assert_eq!(first.rows, fresh.rows);
-        assert_eq!(first.cursor, fresh.cursor);
-    }
+            .all(|(index, (before, after))| Arc::ptr_eq(before, after) == (index != 30))
+    );
+    assert_eq!(changed.rows[30][10].text, "Z");
+    let fresh = PaintBenchmark::new().prepare(Scenario::FirstFrame);
+    assert_eq!(first.rows, fresh.rows);
+    assert_eq!(first.cursor, fresh.cursor);
 }
 
 /// Preparing a frame copies no cell text: a laid-out cell keeps the
@@ -168,22 +109,20 @@ fn preparing_a_frame_allocates_nothing_per_cell_text() {
     use crate::paint_benchmark::{PaintBenchmark, Scenario};
     use crate::surface_performance::measure;
 
-    for split in [false, true] {
-        let mut fresh = PaintBenchmark::new();
-        let ((), first, _) = measure(|| fresh.run(Scenario::FirstFrame, split));
+    let mut fresh = PaintBenchmark::new();
+    let ((), first, _) = measure(|| fresh.run(Scenario::FirstFrame));
+    assert!(
+        first <= 400,
+        "first frame allocated {first} times (expected << 3,000 non-ASCII cells)"
+    );
+    for scenario in [Scenario::Hover, Scenario::OneRowChange] {
+        let mut benchmark = PaintBenchmark::new();
+        benchmark.run(Scenario::FirstFrame);
+        let ((), allocations, _) = measure(|| benchmark.run(scenario));
         assert!(
-            first <= 400,
-            "first frame (split {split}) allocated {first} times (expected << 3,000 non-ASCII cells)"
+            allocations <= 3,
+            "{scenario:?} allocated {allocations} times for one row"
         );
-        for scenario in [Scenario::Hover, Scenario::OneRowChange] {
-            let mut benchmark = PaintBenchmark::new();
-            benchmark.run(Scenario::FirstFrame, split);
-            let ((), allocations, _) = measure(|| benchmark.run(scenario, split));
-            assert!(
-                allocations <= 3,
-                "{scenario:?} (split {split}) allocated {allocations} times for one row"
-            );
-        }
     }
 }
 
@@ -320,10 +259,9 @@ fn plain_style(foreground: SnapshotColor, background: SnapshotColor, inverse: bo
 }
 
 /// A painter over no rows, with the defaults the colour tests use.
-fn painter(pass: RowPass) -> GridPaint {
+fn painter() -> GridPaint {
     GridPaint::new(GridPaintSpec {
         rows: Arc::from([]),
-        pass,
         cursor: None,
         cursor_color: None,
         default_fg: unpack(0xaabbcc),
@@ -335,7 +273,6 @@ fn painter(pass: RowPass) -> GridPaint {
         font_family: ".SystemUIFont".into(),
         font_size: px(14.0),
         focused: true,
-        shapes: Default::default(),
         row_paints: None,
     })
 }
@@ -402,7 +339,7 @@ fn invisible_collapses_the_foreground_onto_the_background() {
         false,
     );
     style.invisible = true;
-    let drawn = painter(RowPass::Whole).draw(&positioned(style), None);
+    let drawn = painter().draw(&positioned(style), None);
     assert_eq!(Some(drawn.foreground), drawn.background);
     assert_eq!(
         drawn.foreground,
@@ -493,7 +430,7 @@ fn inverse_and_invisible_together_collapse_onto_the_original_foreground() {
         true,
     );
     style.invisible = true;
-    let drawn = painter(RowPass::Whole).draw(&positioned(style), None);
+    let drawn = painter().draw(&positioned(style), None);
     assert_eq!(Some(drawn.foreground), drawn.background);
     assert_eq!(
         drawn.foreground,
@@ -514,7 +451,6 @@ fn decorated(underline: UnderlineStyle, strikethrough: bool) -> CellStyle {
 fn drawing_prepares_decorations_for_whitespace_without_glyph_ink() {
     let paint = GridPaint::new(GridPaintSpec {
         rows: Arc::from([]),
-        pass: RowPass::Whole,
         cursor: None,
         cursor_color: None,
         default_fg: unpack(0xffffff),
@@ -525,7 +461,6 @@ fn drawing_prepares_decorations_for_whitespace_without_glyph_ink() {
         stroke_height: px(16.8),
         font_family: ".SystemUIFont".into(),
         font_size: px(14.0),
-        shapes: Default::default(),
         row_paints: None,
         focused: true,
     });
@@ -585,7 +520,6 @@ fn drawing_prepares_decorations_for_whitespace_without_glyph_ink() {
 fn an_unfocused_pane_outlines_a_block_cursor_and_keeps_other_shapes() {
     let spec = |cursor: CursorSnapshot, focused: bool| GridPaintSpec {
         rows: Arc::from([]),
-        pass: RowPass::Whole,
         cursor: Some(cursor),
         cursor_color: None,
         default_fg: unpack(0xffffff),
@@ -596,7 +530,6 @@ fn an_unfocused_pane_outlines_a_block_cursor_and_keeps_other_shapes() {
         stroke_height: px(16.8),
         font_family: ".SystemUIFont".into(),
         font_size: px(14.0),
-        shapes: Default::default(),
         row_paints: None,
         focused,
     };
@@ -738,7 +671,6 @@ fn shaping_happens_only_for_cells_whose_drawn_text_changed(cx: &mut sprite_ui::T
         move |_, _| ShapeProbe {
             snapshot: crate::paint_benchmark::fixture(),
             layout: Default::default(),
-            shapes: Default::default(),
             row_paints: Some(kept),
             blink_on: true,
             font_size: px(14.0),
@@ -835,7 +767,7 @@ fn a_hidden_cell_is_drawn_as_a_blank_whatever_it_holds() {
     let mut style = decorated(UnderlineStyle::Single, true);
     style.underline_color = SnapshotColor::Rgb(unpack(0xff0000));
     style.invisible = true;
-    let drawn = painter(RowPass::Text).draw(&positioned(style), None);
+    let drawn = painter().draw(&positioned(style), None);
     assert!(drawn.underline.is_none() && drawn.strikethrough.is_none());
 }
 
@@ -848,15 +780,13 @@ fn a_frame_of_hidden_text_shapes_nothing(cx: &mut sprite_ui::TestAppContext) {
             cell.style.invisible = true;
         }
     }
-    let (probe, cx) = cx.add_window_view(|_, _| ShapeProbe {
+    let (_probe, cx) = cx.add_window_view(|_, _| ShapeProbe {
         snapshot,
         layout: Default::default(),
-        shapes: Default::default(),
         row_paints: None,
         blink_on: true,
         font_size: px(14.0),
     });
-    probe.update(cx, |probe, _| probe.shapes = Rc::default());
     SHAPED_CELLS.with(|count| count.set(0));
     cx.update(|window, cx| {
         window.refresh();
@@ -879,142 +809,6 @@ fn one_cell_row(change: impl FnOnce(&mut PositionedCell)) -> Arc<Vec<PositionedC
     Arc::new(vec![cell])
 }
 
-/// Bold, italic and a hovered link each shape differently from the plain
-/// cell, so none of them may reuse its shape even with the same text and
-/// colour.
-#[test]
-fn cells_differing_only_in_weight_slant_or_link_hover_never_share_a_shape() {
-    let context = ShapeContext {
-        family: "monospace".into(),
-        font_size: px(14.0),
-        scale: 2.0,
-        default_fg: unpack(0xffffff),
-        default_bg: unpack(0x000000),
-        palette: None,
-    };
-    let white = rgb(0xffffff);
-    let mut cache = ShapeCache::default();
-    cache.begin_frame(context, 1);
-    assert!(shapes_anew(&mut cache, &one_cell_row(|_| {}), white));
-    assert!(shapes_anew(
-        &mut cache,
-        &one_cell_row(|cell| cell.style.bold = true),
-        white
-    ));
-    assert!(shapes_anew(
-        &mut cache,
-        &one_cell_row(|cell| cell.style.italic = true),
-        white
-    ));
-    assert!(shapes_anew(
-        &mut cache,
-        &one_cell_row(|cell| cell.hovered_link = true),
-        white
-    ));
-    assert!(
-        !shapes_anew(&mut cache, &one_cell_row(|_| {}), white),
-        "an identical plain cell still finds its shape in the pool"
-    );
-}
-
-/// The pool holds at most `MAX_DISTINCT_SHAPES`; the shape that would go
-/// past it drops every shape the row does not hold, so what was pooled
-/// before is shaped again.
-#[test]
-fn filling_the_shape_pool_drops_only_unheld_shapes() {
-    let context = ShapeContext {
-        family: "monospace".into(),
-        font_size: px(14.0),
-        scale: 2.0,
-        default_fg: unpack(0xffffff),
-        default_bg: unpack(0x000000),
-        palette: None,
-    };
-    let cells = one_cell_row(|_| {});
-    let mut cache = ShapeCache::default();
-    cache.begin_frame(context, 1);
-    for color in 0..MAX_DISTINCT_SHAPES as u32 {
-        assert!(shapes_anew(&mut cache, &cells, rgb(color)));
-    }
-    assert_eq!(cache.shapes.len(), MAX_DISTINCT_SHAPES);
-    assert!(
-        !shapes_anew(&mut cache, &cells, rgb(0)),
-        "a full pool still serves what it holds"
-    );
-
-    assert!(shapes_anew(
-        &mut cache,
-        &cells,
-        rgb(MAX_DISTINCT_SHAPES as u32)
-    ));
-    assert_eq!(
-        cache.shapes.len(),
-        2,
-        "going past the cap drops every shape the row does not hold"
-    );
-    assert!(
-        shapes_anew(&mut cache, &cells, rgb(1)),
-        "a shape dropped with the pool is shaped again"
-    );
-}
-
-/// Scale factor cannot be changed on a test window, so its invalidation is
-/// checked on the cache directly, alongside colour and row identity.
-#[test]
-fn a_scale_or_font_change_drops_every_cached_shape() {
-    let context = |scale: f32, font_size: f32| ShapeContext {
-        family: "monospace".into(),
-        font_size: px(font_size),
-        scale,
-        default_fg: unpack(0xffffff),
-        default_bg: unpack(0x000000),
-        palette: None,
-    };
-    let row = || {
-        Arc::new(vec![PositionedCell {
-            column: 0,
-            columns: 1,
-            text: "a".into(),
-            style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
-            selected: false,
-            hovered_link: false,
-        }])
-    };
-    let white = rgb(0xffffff);
-    let mut cache = ShapeCache::default();
-    let cells = row();
-    cache.begin_frame(context(2.0, 14.0), 1);
-    assert!(shapes_anew(&mut cache, &cells, white));
-    cache.begin_frame(context(2.0, 14.0), 1);
-    assert!(
-        !shapes_anew(&mut cache, &cells, white),
-        "an unchanged frame reuses the shape"
-    );
-    assert!(
-        shapes_anew(&mut cache, &cells, rgb(0xff0000)),
-        "a new drawn colour reshapes"
-    );
-    assert!(
-        !shapes_anew(&mut cache, &cells, white),
-        "the earlier colour is still pooled"
-    );
-    let rebuilt = row();
-    assert!(
-        !shapes_anew(&mut cache, &rebuilt, white),
-        "a rebuilt row with the same text finds its shape in the pool"
-    );
-    cache.begin_frame(context(1.0, 14.0), 1);
-    assert!(
-        shapes_anew(&mut cache, &rebuilt, white),
-        "a scale change reshapes"
-    );
-    cache.begin_frame(context(1.0, 16.0), 1);
-    assert!(
-        shapes_anew(&mut cache, &rebuilt, white),
-        "a font size change reshapes"
-    );
-}
-
 /// Faint (SGR 2) is ink at half strength, Ghostty's default
 /// `faint-opacity`, and never a translucent ground, even where the
 /// ground is the foreground colour, as under a selection.
@@ -1027,7 +821,7 @@ fn faint_text_draws_its_glyph_at_half_alpha_over_an_opaque_ground() {
     );
     style.faint = true;
     let mut cell = positioned(style);
-    let drawn = painter(RowPass::Whole).draw(&cell, None);
+    let drawn = painter().draw(&cell, None);
     assert_eq!(
         drawn.foreground,
         Rgba {
@@ -1038,7 +832,7 @@ fn faint_text_draws_its_glyph_at_half_alpha_over_an_opaque_ground() {
     assert_eq!(drawn.background, Some(rgb(0x405060)));
 
     cell.selected = true;
-    let selected = painter(RowPass::Whole).draw(&cell, None);
+    let selected = painter().draw(&cell, None);
     assert_eq!(
         selected.background,
         Some(rgb(0x102030)),
@@ -1054,7 +848,7 @@ fn faint_text_draws_its_glyph_at_half_alpha_over_an_opaque_ground() {
 }
 
 /// Selecting hidden text shows the selection over it while the glyphs
-/// stay hidden, in every pass that draws them.
+/// stay hidden.
 #[test]
 fn a_selected_hidden_cell_shows_the_selection_and_still_hides_its_glyph() {
     let mut style = plain_style(
@@ -1064,7 +858,7 @@ fn a_selected_hidden_cell_shows_the_selection_and_still_hides_its_glyph() {
     );
     style.invisible = true;
     let mut cell = positioned(style);
-    let plain = painter(RowPass::Whole).draw(&cell, None);
+    let plain = painter().draw(&cell, None);
     assert_eq!(plain.background, Some(rgb(0x405060)));
     assert_eq!(
         plain.foreground,
@@ -1073,7 +867,7 @@ fn a_selected_hidden_cell_shows_the_selection_and_still_hides_its_glyph() {
     );
 
     cell.selected = true;
-    let selected = painter(RowPass::Whole).draw(&cell, None);
+    let selected = painter().draw(&cell, None);
     assert_eq!(
         selected.background,
         Some(rgb(0x102030)),
@@ -1083,13 +877,6 @@ fn a_selected_hidden_cell_shows_the_selection_and_still_hides_its_glyph() {
         selected.foreground,
         rgb(0x102030),
         "the glyph stays hidden in the selection's colour"
-    );
-    let text = painter(RowPass::Text).draw(&cell, None);
-    assert_eq!(text.background, None);
-    assert_eq!(
-        text.foreground,
-        rgb(0x102030),
-        "the text pass hides it against the same ground"
     );
 }
 
@@ -1126,7 +913,6 @@ impl sprite_ui::Render for OverlayProbe {
                     cell.style = style;
                 }
             })]),
-            pass: RowPass::Whole,
             cursor: self.cursor.map(|style| CursorSnapshot {
                 row: 0,
                 column: 0,
@@ -1143,7 +929,6 @@ impl sprite_ui::Render for OverlayProbe {
             stroke_height: px(18.0),
             font_family: "monospace".into(),
             font_size: px(14.0),
-            shapes: Default::default(),
             row_paints: None,
             focused: true,
         });
@@ -1323,7 +1108,6 @@ impl sprite_ui::Render for TextProbe {
             .collect();
         let paint = GridPaint::new(GridPaintSpec {
             rows: Arc::from([Arc::new(row)]),
-            pass: RowPass::Whole,
             cursor: None,
             cursor_color: None,
             default_fg: unpack(0xffffff),
@@ -1334,7 +1118,6 @@ impl sprite_ui::Render for TextProbe {
             stroke_height: px(18.0),
             font_family: "monospace".into(),
             font_size: px(14.0),
-            shapes: Default::default(),
             row_paints: None,
             focused: true,
         });
@@ -1396,7 +1179,6 @@ impl sprite_ui::Render for RowsProbe {
         };
         let paint = GridPaint::new(GridPaintSpec {
             rows: Arc::from([row(0x203040), row(0x402030), row(0x304020)]),
-            pass: RowPass::Whole,
             cursor: None,
             cursor_color: None,
             default_fg: unpack(0xffffff),
@@ -1407,7 +1189,6 @@ impl sprite_ui::Render for RowsProbe {
             stroke_height: self.stroke_height,
             font_family: "monospace".into(),
             font_size: px(14.0),
-            shapes: Default::default(),
             row_paints: None,
             focused: true,
         });
@@ -1503,7 +1284,6 @@ fn a_small_update_paints_only_its_rows_and_draws_what_a_full_paint_draws(
     let (probe, cx) = cx.add_window_view(|_, _| ShapeProbe {
         snapshot: crate::paint_benchmark::fixture(),
         layout: Default::default(),
-        shapes: Default::default(),
         // Opening the window paints a frame; kept rows start with the first
         // frame below.
         row_paints: None,
@@ -1667,7 +1447,6 @@ fn a_recording_replays_only_in_its_own_window_and_opacity(cx: &mut sprite_ui::Te
 fn retained_grid_tracks_o_changed_rows_upload_bytes_on_edit_and_scroll() {
     let mut snapshot = crate::paint_benchmark::fixture();
     let mut layout = crate::grid::LayoutCache::default();
-    let shapes: Rc<RefCell<ShapeCache>> = Rc::default();
     let row_paints: Rc<RefCell<RowPaints>> = Rc::default();
     let rows_count = snapshot.rows.len();
     let cols_count = snapshot.rows[0].cells.len();
@@ -1680,7 +1459,6 @@ fn retained_grid_tracks_o_changed_rows_upload_bytes_on_edit_and_scroll() {
             let cursor = Some(snapshot.cursor).filter(|c| blink_on || !c.blinking);
             let paint = GridPaint::new(GridPaintSpec {
                 rows,
-                pass: RowPass::Whole,
                 cursor,
                 cursor_color: snapshot.cursor_color,
                 default_fg: snapshot.default_foreground,
@@ -1691,7 +1469,6 @@ fn retained_grid_tracks_o_changed_rows_upload_bytes_on_edit_and_scroll() {
                 stroke_height: px(18.0),
                 font_family: "monospace".into(),
                 font_size: px(14.0),
-                shapes: Rc::clone(&shapes),
                 row_paints: Some(Rc::clone(&row_paints)),
                 focused: true,
             });
@@ -1786,7 +1563,6 @@ fn retained_grid_paints_surface_decorations_and_three_texture_layers_in_order(
                         });
                         let paint = GridPaint::new(GridPaintSpec {
                             rows: Arc::from([row]),
-                            pass: RowPass::Whole,
                             cursor: Some(CursorSnapshot {
                                 row: 0,
                                 column: 0,
@@ -1803,7 +1579,6 @@ fn retained_grid_paints_surface_decorations_and_three_texture_layers_in_order(
                             stroke_height: px(16.0),
                             font_family: "monospace".into(),
                             font_size: px(14.0),
-                            shapes: Default::default(),
                             row_paints: None,
                             focused: true,
                         });
@@ -1895,7 +1670,6 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
         ) -> impl IntoElement {
             let paint = GridPaint::new(GridPaintSpec {
                 rows: Arc::clone(&self.rows),
-                pass: RowPass::Whole,
                 cursor: self.cursor_visible.then_some(CursorSnapshot {
                     row: 0,
                     column: 0,
@@ -1912,7 +1686,6 @@ fn live_grid_paint_resolves_real_fonts_caches_glyphs_and_invalidates_on_font_or_
                 stroke_height: px(16.0),
                 font_family: self.font_family.clone(),
                 font_size: self.font_size,
-                shapes: Default::default(),
                 row_paints: Some(Rc::clone(&self.row_paints)),
                 focused: true,
             });
@@ -2075,7 +1848,6 @@ fn live_grid_paint_submits_all_three_texture_placement_layers_with_retained_grid
             });
             let paint = GridPaint::new(GridPaintSpec {
                 rows: Arc::from([row]),
-                pass: RowPass::Whole,
                 cursor: None,
                 cursor_color: None,
                 default_fg: unpack(0xffffff),
@@ -2086,7 +1858,6 @@ fn live_grid_paint_submits_all_three_texture_placement_layers_with_retained_grid
                 stroke_height: px(16.0),
                 font_family: "monospace".into(),
                 font_size: px(14.0),
-                shapes: Default::default(),
                 row_paints: Some(Rc::clone(&self.row_paints)),
                 focused: true,
             })
@@ -2186,7 +1957,6 @@ fn geometry_cells_paint_below_above_text_kitty_placements(cx: &mut sprite_ui::Te
             });
             let paint = GridPaint::new(GridPaintSpec {
                 rows: Arc::from([row]),
-                pass: RowPass::Whole,
                 cursor: None,
                 cursor_color: None,
                 default_fg: unpack(0xffffff),
@@ -2197,7 +1967,6 @@ fn geometry_cells_paint_below_above_text_kitty_placements(cx: &mut sprite_ui::Te
                 stroke_height: px(16.0),
                 font_family: "monospace".into(),
                 font_size: px(14.0),
-                shapes: Default::default(),
                 row_paints: Some(Rc::clone(&self.row_paints)),
                 focused: true,
             })
@@ -2267,4 +2036,666 @@ fn geometry_cells_paint_below_above_text_kitty_placements(cx: &mut sprite_ui::Te
     );
     drop((tex_bg, tex_top));
     assert_eq!(budget.used_bytes(), 0);
+}
+
+#[derive(Default)]
+struct CapturedSharedSurface {
+    row_slots: Arc<[u32]>,
+    cells: Arc<[GridCellInstance]>,
+    slot_generations: Arc<[u64]>,
+    overflow_glyphs: Arc<[OverflowGlyph]>,
+    decorations: Arc<[GridDecorationInstance]>,
+}
+
+#[derive(Default)]
+struct SharedCaptureGpu {
+    captured: Option<CapturedSharedSurface>,
+}
+
+impl sprite_ui::GpuBackend for SharedCaptureGpu {
+    fn begin_frame(&mut self, _: sprite_ui::Size<sprite_ui::geometry::DevicePixels>, _: f32) {
+        self.captured = None;
+    }
+
+    fn draw_quad(&mut self, _: &sprite_ui::QuadPrimitive) {}
+    fn draw_glyph(&mut self, _: &sprite_ui::gpu::GlyphPrimitive) {}
+    fn draw_sprite(&mut self, _: &sprite_ui::SpritePrimitive) {}
+    fn draw_path(&mut self, _: &sprite_ui::PathPrimitive) {}
+    fn draw_underline(&mut self, _: &sprite_ui::UnderlinePrimitive) {}
+
+    fn draw_retained_grid(
+        &mut self,
+        _: Point<sprite_ui::geometry::ScaledPixels>,
+        _: Bounds<sprite_ui::geometry::ScaledPixels>,
+        _: &[u32],
+        _: &[GridCellInstance],
+        _: &[GridDecorationInstance],
+        _: &[sprite_ui::TexturePlacementRef],
+    ) {
+        unreachable!("draw_retained_grid_shared should be called instead");
+    }
+
+    fn draw_retained_grid_shared(
+        &mut self,
+        _: sprite_ui::GridId,
+        _: Bounds<sprite_ui::geometry::ScaledPixels>,
+        _: Bounds<sprite_ui::geometry::ScaledPixels>,
+        _: sprite_ui::Size<sprite_ui::geometry::ScaledPixels>,
+        row_slots: Arc<[u32]>,
+        cells: Arc<[GridCellInstance]>,
+        slot_generations: Arc<[u64]>,
+        overflow_glyphs: Arc<[OverflowGlyph]>,
+        decorations: Arc<[GridDecorationInstance]>,
+        _: &[sprite_ui::TexturePlacementRef],
+    ) {
+        self.captured = Some(CapturedSharedSurface {
+            row_slots,
+            cells,
+            slot_generations,
+            overflow_glyphs,
+            decorations,
+        });
+    }
+
+    fn end_frame(&mut self) {}
+
+    fn create_texture(
+        &mut self,
+        _: u32,
+        _: u32,
+        _: &[u8],
+    ) -> Result<TextureId, sprite_ui::GpuError> {
+        Ok(TextureId::INVALID)
+    }
+
+    fn update_texture(
+        &mut self,
+        _: TextureId,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[u8],
+    ) -> Result<(), sprite_ui::GpuError> {
+        Ok(())
+    }
+
+    fn retire_texture(&mut self, _: TextureId) {}
+
+    fn upload_atlas_tile(
+        &mut self,
+        _: sprite_ui::AtlasTextureKind,
+        _: u16,
+        _: Point<sprite_ui::geometry::DevicePixels>,
+        _: sprite_ui::Size<sprite_ui::geometry::DevicePixels>,
+        _: &[u8],
+    ) -> Result<(), sprite_ui::GpuError> {
+        Ok(())
+    }
+
+    fn max_texture_dimension(&self) -> u32 {
+        16_384
+    }
+
+    fn atlas_tile_count(&self) -> usize {
+        0
+    }
+
+    fn live_texture_bytes(&self) -> usize {
+        0
+    }
+}
+
+#[sprite_ui::test]
+fn unchanged_frame_shares_retained_grid_arcs_with_zero_copies_and_allocations(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    struct InkGuard;
+    impl Drop for InkGuard {
+        fn drop(&mut self) {
+            sprite_ui::ink_test_glyphs(false);
+        }
+    }
+    sprite_ui::ink_test_glyphs(true);
+    let _ink = InkGuard;
+
+    struct SharedProbe {
+        rows: crate::grid::PositionedRows,
+        row_paints: Rc<RefCell<RowPaints>>,
+        cursor: Option<CursorSnapshot>,
+    }
+
+    impl sprite_ui::Render for SharedProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut sprite_ui::Context<Self>,
+        ) -> impl IntoElement {
+            use sprite_ui::{ParentElement, Styled};
+            let paint = GridPaint::new(GridPaintSpec {
+                rows: Arc::clone(&self.rows),
+                cursor: self.cursor,
+                cursor_color: Some(unpack(0xffaa00)),
+                default_fg: unpack(0xffffff),
+                default_bg: unpack(0x112233),
+                palette: None,
+                cell_width: px(8.4),
+                cell_height: px(18.0),
+                stroke_height: px(18.0),
+                font_family: "monospace".into(),
+                font_size: px(14.0),
+                row_paints: Some(Rc::clone(&self.row_paints)),
+                focused: true,
+            });
+            sprite_ui::div().size_full().child(paint)
+        }
+    }
+
+    let row = Arc::new(vec![
+        PositionedCell {
+            column: 0,
+            columns: 1,
+            text: "A".into(),
+            style: decorated(UnderlineStyle::Single, true),
+            selected: false,
+            hovered_link: false,
+        },
+        PositionedCell {
+            column: 1,
+            columns: 1,
+            text: "e\u{301}".into(),
+            style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
+            selected: false,
+            hovered_link: false,
+        },
+    ]);
+    let row_paints: Rc<RefCell<RowPaints>> = Rc::default();
+    let (probe, cx) = cx.add_window_view({
+        let row_paints = Rc::clone(&row_paints);
+        move |_, _| SharedProbe {
+            rows: Arc::from([row]),
+            row_paints,
+            cursor: Some(CursorSnapshot {
+                row: 0,
+                column: 0,
+                visible: true,
+                blinking: true,
+                style: CursorStyle::Bar,
+            }),
+        }
+    });
+
+    let present_frame = |cx: &mut sprite_ui::VisualTestContext| -> CapturedSharedSurface {
+        let mut gpu = SharedCaptureGpu::default();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx);
+            window.present(&mut gpu);
+        });
+        gpu.captured
+            .take()
+            .expect("retained grid submitted via draw_retained_grid_shared")
+    };
+
+    let f1 = present_frame(cx);
+    assert!(!f1.overflow_glyphs.is_empty());
+    assert_eq!(f1.decorations.len(), 3);
+
+    let f2 = present_frame(cx);
+    assert!(Arc::ptr_eq(&f1.row_slots, &f2.row_slots));
+    assert!(Arc::ptr_eq(&f1.cells, &f2.cells));
+    assert!(Arc::ptr_eq(&f1.slot_generations, &f2.slot_generations));
+    assert!(Arc::ptr_eq(&f1.overflow_glyphs, &f2.overflow_glyphs));
+    assert!(Arc::ptr_eq(&f1.decorations, &f2.decorations));
+
+    // Verify 0 allocations and 0 bytes copied across RetainedGridState::paint ->
+    // Window::paint_retained_grid -> PaintSurface when painting the unchanged frame
+    // into a window whose scene capacity is already primed.
+    let measured = Rc::new(std::cell::Cell::new(None));
+    let _ = probe;
+    struct UnchangedPaintMeasureProbe {
+        rows: crate::grid::PositionedRows,
+        row_paints: Rc<RefCell<RowPaints>>,
+        cursor: Option<CursorSnapshot>,
+        measured: Rc<std::cell::Cell<Option<(u64, u64)>>>,
+    }
+    impl sprite_ui::Render for UnchangedPaintMeasureProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut sprite_ui::Context<Self>,
+        ) -> impl IntoElement {
+            use sprite_ui::{ParentElement, Styled};
+            let rows = Arc::clone(&self.rows);
+            let row_paints = Rc::clone(&self.row_paints);
+            let cursor = self.cursor;
+            let measured = Rc::clone(&self.measured);
+            sprite_ui::div().size_full().child(
+                sprite_ui::canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| {
+                        let paint = GridPaint::new(GridPaintSpec {
+                            rows: Arc::clone(&rows),
+                            cursor,
+                            cursor_color: Some(unpack(0xffaa00)),
+                            default_fg: unpack(0xffffff),
+                            default_bg: unpack(0x112233),
+                            palette: None,
+                            cell_width: px(8.4),
+                            cell_height: px(18.0),
+                            stroke_height: px(18.0),
+                            font_family: "monospace".into(),
+                            font_size: px(14.0),
+                            row_paints: None,
+                            focused: true,
+                        });
+                        let mut kept = row_paints.borrow_mut();
+                        let ((), allocs, bytes) = crate::surface_performance::measure(|| {
+                            kept.retained.paint(&paint, bounds, window);
+                        });
+                        measured.set(Some((allocs, bytes)));
+                    },
+                )
+                .size_full(),
+            )
+        }
+    }
+
+    let measure_row_paints: Rc<RefCell<RowPaints>> = Rc::default();
+    let (_mprobe, mcx) = cx.add_window_view({
+        let row_paints = Rc::clone(&measure_row_paints);
+        let measured = Rc::clone(&measured);
+        move |_, _| UnchangedPaintMeasureProbe {
+            rows: Arc::from([Arc::new(vec![
+                PositionedCell {
+                    column: 0,
+                    columns: 1,
+                    text: "A".into(),
+                    style: decorated(UnderlineStyle::Single, true),
+                    selected: false,
+                    hovered_link: false,
+                },
+                PositionedCell {
+                    column: 1,
+                    columns: 1,
+                    text: "e\u{301}".into(),
+                    style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
+                    selected: false,
+                    hovered_link: false,
+                },
+            ])]),
+            row_paints,
+            cursor: Some(CursorSnapshot {
+                row: 0,
+                column: 0,
+                visible: true,
+                blinking: true,
+                style: CursorStyle::Bar,
+            }),
+            measured,
+        }
+    });
+    // Prime both frame buffers in Window (double-buffered Frame swap), then measure unchanged frame.
+    for _ in 0..2 {
+        mcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx);
+        });
+    }
+    measured.set(None);
+    mcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx);
+    });
+    assert_eq!(measured.get(), Some((0, 0)));
+    assert_eq!(measure_row_paints.borrow().retained().last_dirty_rows(), 0);
+    assert_eq!(
+        measure_row_paints.borrow().retained().last_upload_bytes(),
+        0
+    );
+}
+
+#[sprite_ui::test]
+fn blinking_and_moving_non_block_cursors_update_decorations_when_tokens_unchanged(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    struct CursorProbe {
+        rows: crate::grid::PositionedRows,
+        row_paints: Rc<RefCell<RowPaints>>,
+        cursor: Option<CursorSnapshot>,
+    }
+
+    impl sprite_ui::Render for CursorProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut sprite_ui::Context<Self>,
+        ) -> impl IntoElement {
+            use sprite_ui::{ParentElement, Styled};
+            let paint = GridPaint::new(GridPaintSpec {
+                rows: Arc::clone(&self.rows),
+                cursor: self.cursor,
+                cursor_color: Some(unpack(0xffaa00)),
+                default_fg: unpack(0xffffff),
+                default_bg: unpack(0x112233),
+                palette: None,
+                cell_width: px(8.4),
+                cell_height: px(18.0),
+                stroke_height: px(18.0),
+                font_family: "monospace".into(),
+                font_size: px(14.0),
+                row_paints: Some(Rc::clone(&self.row_paints)),
+                focused: true,
+            });
+            sprite_ui::div().size_full().child(paint)
+        }
+    }
+
+    let row = Arc::new(vec![
+        PositionedCell {
+            column: 0,
+            columns: 1,
+            text: "A".into(),
+            style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
+            selected: false,
+            hovered_link: false,
+        },
+        PositionedCell {
+            column: 1,
+            columns: 1,
+            text: "B".into(),
+            style: plain_style(SnapshotColor::Default, SnapshotColor::Default, false),
+            selected: false,
+            hovered_link: false,
+        },
+    ]);
+    let row_paints: Rc<RefCell<RowPaints>> = Rc::default();
+    let (probe, cx) = cx.add_window_view({
+        let row_paints = Rc::clone(&row_paints);
+        move |_, _| CursorProbe {
+            rows: Arc::from([row]),
+            row_paints,
+            cursor: None,
+        }
+    });
+
+    let present_frame = |cx: &mut sprite_ui::VisualTestContext| -> CapturedSharedSurface {
+        let mut gpu = SharedCaptureGpu::default();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx);
+            window.present(&mut gpu);
+        });
+        gpu.captured
+            .take()
+            .expect("retained grid submitted via draw_retained_grid_shared")
+    };
+
+    for style in [
+        CursorStyle::Bar,
+        CursorStyle::Underline,
+        CursorStyle::BlockHollow,
+    ] {
+        let c0 = CursorSnapshot {
+            row: 0,
+            column: 0,
+            visible: true,
+            blinking: true,
+            style,
+        };
+        probe.update(cx, |p, _| p.cursor = Some(c0));
+        let on0 = present_frame(cx);
+        assert_eq!(on0.decorations.len(), 1, "{style:?}: cursor drawn at col 0");
+
+        // Unchanged frame keeps decorations Arc intact.
+        let on0_again = present_frame(cx);
+        assert!(Arc::ptr_eq(&on0.decorations, &on0_again.decorations));
+
+        // Blinking off keeps row cells Arc intact (same row tokens) but clears cursor decoration.
+        probe.update(cx, |p, _| p.cursor = None);
+        let off = present_frame(cx);
+        assert!(Arc::ptr_eq(&on0.cells, &off.cells));
+        assert!(!Arc::ptr_eq(&on0.decorations, &off.decorations));
+        assert!(
+            off.decorations.is_empty(),
+            "{style:?}: blink off removes cursor"
+        );
+
+        // Blinking back on restores cursor decoration.
+        probe.update(cx, |p, _| p.cursor = Some(c0));
+        let back_on = present_frame(cx);
+        assert!(Arc::ptr_eq(&on0.cells, &back_on.cells));
+        assert_eq!(
+            back_on.decorations.len(),
+            1,
+            "{style:?}: blink on restores cursor"
+        );
+
+        // Moving cursor to column 1 keeps row tokens identical yet moves the cursor decoration.
+        let c1 = CursorSnapshot {
+            row: 0,
+            column: 1,
+            visible: true,
+            blinking: true,
+            style,
+        };
+        probe.update(cx, |p, _| p.cursor = Some(c1));
+        let moved = present_frame(cx);
+        assert!(Arc::ptr_eq(&on0.cells, &moved.cells));
+        assert_eq!(moved.decorations.len(), 1);
+        assert!(
+            moved.decorations[0].bounds[0] > on0.decorations[0].bounds[0],
+            "{style:?}: cursor decoration x moved from {:?} to {:?}",
+            on0.decorations[0].bounds,
+            moved.decorations[0].bounds
+        );
+    }
+}
+
+#[sprite_ui::test]
+fn ascii_fast_path_skips_layout_line_and_matches_shaped_metrics(
+    cx: &mut sprite_ui::TestAppContext,
+) {
+    struct InkGuard;
+    impl Drop for InkGuard {
+        fn drop(&mut self) {
+            sprite_ui::ink_test_glyphs(false);
+        }
+    }
+    sprite_ui::ink_test_glyphs(true);
+    let _ink = InkGuard;
+
+    let (view, cx) = cx.add_window_view(|_, _| sprite_ui::view::EmptyView);
+    let _ = view;
+
+    cx.update(|window, _| {
+        let font_family: SharedString = "monospace".into();
+        let font_size = px(14.0);
+        let cell_height = px(18.0);
+        let scale = window.scale_factor();
+        let text = Arc::clone(window.text_system());
+        let primary_font_id = text.resolve_font(&terminal_font(&font_family, false, false));
+        let mut cache = sprite_ui::CellGlyphCache::new();
+        cache.set_font_size_and_scale(f32::from(font_size), scale);
+
+        sprite_ui::reset_layout_line_calls_for_test();
+        for byte in 0x20_u8..=0x7E_u8 {
+            let ch = char::from(byte);
+            let key = GlyphCacheKey::new(primary_font_id, ch, false, false);
+            let resolved = cache.resolve_or_cache(key, |_| {
+                resolve_single_char_with_window(
+                    window,
+                    &font_family,
+                    font_size,
+                    cell_height,
+                    scale,
+                    primary_font_id,
+                    ch,
+                    false,
+                    false,
+                )
+            });
+            assert!(
+                matches!(
+                    resolved,
+                    CachedCellGlyph::Resolved {
+                        is_fallback: false,
+                        ..
+                    }
+                ),
+                "ASCII {ch:?} resolved directly in primary font"
+            );
+        }
+        assert_eq!(
+            sprite_ui::layout_line_calls_for_test(),
+            0,
+            "cold-cache ASCII 0x20..=0x7E must never invoke layout_line"
+        );
+
+        // Verify direct rasterized metrics match rasterize_shaped_line_glyphs for inked ASCII.
+        for ch in ['A', 'g', '0', '@', '~'] {
+            let key = GlyphCacheKey::new(primary_font_id, ch, false, false);
+            let CachedCellGlyph::Resolved {
+                glyph_rect,
+                glyph_offset,
+                atlas_page,
+                polychrome,
+                ..
+            } = *cache.get(&key).expect("cached ASCII glyph")
+            else {
+                panic!("expected resolved glyph for {ch:?}");
+            };
+            assert!(glyph_rect[2] > 0 && glyph_rect[3] > 0);
+
+            let mut utf8 = [0_u8; 4];
+            let s = ch.encode_utf8(&mut utf8);
+            let run = TextRun {
+                len: s.len(),
+                font: terminal_font(&font_family, false, false),
+                color: rgb(0xffffff).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = text.shape_line(SharedString::new(s), font_size, &[run], None);
+            let shaped_glyph = window
+                .rasterize_shaped_line_glyphs(&line, cell_height)
+                .into_iter()
+                .next()
+                .expect("shaped glyph");
+            let expected = resolved_from_rasterized(shaped_glyph);
+            assert_eq!(
+                (glyph_rect, glyph_offset, atlas_page, polychrome),
+                expected,
+                "ASCII fast-path metrics must match rasterize_shaped_line_glyphs for {ch:?}"
+            );
+        }
+    });
+}
+
+#[sprite_ui::test]
+fn non_ascii_combining_ligature_and_emoji_use_layout_line(cx: &mut sprite_ui::TestAppContext) {
+    struct InkGuard;
+    impl Drop for InkGuard {
+        fn drop(&mut self) {
+            sprite_ui::ink_test_glyphs(false);
+        }
+    }
+    sprite_ui::ink_test_glyphs(true);
+    let _ink = InkGuard;
+
+    let (_view, cx) = cx.add_window_view(|_, _| sprite_ui::view::EmptyView);
+
+    cx.update(|window, _| {
+        let font_family: SharedString = "monospace".into();
+        let font_size = px(14.0);
+        let cell_height = px(18.0);
+        let scale = window.scale_factor();
+        let text = Arc::clone(window.text_system());
+        let primary_font_id = text.resolve_font(&terminal_font(&font_family, false, false));
+
+        // 1. Non-ASCII CJK character ('界')
+        sprite_ui::reset_layout_line_calls_for_test();
+        let _ = resolve_single_char_with_window(
+            window,
+            &font_family,
+            font_size,
+            cell_height,
+            scale,
+            primary_font_id,
+            '界',
+            false,
+            false,
+        );
+        assert!(
+            sprite_ui::layout_line_calls_for_test() > 0,
+            "non-ASCII '界' must use layout_line"
+        );
+
+        // 2. Single-scalar emoji ('🦀')
+        sprite_ui::reset_layout_line_calls_for_test();
+        let _ = resolve_single_char_with_window(
+            window,
+            &font_family,
+            font_size,
+            cell_height,
+            scale,
+            primary_font_id,
+            '🦀',
+            false,
+            false,
+        );
+        assert!(
+            sprite_ui::layout_line_calls_for_test() > 0,
+            "emoji '🦀' must use layout_line"
+        );
+
+        // 3. Combining mark cluster ("e\u{0301}")
+        sprite_ui::reset_layout_line_calls_for_test();
+        let _ = resolve_cluster_with_window(
+            window,
+            &font_family,
+            "e\u{0301}",
+            font_size,
+            cell_height,
+            false,
+            false,
+        );
+        assert!(
+            sprite_ui::layout_line_calls_for_test() > 0,
+            "combining mark \"e\\u{{0301}}\" must use layout_line"
+        );
+
+        // 4. Ligature / multi-char cluster ("fi")
+        sprite_ui::reset_layout_line_calls_for_test();
+        let _ = resolve_cluster_with_window(
+            window,
+            &font_family,
+            "fi",
+            font_size,
+            cell_height,
+            false,
+            false,
+        );
+        assert!(
+            sprite_ui::layout_line_calls_for_test() > 0,
+            "ligature/multi-char cluster \"fi\" must use layout_line"
+        );
+
+        // 5. ZWJ emoji sequence ("👩🏽\u{200D}💻")
+        sprite_ui::reset_layout_line_calls_for_test();
+        let _ = resolve_cluster_with_window(
+            window,
+            &font_family,
+            "👩🏽\u{200D}💻",
+            font_size,
+            cell_height,
+            false,
+            false,
+        );
+        assert!(
+            sprite_ui::layout_line_calls_for_test() > 0,
+            "ZWJ emoji sequence must use layout_line"
+        );
+    });
 }

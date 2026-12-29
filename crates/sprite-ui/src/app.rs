@@ -1220,6 +1220,8 @@ impl App {
             show: options.show,
             window_min_size: options.window_min_size,
             tabbing_identifier: options.tabbing_identifier.clone(),
+            atlas_page_size: options.atlas_page_size,
+            vram_budget_bytes: options.vram_budget_bytes,
         };
 
         let platform_window = match self.platform.open_window(any_handle, params) {
@@ -1388,11 +1390,12 @@ impl App {
             }));
         }
 
-        let mut window = Box::new(Window::new(
+        let mut window = Box::new(Window::new_with_limits(
             any_handle,
             platform_window,
             Arc::clone(&self.text_system),
             Rc::clone(&invalidator),
+            options.atlas_page_size,
         ));
         let self_ref = &mut *self;
         let root_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

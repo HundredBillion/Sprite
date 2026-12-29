@@ -90,18 +90,30 @@ fn open_window(
     let startup = std::time::Instant::now();
     // Read before the window exists, so a session never starts under one set of
     // settings and is then told about another.
-    let (settings, complaints) = match &args.config {
+    let (mut settings, complaints) = match &args.config {
         // Explicit, so it wins over discovery — and must be there: a named
         // file that cannot be read is said rather than silently replaced.
         Some(path) => Settings::load_explicit(path),
         None => Settings::load(),
     };
+    if args.low_memory {
+        settings.apply_low_memory();
+    }
     if !complaints.0.is_empty() {
         tracing::warn!(target: "sprite_app::configuration", count = complaints.0.len(), "configuration complaints");
     }
     for complaint in complaints.0 {
         eprintln!("sprite: {complaint}");
     }
+    let (atlas_page_size, vram_budget_bytes) = if settings.is_compact() {
+        Workspace::init_compact_runtime();
+        (
+            Some(Settings::COMPACT_ATLAS_PAGE_SIZE),
+            Some(Settings::COMPACT_VRAM_BUDGET_BYTES),
+        )
+    } else {
+        (None, None)
+    };
     tracing::debug!(target: "sprite_app::startup", elapsed_ms = startup.elapsed().as_millis() as u64, "configuration read");
 
     Application::new().run(move |cx: &mut App| {
@@ -114,11 +126,12 @@ fn open_window(
             async {}
         })
         .detach();
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", feature = "svg-surfaces"))]
         reference_fonts::install(cx);
         let bounds = Bounds::centered(None, size(px(960.0), px(640.0)), cx);
         let command = args.command.clone();
         let config_path = args.config.clone();
+        let low_memory = args.low_memory;
         let window = cx
             .open_window(
                 WindowOptions {
@@ -131,12 +144,22 @@ fn open_window(
                         title: Some("Sprite".into()),
                         ..Default::default()
                     }),
+                    atlas_page_size,
+                    vram_budget_bytes,
                     ..Default::default()
                 },
                 |window, cx| {
                     tracing::debug!(target: "sprite_app::startup", elapsed_ms = startup.elapsed().as_millis() as u64, "window created");
-                    let view =
-                        cx.new(|cx| Workspace::new(command, settings, config_path, window, cx));
+                    let view = cx.new(|cx| {
+                        Workspace::new_with_low_memory(
+                            command,
+                            settings,
+                            config_path,
+                            low_memory,
+                            window,
+                            cx,
+                        )
+                    });
                     window.focus(&view.focus_handle(cx));
                     view
                 },

@@ -659,9 +659,9 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 | `siphasher` | 1.0.3 | MIT/Apache-2.0 | https://github.com/jedisct1/rust-siphash |
 | `slotmap` | 1.1.1 | Zlib | https://github.com/orlp/slotmap |
 | `smallvec` | 1.15.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-smallvec |
-| `sprite-pane` | 0.10.1 | MIT OR Apache-2.0 |  |
-| `sprite-ui` | 0.10.1 | MIT OR Apache-2.0 |  |
-| `sprite-ui-macros` | 0.10.1 | MIT OR Apache-2.0 |  |
+| `sprite-pane` | 0.10.2 | MIT OR Apache-2.0 |  |
+| `sprite-ui` | 0.10.2 | MIT OR Apache-2.0 |  |
+| `sprite-ui-macros` | 0.10.2 | MIT OR Apache-2.0 |  |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/stable_deref_trait |
 | `strict-num` | 0.1.1 | MIT | https://github.com/RazrFalcon/strict-num |
 | `string_cache` | 0.8.9 | MIT OR Apache-2.0 | https://github.com/servo/string-cache |
