@@ -4497,6 +4497,10 @@ git commit -m "chore: records and software Vulkan in CI for the Linux renderer (
 
 The code above ran in a throwaway copy. The renderer tests passed on this laptop's Intel GPU and on the software driver. `new_for_window` was tried in a real Wayland window under an invisible `sway`: a screenshot had the exact colors drawn, and drawing continued after a resize and a simulated GPU loss.
 
+## Found by CI
+
+Task 2's diff leaves `DEV_W`, `DEV_H` and `SCALE` unused on Windows, which lint rejects. The branch limits them to Linux and macOS, like the code that uses them.
+
 ## Not in this step
 
 - Nothing uses `WgpuGpu` in the running application until PRD step 4. The limits on processor use, memory, drawing time and binary size are measured after that.
