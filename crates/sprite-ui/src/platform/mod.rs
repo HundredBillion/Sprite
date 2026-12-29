@@ -582,6 +582,10 @@ pub struct WindowOptions {
     pub window_decorations: Option<WindowDecorations>,
     /// macOS window tabbing group identifier.
     pub tabbing_identifier: Option<String>,
+    /// Optional glyph atlas page side length in device pixels (`None` uses default `1024`).
+    pub atlas_page_size: Option<u32>,
+    /// Optional GPU VRAM budget ceiling in bytes (`None` uses default `512 MiB`).
+    pub vram_budget_bytes: Option<usize>,
 }
 
 impl Default for WindowOptions {
@@ -601,6 +605,8 @@ impl Default for WindowOptions {
             window_min_size: None,
             window_decorations: None,
             tabbing_identifier: None,
+            atlas_page_size: None,
+            vram_budget_bytes: None,
         }
     }
 }
@@ -628,6 +634,10 @@ pub struct WindowParams {
     pub window_min_size: Option<Size<Pixels>>,
     /// Tabbing identifier.
     pub tabbing_identifier: Option<String>,
+    /// Optional glyph atlas page side length in device pixels (`None` uses default `1024`).
+    pub atlas_page_size: Option<u32>,
+    /// Optional GPU VRAM budget ceiling in bytes (`None` uses default `512 MiB`).
+    pub vram_budget_bytes: Option<usize>,
 }
 
 /// Mouse cursor shape.
@@ -1308,6 +1318,7 @@ impl DerefMut for LineWrapperHandle {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static INK_TEST_GLYPHS: Cell<bool> = const { Cell::new(false) };
+    static LAYOUT_LINE_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Enables or disables em-box glyph rasterization on the current thread for headless visual tests.
@@ -1320,6 +1331,23 @@ pub fn ink_test_glyphs(enabled: bool) {
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_glyphs_inked() -> bool {
     INK_TEST_GLYPHS.with(Cell::get)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn record_layout_line_call() {
+    LAYOUT_LINE_CALLS.with(|cell| cell.set(cell.get().saturating_add(1)));
+}
+
+/// Resets the per-thread `TextBackend::layout_line` invocation counter to zero for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_layout_line_calls_for_test() {
+    LAYOUT_LINE_CALLS.with(|cell| cell.set(0));
+}
+
+/// Returns the number of `TextBackend::layout_line` calls recorded on the current thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn layout_line_calls_for_test() -> usize {
+    LAYOUT_LINE_CALLS.with(Cell::get)
 }
 
 /// Platform text shaping and rasterization backend (implemented by CoreText in M3).
@@ -1961,6 +1989,8 @@ impl TextBackend for NoopTextBackend {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        #[cfg(any(test, feature = "test-support"))]
+        record_layout_line_call();
         let char_advance = px(font_size.0 * 0.6);
         let mut shaped_runs = Vec::with_capacity(runs.len());
         let mut byte_cursor = 0;

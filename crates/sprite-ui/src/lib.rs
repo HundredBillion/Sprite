@@ -92,7 +92,10 @@ pub use platform::{
     WindowTextSystem, font,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use platform::{ink_test_glyphs, test_glyphs_inked};
+pub use platform::{
+    ink_test_glyphs, layout_line_calls_for_test, reset_layout_line_calls_for_test,
+    test_glyphs_inked,
+};
 pub use retained::{
     CachedCellGlyph, CellGlyphCache, GlyphCacheKey, MutableTexture, OverflowGlyph, RetainedGrid,
     TexturePlacement,

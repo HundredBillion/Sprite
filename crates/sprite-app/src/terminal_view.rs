@@ -152,8 +152,6 @@ pub struct TerminalView {
     pending_link_click: Option<u64>,
     hovered_cell: Option<sprite_term::CellPosition>,
     layout_cache: crate::grid::LayoutCache,
-    /// Shaped glyphs kept between frames, beside the layout they belong to.
-    shape_cache: std::rc::Rc<std::cell::RefCell<crate::grid_paint::ShapeCache>>,
     /// Rows the grid painted in earlier frames, replayed while unchanged.
     row_paints: std::rc::Rc<std::cell::RefCell<crate::grid_paint::RowPaints>>,
     hovered_link: Option<(u64, sprite_term::HyperlinkSpan)>,
@@ -629,7 +627,6 @@ impl TerminalView {
             hovered_cell: None,
             hovered_link: None,
             layout_cache: Default::default(),
-            shape_cache: Default::default(),
             row_paints: Default::default(),
             hover_request: None,
             hover_basis: None,
@@ -740,7 +737,6 @@ impl TerminalView {
             hovered_cell: None,
             hovered_link: None,
             layout_cache: Default::default(),
-            shape_cache: Default::default(),
             row_paints: Default::default(),
             hover_request: None,
             hover_basis: None,

@@ -1200,6 +1200,20 @@ fn buttonless_reporting_preserves_hyperlink_hover_and_owns_plain_clicks(
         ));
         let link = view.read_with(cx, |view, _| view.hovered_link);
         cx.simulate_mouse_move(inside, None, sprite_ui::Modifiers::default());
+        // If ConPTY delivered a fresh snapshot generation between the two moves,
+        // `on_mouse_move` invalidates the stale-generation cache and kicks off an
+        // async re-query for the same link; otherwise hover stays populated inline.
+        let generation_advanced = view.read_with(cx, |view, _| {
+            link.map(|(generation, _)| generation)
+                != view.bundle.as_ref().map(|bundle| bundle.generation)
+        });
+        if generation_advanced {
+            executor.block_test(crate::test_blocking_wait::condition(
+                &view,
+                cx,
+                |view, _| view.hovered_link.is_some(),
+            ));
+        }
         view.read_with(cx, |view, _| {
             let (generation, span) = view
                 .hovered_link

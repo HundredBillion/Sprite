@@ -1271,8 +1271,14 @@ impl MacWindow {
             DevicePixels((req_w as f32 * scale_factor).round().max(1.0) as i32),
             DevicePixels((req_h as f32 * scale_factor).round().max(1.0) as i32),
         );
-        let gpu = MetalGpu::new_for_layer(metal_layer.clone(), dev_viewport, scale_factor)
-            .map_err(|err| PlatformError::WindowCreationFailed(err.to_string()))?;
+        let gpu = MetalGpu::new_for_layer_with_limits(
+            metal_layer.clone(),
+            dev_viewport,
+            scale_factor,
+            params.atlas_page_size,
+            params.vram_budget_bytes,
+        )
+        .map_err(|err| PlatformError::WindowCreationFailed(err.to_string()))?;
 
         let state = Rc::new(RefCell::new(MacWindowState {
             mtm,
@@ -1871,6 +1877,8 @@ mod tests {
                     is_minimizable: true,
                     window_min_size: None,
                     tabbing_identifier: None,
+                    atlas_page_size: None,
+                    vram_budget_bytes: None,
                     focus: false,
                     show: false,
                 },
