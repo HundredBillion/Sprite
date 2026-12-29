@@ -4260,8 +4260,11 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     const DEV_W: u32 = 160;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     const DEV_H: u32 = 64;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     const SCALE: f32 = 2.0;
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
