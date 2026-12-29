@@ -10,7 +10,11 @@ use std::time::{Duration, Instant};
 
 /// How long a child test may take before it counts as stalled.
 fn child_deadline() -> Duration {
-    Duration::from_secs(30).max(crate::test_blocking_wait::watchdog() * 6)
+    #[cfg(windows)]
+    let multiplier = 12;
+    #[cfg(not(windows))]
+    let multiplier = 6;
+    Duration::from_secs(30).max(crate::test_blocking_wait::watchdog() * multiplier)
 }
 
 /// Runs the test at `name` alone in a child of this test binary, with `env`

@@ -103,18 +103,15 @@ fn surface_allocation_probe() {
         "grid cell_bytes={} create allocations={a} bytes={b}",
         std::mem::size_of::<Cell>()
     );
-    let shapes = std::rc::Rc::default();
-    let (_, a, b) =
-        measure(|| render::render_grid(&mut grid, &Highlights::default(), &metrics, &shapes));
+    let (_, a, b) = measure(|| render::render_grid(&mut grid, &Highlights::default(), &metrics));
     println!("grid first render allocations={a} bytes={b}");
-    let (_, a, b) =
-        measure(|| render::render_grid(&mut grid, &Highlights::default(), &metrics, &shapes));
+    let (_, a, b) = measure(|| render::render_grid(&mut grid, &Highlights::default(), &metrics));
     println!("grid idle render allocations={a} bytes={b}");
     assert!(a <= 1 && b <= 1_024);
     let op = parse_ops(&json!({"type":"rows","rows":[{"row":30,"cells":[["👩‍💻",2]]}]})).unwrap();
     let (_, a, b) = measure(|| {
         grid.apply_all(op).unwrap();
-        render::render_grid(&mut grid, &Highlights::default(), &metrics, &shapes)
+        render::render_grid(&mut grid, &Highlights::default(), &metrics)
     });
     println!("grid one-row update/render allocations={a} bytes={b}");
     // Interning the changed cell's text allocates once: the lookup key and the
