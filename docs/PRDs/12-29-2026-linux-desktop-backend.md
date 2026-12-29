@@ -175,8 +175,10 @@ A configured family that is missing still produces today's notice.
 - Support fractional scaling and moving between displays with different scales.
 - Draw only when something changed. Pause frame callbacks when idle and wake on
   input, terminal output or resize.
-- Send ordinary keys to `terminal_view` through `KeyTextScope`, so typing works
-  at the end of this step.
+- Send ordinary keys to `terminal_view`, then as text if nothing used them, so
+  typing works at the end of this step. `KeyTextScope` is not needed: it tells
+  macOS's one text callback which text came from a key, and `Keyboard` already
+  reports keys and composed text separately.
 
 At the end of this step Sprite opens and can be typed in.
 
