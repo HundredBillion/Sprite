@@ -238,12 +238,47 @@ struct PendingBufferBlit {
     size: usize,
 }
 
+struct PersistentAuxBuffer<T> {
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    capacity_bytes: usize,
+    len: usize,
+    confirmed_arc: Option<Arc<[T]>>,
+}
+
 struct PersistentGridBuffer {
     buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     capacity_cells: usize,
     cell_count: usize,
     cols: usize,
-    confirmed_slot_generations: Vec<u64>,
+    confirmed_slot_generations: Arc<[u64]>,
+    row_slots_buf: Option<PersistentAuxBuffer<u32>>,
+    overflow_buf: Option<PersistentAuxBuffer<OverflowGlyph>>,
+    decorations_buf: Option<PersistentAuxBuffer<GridDecorationInstance>>,
+}
+
+impl PersistentGridBuffer {
+    fn retire_into(
+        self,
+        frame_token: FrameToken,
+        retirement_ring: &mut RetirementRing<RetiredGpuResource>,
+    ) {
+        retirement_ring.retire(frame_token, RetiredGpuResource::Buffer(self.buffer));
+        if let Some(aux) = self.row_slots_buf {
+            retirement_ring.retire(frame_token, RetiredGpuResource::Buffer(aux.buffer));
+        }
+        if let Some(aux) = self.overflow_buf {
+            retirement_ring.retire(frame_token, RetiredGpuResource::Buffer(aux.buffer));
+        }
+        if let Some(aux) = self.decorations_buf {
+            retirement_ring.retire(frame_token, RetiredGpuResource::Buffer(aux.buffer));
+        }
+    }
+}
+
+enum PendingAuxCommit {
+    RowSlots(GridId, Arc<[u32]>),
+    Overflow(GridId, Arc<[OverflowGlyph]>),
+    Decorations(GridId, Arc<[GridDecorationInstance]>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -335,18 +370,22 @@ struct DirtyCellRun {
 }
 
 enum QueuedGridCells {
-    Transient(Vec<GridCellInstance>),
+    Transient(Arc<[GridCellInstance]>),
     PersistentFull {
         grid_id: GridId,
         cols: usize,
-        cells: Vec<GridCellInstance>,
-        slot_generations: Vec<u64>,
+        cells: Arc<[GridCellInstance]>,
+        slot_generations: Arc<[u64]>,
     },
     PersistentDelta {
         grid_id: GridId,
         cell_count: usize,
         runs: Vec<DirtyCellRun>,
-        slot_generations: Vec<u64>,
+        slot_generations: Arc<[u64]>,
+    },
+    PersistentUnchanged {
+        grid_id: GridId,
+        cell_count: usize,
     },
 }
 
@@ -355,19 +394,21 @@ impl QueuedGridCells {
         match self {
             Self::Transient(cells) => cells.len(),
             Self::PersistentFull { cells, .. } => cells.len(),
-            Self::PersistentDelta { cell_count, .. } => *cell_count,
+            Self::PersistentDelta { cell_count, .. }
+            | Self::PersistentUnchanged { cell_count, .. } => *cell_count,
         }
     }
 }
 
 struct QueuedGrid {
+    grid_id: GridId,
     bounds: Bounds<ScaledPixels>,
     clip: Bounds<ScaledPixels>,
     cell_size: Size<ScaledPixels>,
-    row_slots: Vec<u32>,
+    row_slots: Arc<[u32]>,
     cells: QueuedGridCells,
-    overflow_glyphs: Vec<OverflowGlyph>,
-    decorations: Vec<GridDecorationInstance>,
+    overflow_glyphs: Arc<[OverflowGlyph]>,
+    decorations: Arc<[GridDecorationInstance]>,
     placements: Vec<TexturePlacementRef>,
 }
 
@@ -422,6 +463,8 @@ pub struct MetalGpu {
     pending_atlas_uploads: Vec<PendingAtlasUpload>,
     last_frame_grid_upload_bytes: usize,
     last_frame_grid_buffer_allocs: usize,
+    last_frame_grid_aux_upload_bytes: usize,
+    last_frame_grid_aux_buffer_allocs: usize,
     last_frame_texture_upload_bytes: usize,
     last_frame_draw_calls: usize,
     #[cfg(test)]
@@ -659,12 +702,23 @@ fn write_to_shared_buffer(
 impl MetalGpu {
     /// Creates a headless offscreen [`MetalGpu`] targeting a `BGRA8Unorm_sRGB` `MTLTexture`.
     pub fn new_offscreen(width: u32, height: u32, scale_factor: f32) -> Result<Self, GpuError> {
+        Self::new_offscreen_with_limits(width, height, scale_factor, None, None)
+    }
+
+    /// Creates a headless offscreen [`MetalGpu`] with optional atlas page size and VRAM budget limits.
+    pub fn new_offscreen_with_limits(
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+        atlas_page_size: Option<u32>,
+        vram_budget_bytes: Option<usize>,
+    ) -> Result<Self, GpuError> {
         let w = width.clamp(1, MAX_TEXTURE_DIMENSION);
         let h = height.clamp(1, MAX_TEXTURE_DIMENSION);
         let device = MTLCreateSystemDefaultDevice()
             .ok_or_else(|| GpuError::Backend("no Metal GPU device available".into()))?;
         let target_tex = create_offscreen_texture(&device, w, h)?;
-        Self::with_device_and_target(
+        Self::with_device_and_target_with_limits(
             device,
             RenderTarget::Offscreen {
                 texture: target_tex,
@@ -673,6 +727,8 @@ impl MetalGpu {
             },
             Size::new(DevicePixels(w as i32), DevicePixels(h as i32)),
             scale_factor,
+            atlas_page_size,
+            vram_budget_bytes,
         )
     }
 
@@ -681,6 +737,18 @@ impl MetalGpu {
         layer: Retained<CAMetalLayer>,
         viewport: Size<DevicePixels>,
         scale_factor: f32,
+    ) -> Result<Self, GpuError> {
+        Self::new_for_layer_with_limits(layer, viewport, scale_factor, None, None)
+    }
+
+    /// Creates a [`MetalGpu`] presenting directly into a `CAMetalLayer` with optional
+    /// atlas page size and VRAM budget limits.
+    pub fn new_for_layer_with_limits(
+        layer: Retained<CAMetalLayer>,
+        viewport: Size<DevicePixels>,
+        scale_factor: f32,
+        atlas_page_size: Option<u32>,
+        vram_budget_bytes: Option<usize>,
     ) -> Result<Self, GpuError> {
         let scale = sanitize_scale(scale_factor);
         let device = MTLCreateSystemDefaultDevice()
@@ -695,14 +763,23 @@ impl MetalGpu {
             f64::from(viewport.width.0.max(1)),
             f64::from(viewport.height.0.max(1)),
         ));
-        Self::with_device_and_target(device, RenderTarget::Layer(layer), viewport, scale)
+        Self::with_device_and_target_with_limits(
+            device,
+            RenderTarget::Layer(layer),
+            viewport,
+            scale,
+            atlas_page_size,
+            vram_budget_bytes,
+        )
     }
 
-    fn with_device_and_target(
+    fn with_device_and_target_with_limits(
         device: Retained<ProtocolObject<dyn MTLDevice>>,
         target: RenderTarget,
         viewport: Size<DevicePixels>,
         scale_factor: f32,
+        atlas_page_size: Option<u32>,
+        vram_budget_bytes: Option<usize>,
     ) -> Result<Self, GpuError> {
         let queue = device
             .newCommandQueue()
@@ -802,7 +879,12 @@ impl MetalGpu {
         };
 
         let completed_frame = Arc::new(AtomicU64::new(0));
-        let mut atlases = AtlasSet::new();
+        let page_size = atlas_page_size
+            .unwrap_or(crate::gpu::atlas::DEFAULT_ATLAS_PAGE_SIZE)
+            .max(16);
+        let vram_limit = vram_budget_bytes.unwrap_or(DEFAULT_VRAM_BUDGET_BYTES);
+        let mut atlases =
+            AtlasSet::with_page_size_and_cap(page_size, crate::gpu::atlas::ATLAS_BYTE_CAP);
         atlases
             .monochrome
             .inner_mut()
@@ -846,7 +928,7 @@ impl MetalGpu {
             },
             textures: FxHashMap::default(),
             grid_buffers: FxHashMap::default(),
-            vram_budget: VramBudget::new(DEFAULT_VRAM_BUDGET_BYTES),
+            vram_budget: VramBudget::new(vram_limit),
             retirement_ring: RetirementRing::new(),
             queued_draws: Vec::new(),
             pending_texture_uploads: Vec::new(),
@@ -855,6 +937,8 @@ impl MetalGpu {
             pending_atlas_uploads: Vec::new(),
             last_frame_grid_upload_bytes: 0,
             last_frame_grid_buffer_allocs: 0,
+            last_frame_grid_aux_upload_bytes: 0,
+            last_frame_grid_aux_buffer_allocs: 0,
             last_frame_texture_upload_bytes: 0,
             last_frame_draw_calls: 0,
             #[cfg(test)]
@@ -880,6 +964,22 @@ impl MetalGpu {
     /// Returns the number of persistent grid cell buffers allocated during the last submitted frame.
     pub const fn last_frame_grid_buffer_allocs(&self) -> usize {
         self.last_frame_grid_buffer_allocs
+    }
+
+    /// Returns the number of persistent grid auxiliary bytes (`row_slots`, `overflow_glyphs`,
+    /// `decorations`) uploaded during the last submitted frame.
+    pub const fn last_frame_grid_aux_upload_bytes(&self) -> usize {
+        self.last_frame_grid_aux_upload_bytes
+    }
+
+    /// Returns the number of persistent grid auxiliary buffers allocated during the last submitted frame.
+    pub const fn last_frame_grid_aux_buffer_allocs(&self) -> usize {
+        self.last_frame_grid_aux_buffer_allocs
+    }
+
+    /// Returns a reference to this backend's [`VramBudget`].
+    pub const fn vram_budget(&self) -> &VramBudget {
+        &self.vram_budget
     }
 
     /// Returns the number of texture bytes uploaded during the last submitted frame.
@@ -1407,15 +1507,76 @@ impl MetalGpu {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn sync_aux_buffer<T: bytemuck::Pod + PartialEq>(
+        device: &ProtocolObject<dyn MTLDevice>,
+        frame_slot: &mut FrameSlot,
+        retirement_ring: &mut RetirementRing<RetiredGpuResource>,
+        frame_token: FrameToken,
+        aux_slot: &mut Option<PersistentAuxBuffer<T>>,
+        data: &Arc<[T]>,
+        upload_bytes: &mut usize,
+        buffer_allocs: &mut usize,
+        pending_blits: &mut Vec<PendingBufferBlit>,
+    ) -> Result<bool, GpuError> {
+        if data.is_empty() {
+            return Ok(false);
+        }
+        if let Some(aux) = aux_slot.as_ref()
+            && aux.len == data.len()
+            && aux.confirmed_arc.as_ref().is_some_and(|prev| {
+                prev.len() == data.len() && (Arc::ptr_eq(prev, data) || **prev == **data)
+            })
+        {
+            return Ok(false);
+        }
+        let bytes = bytemuck::cast_slice::<T, u8>(data);
+        if bytes.is_empty() {
+            return Ok(false);
+        }
+        let dst_buffer = if let Some(aux) = aux_slot.as_mut()
+            && aux.capacity_bytes >= bytes.len()
+        {
+            aux.len = data.len();
+            aux.confirmed_arc = None;
+            aux.buffer.clone()
+        } else {
+            let new_buf = create_private_buffer(device, bytes.len())?;
+            *buffer_allocs = buffer_allocs.saturating_add(1);
+            let new_cap = new_buf.length();
+            if let Some(old_aux) = aux_slot.replace(PersistentAuxBuffer {
+                buffer: new_buf.clone(),
+                capacity_bytes: new_cap,
+                len: data.len(),
+                confirmed_arc: None,
+            }) {
+                retirement_ring.retire(frame_token, RetiredGpuResource::Buffer(old_aux.buffer));
+            }
+            new_buf
+        };
+        let staging_offset =
+            Self::alloc_staging(device, frame_slot, retirement_ring, frame_token, bytes)?;
+        *upload_bytes = upload_bytes.saturating_add(bytes.len());
+        pending_blits.push(PendingBufferBlit {
+            staging_offset,
+            dst_buffer,
+            dst_offset: 0,
+            size: bytes.len(),
+        });
+        Ok(true)
+    }
+
     fn prepare_persistent_grid_buffer(
         &mut self,
         slot_idx: usize,
         g: &QueuedGrid,
-        pending_gen_commits: &mut Vec<(GridId, Vec<u64>)>,
+        pending_gen_commits: &mut Vec<(GridId, Arc<[u64]>)>,
+        pending_aux_commits: &mut Vec<PendingAuxCommit>,
     ) -> Result<(), GpuError> {
         let frame_token = self.current_frame_token();
         match &g.cells {
-            QueuedGridCells::Transient(_) => Ok(()),
+            QueuedGridCells::Transient(_) => return Ok(()),
+            QueuedGridCells::PersistentUnchanged { .. } => {}
             QueuedGridCells::PersistentFull {
                 grid_id,
                 cols,
@@ -1435,24 +1596,34 @@ impl MetalGpu {
                     let new_buf = create_private_buffer(&self.device, bytes.len())?;
                     self.last_frame_grid_buffer_allocs =
                         self.last_frame_grid_buffer_allocs.saturating_add(1);
-                    if let Some(old_rec) = self.grid_buffers.insert(
-                        *grid_id,
-                        PersistentGridBuffer {
-                            buffer: new_buf.clone(),
-                            capacity_cells: cell_count,
-                            cell_count,
-                            cols: *cols,
-                            confirmed_slot_generations: Vec::new(),
-                        },
-                    ) {
+                    if let Some(rec) = self.grid_buffers.get_mut(grid_id) {
+                        let old_buf = std::mem::replace(&mut rec.buffer, new_buf.clone());
                         self.retirement_ring
-                            .retire(frame_token, RetiredGpuResource::Buffer(old_rec.buffer));
+                            .retire(frame_token, RetiredGpuResource::Buffer(old_buf));
+                        rec.capacity_cells = cell_count;
+                        rec.cell_count = cell_count;
+                        rec.cols = *cols;
+                        rec.confirmed_slot_generations = Arc::from([]);
+                    } else {
+                        self.grid_buffers.insert(
+                            *grid_id,
+                            PersistentGridBuffer {
+                                buffer: new_buf.clone(),
+                                capacity_cells: cell_count,
+                                cell_count,
+                                cols: *cols,
+                                confirmed_slot_generations: Arc::from([]),
+                                row_slots_buf: None,
+                                overflow_buf: None,
+                                decorations_buf: None,
+                            },
+                        );
                     }
                     new_buf
                 } else if let Some(rec) = self.grid_buffers.get_mut(grid_id) {
                     rec.cell_count = cell_count;
                     rec.cols = *cols;
-                    rec.confirmed_slot_generations.clear();
+                    rec.confirmed_slot_generations = Arc::from([]);
                     rec.buffer.clone()
                 } else {
                     return Ok(());
@@ -1473,8 +1644,7 @@ impl MetalGpu {
                     dst_offset: 0,
                     size: bytes.len(),
                 });
-                pending_gen_commits.push((*grid_id, slot_generations.clone()));
-                Ok(())
+                pending_gen_commits.push((*grid_id, Arc::clone(slot_generations)));
             }
             QueuedGridCells::PersistentDelta {
                 grid_id,
@@ -1485,44 +1655,101 @@ impl MetalGpu {
                 if !is_grid_live(*grid_id) {
                     return Ok(());
                 }
-                if runs.is_empty() {
-                    return Ok(());
-                }
-                let Some(rec) = self.grid_buffers.get(grid_id) else {
-                    return Ok(());
-                };
-                let dst_buffer = rec.buffer.clone();
-                let stride = std::mem::size_of::<GridCellInstance>();
-                for run in runs {
-                    let run_bytes = bytemuck::cast_slice::<GridCellInstance, u8>(&run.cells);
-                    if run_bytes.is_empty() {
-                        continue;
+                if !runs.is_empty()
+                    && let Some(rec) = self.grid_buffers.get(grid_id)
+                {
+                    let dst_buffer = rec.buffer.clone();
+                    let stride = std::mem::size_of::<GridCellInstance>();
+                    for run in runs {
+                        let run_bytes = bytemuck::cast_slice::<GridCellInstance, u8>(&run.cells);
+                        if run_bytes.is_empty() {
+                            continue;
+                        }
+                        let dst_offset = run.dst_cell_offset.saturating_mul(stride);
+                        if dst_offset.saturating_add(run_bytes.len()) > dst_buffer.length() {
+                            continue;
+                        }
+                        let staging_offset = Self::alloc_staging(
+                            &self.device,
+                            &mut self.frame_slots[slot_idx],
+                            &mut self.retirement_ring,
+                            frame_token,
+                            run_bytes,
+                        )?;
+                        self.last_frame_grid_upload_bytes = self
+                            .last_frame_grid_upload_bytes
+                            .saturating_add(run_bytes.len());
+                        self.pending_buffer_blits.push(PendingBufferBlit {
+                            staging_offset,
+                            dst_buffer: dst_buffer.clone(),
+                            dst_offset,
+                            size: run_bytes.len(),
+                        });
                     }
-                    let dst_offset = run.dst_cell_offset.saturating_mul(stride);
-                    if dst_offset.saturating_add(run_bytes.len()) > dst_buffer.length() {
-                        continue;
-                    }
-                    let staging_offset = Self::alloc_staging(
-                        &self.device,
-                        &mut self.frame_slots[slot_idx],
-                        &mut self.retirement_ring,
-                        frame_token,
-                        run_bytes,
-                    )?;
-                    self.last_frame_grid_upload_bytes = self
-                        .last_frame_grid_upload_bytes
-                        .saturating_add(run_bytes.len());
-                    self.pending_buffer_blits.push(PendingBufferBlit {
-                        staging_offset,
-                        dst_buffer: dst_buffer.clone(),
-                        dst_offset,
-                        size: run_bytes.len(),
-                    });
+                    pending_gen_commits.push((*grid_id, Arc::clone(slot_generations)));
                 }
-                pending_gen_commits.push((*grid_id, slot_generations.clone()));
-                Ok(())
             }
         }
+
+        if g.grid_id.is_valid()
+            && is_grid_live(g.grid_id)
+            && let Some(rec) = self.grid_buffers.get_mut(&g.grid_id)
+        {
+            if Self::sync_aux_buffer(
+                &self.device,
+                &mut self.frame_slots[slot_idx],
+                &mut self.retirement_ring,
+                frame_token,
+                &mut rec.row_slots_buf,
+                &g.row_slots,
+                &mut self.last_frame_grid_aux_upload_bytes,
+                &mut self.last_frame_grid_aux_buffer_allocs,
+                &mut self.pending_buffer_blits,
+            )? {
+                pending_aux_commits.push(PendingAuxCommit::RowSlots(
+                    g.grid_id,
+                    Arc::clone(&g.row_slots),
+                ));
+            }
+            if Self::sync_aux_buffer(
+                &self.device,
+                &mut self.frame_slots[slot_idx],
+                &mut self.retirement_ring,
+                frame_token,
+                &mut rec.overflow_buf,
+                &g.overflow_glyphs,
+                &mut self.last_frame_grid_aux_upload_bytes,
+                &mut self.last_frame_grid_aux_buffer_allocs,
+                &mut self.pending_buffer_blits,
+            )? {
+                pending_aux_commits.push(PendingAuxCommit::Overflow(
+                    g.grid_id,
+                    Arc::clone(&g.overflow_glyphs),
+                ));
+            }
+            let all_decorations_valid = g.decorations.iter().all(|d| {
+                d.bounds.iter().all(|v| v.is_finite()) && d.bounds[2] > 0.0 && d.bounds[3] > 0.0
+            });
+            if all_decorations_valid
+                && Self::sync_aux_buffer(
+                    &self.device,
+                    &mut self.frame_slots[slot_idx],
+                    &mut self.retirement_ring,
+                    frame_token,
+                    &mut rec.decorations_buf,
+                    &g.decorations,
+                    &mut self.last_frame_grid_aux_upload_bytes,
+                    &mut self.last_frame_grid_aux_buffer_allocs,
+                    &mut self.pending_buffer_blits,
+                )?
+            {
+                pending_aux_commits.push(PendingAuxCommit::Decorations(
+                    g.grid_id,
+                    Arc::clone(&g.decorations),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn commit_with_completion(
@@ -1825,10 +2052,7 @@ impl MetalGpu {
             .collect();
         for grid_id in stale_grid_ids {
             if let Some(rec) = self.grid_buffers.remove(&grid_id) {
-                self.retirement_ring.retire(
-                    self.current_frame_token(),
-                    RetiredGpuResource::Buffer(rec.buffer),
-                );
+                rec.retire_into(self.current_frame_token(), &mut self.retirement_ring);
             }
         }
 
@@ -1889,6 +2113,8 @@ impl MetalGpu {
         let frame_token = self.current_frame_token();
         self.last_frame_grid_upload_bytes = 0;
         self.last_frame_grid_buffer_allocs = 0;
+        self.last_frame_grid_aux_upload_bytes = 0;
+        self.last_frame_grid_aux_buffer_allocs = 0;
         self.last_frame_texture_upload_bytes = 0;
         self.last_frame_draw_calls = 0;
 
@@ -1913,10 +2139,16 @@ impl MetalGpu {
             self.sync_mutable_texture(tex_id, slot_idx)?;
         }
         self.stage_pending_texture_uploads(slot_idx)?;
-        let mut pending_gen_commits: Vec<(GridId, Vec<u64>)> = Vec::new();
+        let mut pending_gen_commits: Vec<(GridId, Arc<[u64]>)> = Vec::new();
+        let mut pending_aux_commits: Vec<PendingAuxCommit> = Vec::new();
         for draw in &draws {
             if let QueuedDraw::Grid(g) = draw {
-                self.prepare_persistent_grid_buffer(slot_idx, g, &mut pending_gen_commits)?;
+                self.prepare_persistent_grid_buffer(
+                    slot_idx,
+                    g,
+                    &mut pending_gen_commits,
+                    &mut pending_aux_commits,
+                )?;
             }
         }
 
@@ -1961,6 +2193,34 @@ impl MetalGpu {
         for (grid_id, slot_generations) in pending_gen_commits {
             if let Some(rec) = self.grid_buffers.get_mut(&grid_id) {
                 rec.confirmed_slot_generations = slot_generations;
+            }
+        }
+        for commit in pending_aux_commits {
+            match commit {
+                PendingAuxCommit::RowSlots(grid_id, arc) => {
+                    if let Some(rec) = self.grid_buffers.get_mut(&grid_id)
+                        && let Some(aux) = rec.row_slots_buf.as_mut()
+                        && aux.len == arc.len()
+                    {
+                        aux.confirmed_arc = Some(arc);
+                    }
+                }
+                PendingAuxCommit::Overflow(grid_id, arc) => {
+                    if let Some(rec) = self.grid_buffers.get_mut(&grid_id)
+                        && let Some(aux) = rec.overflow_buf.as_mut()
+                        && aux.len == arc.len()
+                    {
+                        aux.confirmed_arc = Some(arc);
+                    }
+                }
+                PendingAuxCommit::Decorations(grid_id, arc) => {
+                    if let Some(rec) = self.grid_buffers.get_mut(&grid_id)
+                        && let Some(aux) = rec.decorations_buf.as_mut()
+                        && aux.len == arc.len()
+                    {
+                        aux.confirmed_arc = Some(arc);
+                    }
+                }
             }
         }
 
@@ -2869,20 +3129,32 @@ impl MetalGpu {
                             )?)
                         }
                     }
-                    QueuedGridCells::PersistentDelta { grid_id, .. } => self
+                    QueuedGridCells::PersistentDelta { grid_id, .. }
+                    | QueuedGridCells::PersistentUnchanged { grid_id, .. } => self
                         .grid_buffers
                         .get(grid_id)
                         .map(|rec| (rec.buffer.clone(), 0_usize)),
                 };
                 if let Some((cb, co)) = cell_buf {
-                    let slots_bytes = bytemuck::cast_slice::<u32, u8>(&g.row_slots);
-                    let (sb, so) = Self::alloc_geometry(
-                        &self.device,
-                        &mut self.frame_slots[slot_idx],
-                        &mut self.retirement_ring,
-                        frame_token,
-                        slots_bytes,
-                    )?;
+                    let persistent_slots = self
+                        .grid_buffers
+                        .get(&g.grid_id)
+                        .and_then(|rec| rec.row_slots_buf.as_ref())
+                        .filter(|aux| aux.len == g.row_slots.len())
+                        .map(|aux| (aux.buffer.clone(), 0_usize));
+                    let (sb, so) = match persistent_slots {
+                        Some(pair) => pair,
+                        None => {
+                            let slots_bytes = bytemuck::cast_slice::<u32, u8>(&g.row_slots);
+                            Self::alloc_geometry(
+                                &self.device,
+                                &mut self.frame_slots[slot_idx],
+                                &mut self.retirement_ring,
+                                frame_token,
+                                slots_bytes,
+                            )?
+                        }
+                    };
                     Some((cb, co, sb, so))
                 } else {
                     None
@@ -2953,14 +3225,26 @@ impl MetalGpu {
                 self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
 
                 if !g.overflow_glyphs.is_empty() {
-                    let ov_bytes = bytemuck::cast_slice::<OverflowGlyph, u8>(&g.overflow_glyphs);
-                    let (ov_buf, ov_off) = Self::alloc_geometry(
-                        &self.device,
-                        &mut self.frame_slots[slot_idx],
-                        &mut self.retirement_ring,
-                        frame_token,
-                        ov_bytes,
-                    )?;
+                    let persistent_ov = self
+                        .grid_buffers
+                        .get(&g.grid_id)
+                        .and_then(|rec| rec.overflow_buf.as_ref())
+                        .filter(|aux| aux.len == g.overflow_glyphs.len())
+                        .map(|aux| (aux.buffer.clone(), 0_usize));
+                    let (ov_buf, ov_off) = match persistent_ov {
+                        Some(pair) => pair,
+                        None => {
+                            let ov_bytes =
+                                bytemuck::cast_slice::<OverflowGlyph, u8>(&g.overflow_glyphs);
+                            Self::alloc_geometry(
+                                &self.device,
+                                &mut self.frame_slots[slot_idx],
+                                &mut self.retirement_ring,
+                                frame_token,
+                                ov_bytes,
+                            )?
+                        }
+                    };
                     encoder.setRenderPipelineState(&self.pipelines.grid_overflow);
                     encoder.setScissorRect(*scissor);
                     // SAFETY: overflow, row_slot, uniform, and atlas textures are valid for frame.
@@ -2983,15 +3267,30 @@ impl MetalGpu {
             }
 
             if !valid_decorations.is_empty() {
-                let deco_bytes =
-                    bytemuck::cast_slice::<GridDecorationInstance, u8>(&valid_decorations);
-                let (deco_buf, deco_off) = Self::alloc_geometry(
-                    &self.device,
-                    &mut self.frame_slots[slot_idx],
-                    &mut self.retirement_ring,
-                    frame_token,
-                    deco_bytes,
-                )?;
+                let persistent_deco = if matches!(valid_decorations, std::borrow::Cow::Borrowed(_))
+                {
+                    self.grid_buffers
+                        .get(&g.grid_id)
+                        .and_then(|rec| rec.decorations_buf.as_ref())
+                        .filter(|aux| aux.len == valid_decorations.len())
+                        .map(|aux| (aux.buffer.clone(), 0_usize))
+                } else {
+                    None
+                };
+                let (deco_buf, deco_off) = match persistent_deco {
+                    Some(pair) => pair,
+                    None => {
+                        let deco_bytes =
+                            bytemuck::cast_slice::<GridDecorationInstance, u8>(&valid_decorations);
+                        Self::alloc_geometry(
+                            &self.device,
+                            &mut self.frame_slots[slot_idx],
+                            &mut self.retirement_ring,
+                            frame_token,
+                            deco_bytes,
+                        )?
+                    }
+                };
                 encoder.setRenderPipelineState(&self.pipelines.grid_decoration);
                 encoder.setScissorRect(*scissor);
                 // SAFETY: decoration and uniform buffers are valid for frame.
@@ -3167,14 +3466,19 @@ impl GpuBackend for MetalGpu {
         placements: &[TexturePlacementRef],
     ) {
         self.queued_draws.push(QueuedDraw::Grid(QueuedGrid {
+            grid_id: GridId::INVALID,
             bounds,
             clip,
             cell_size,
-            row_slots: row_slots.to_vec(),
-            cells: QueuedGridCells::Transient(cells.to_vec()),
-            overflow_glyphs: overflow_glyphs.to_vec(),
-            decorations: decorations.to_vec(),
-            placements: placements.to_vec(),
+            row_slots: Arc::from(row_slots),
+            cells: QueuedGridCells::Transient(Arc::from(cells)),
+            overflow_glyphs: Arc::from(overflow_glyphs),
+            decorations: Arc::from(decorations),
+            placements: if placements.is_empty() {
+                Vec::new()
+            } else {
+                placements.to_vec()
+            },
         }));
     }
 
@@ -3189,6 +3493,33 @@ impl GpuBackend for MetalGpu {
         slot_generations: &[u64],
         overflow_glyphs: &[OverflowGlyph],
         decorations: &[GridDecorationInstance],
+        placements: &[TexturePlacementRef],
+    ) {
+        self.draw_retained_grid_shared(
+            grid_id,
+            bounds,
+            clip,
+            cell_size,
+            Arc::from(row_slots),
+            Arc::from(cells),
+            Arc::from(slot_generations),
+            Arc::from(overflow_glyphs),
+            Arc::from(decorations),
+            placements,
+        );
+    }
+
+    fn draw_retained_grid_shared(
+        &mut self,
+        grid_id: GridId,
+        bounds: Bounds<ScaledPixels>,
+        clip: Bounds<ScaledPixels>,
+        cell_size: Size<ScaledPixels>,
+        row_slots: Arc<[u32]>,
+        cells: Arc<[GridCellInstance]>,
+        slot_generations: Arc<[u64]>,
+        overflow_glyphs: Arc<[OverflowGlyph]>,
+        decorations: Arc<[GridDecorationInstance]>,
         placements: &[TexturePlacementRef],
     ) {
         let rows = row_slots.len();
@@ -3208,55 +3539,70 @@ impl GpuBackend for MetalGpu {
                 && rec.cols == cols
                 && rec.confirmed_slot_generations.len() == rows
             {
-                let mut runs: Vec<DirtyCellRun> = Vec::new();
-                let mut slot_idx = 0_usize;
-                while slot_idx < rows {
-                    if slot_generations[slot_idx] == rec.confirmed_slot_generations[slot_idx] {
-                        slot_idx += 1;
-                        continue;
+                if Arc::ptr_eq(&rec.confirmed_slot_generations, &slot_generations)
+                    || *rec.confirmed_slot_generations == *slot_generations
+                {
+                    QueuedGridCells::PersistentUnchanged {
+                        grid_id,
+                        cell_count: cells.len(),
                     }
-                    let start_slot = slot_idx;
-                    slot_idx += 1;
-                    while slot_idx < rows
-                        && slot_generations[slot_idx] != rec.confirmed_slot_generations[slot_idx]
-                    {
+                } else {
+                    let mut runs: Vec<DirtyCellRun> = Vec::new();
+                    let mut slot_idx = 0_usize;
+                    while slot_idx < rows {
+                        if slot_generations[slot_idx] == rec.confirmed_slot_generations[slot_idx] {
+                            slot_idx += 1;
+                            continue;
+                        }
+                        let start_slot = slot_idx;
                         slot_idx += 1;
+                        while slot_idx < rows
+                            && slot_generations[slot_idx]
+                                != rec.confirmed_slot_generations[slot_idx]
+                        {
+                            slot_idx += 1;
+                        }
+                        let start_cell = start_slot * cols;
+                        let end_cell = slot_idx * cols;
+                        runs.push(DirtyCellRun {
+                            dst_cell_offset: start_cell,
+                            cells: cells[start_cell..end_cell].to_vec(),
+                        });
                     }
-                    let start_cell = start_slot * cols;
-                    let end_cell = slot_idx * cols;
-                    runs.push(DirtyCellRun {
-                        dst_cell_offset: start_cell,
-                        cells: cells[start_cell..end_cell].to_vec(),
-                    });
-                }
 
-                QueuedGridCells::PersistentDelta {
-                    grid_id,
-                    cell_count: cells.len(),
-                    runs,
-                    slot_generations: slot_generations.to_vec(),
+                    QueuedGridCells::PersistentDelta {
+                        grid_id,
+                        cell_count: cells.len(),
+                        runs,
+                        slot_generations,
+                    }
                 }
             } else {
                 QueuedGridCells::PersistentFull {
                     grid_id,
                     cols,
-                    cells: cells.to_vec(),
-                    slot_generations: slot_generations.to_vec(),
+                    cells,
+                    slot_generations,
                 }
             }
         } else {
-            QueuedGridCells::Transient(cells.to_vec())
+            QueuedGridCells::Transient(cells)
         };
 
         self.queued_draws.push(QueuedDraw::Grid(QueuedGrid {
+            grid_id,
             bounds,
             clip,
             cell_size,
-            row_slots: row_slots.to_vec(),
+            row_slots,
             cells: queued_cells,
-            overflow_glyphs: overflow_glyphs.to_vec(),
-            decorations: decorations.to_vec(),
-            placements: placements.to_vec(),
+            overflow_glyphs,
+            decorations,
+            placements: if placements.is_empty() {
+                Vec::new()
+            } else {
+                placements.to_vec()
+            },
         }));
     }
 
@@ -5099,5 +5445,162 @@ mod tests {
         // Quad batch 6: (62, 40) is outside clip_b (x < 64) -> transparent; (70, 40) is inside -> magenta.
         assert_eq!(px_at(62, 40), [0, 0, 0, 0]);
         assert_eq!(px_at(70, 40), [255, 0, 255, 255]);
+    }
+
+    #[test]
+    fn metal_retained_grid_shared_unchanged_frame_uploads_zero_bytes_and_zero_buffers() {
+        let rows = 4_usize;
+        let cols = 6_usize;
+        let width = (cols as u32) * 8;
+        let height = (rows as u32) * 16;
+        let mut gpu = MetalGpu::new_offscreen(width, height, 1.0).expect("offscreen MetalGpu");
+        let clip = sp_bounds(0.0, 0.0, width as f32, height as f32);
+        let cell_size = size(ScaledPixels(8.0), ScaledPixels(16.0));
+
+        let mut grid = RetainedGrid::new(rows, cols);
+        let row = vec![
+            GridCellInstance {
+                col: 0,
+                row_slot: 0,
+                glyph_rect: [0, 0, 0, 0],
+                glyph_offset: [0, 0],
+                fg_rgba: [255, 255, 255, 255],
+                bg_rgba: [10, 40, 90, 255],
+                flags: 0,
+                reserved: 0,
+            };
+            cols
+        ];
+        for r in 0..rows {
+            grid.set_row(r, (r as u64) + 1, &row);
+        }
+        grid.push_overflow_glyph(
+            0,
+            OverflowGlyph {
+                col: 1,
+                glyph_rect: [0, 0, 8, 16],
+                fg_rgba: [255, 255, 255, 255],
+                ..OverflowGlyph::default()
+            },
+        );
+        grid.push_decoration(GridDecorationInstance {
+            bounds: [0.0, 14.0, 8.0, 2.0],
+            color_rgba: [255, 200, 0, 255],
+            kind: 1,
+        });
+        grid.clear_dirty();
+
+        let full_bytes = rows * cols * std::mem::size_of::<GridCellInstance>();
+        let expected_aux_bytes = rows * std::mem::size_of::<u32>()
+            + std::mem::size_of::<OverflowGlyph>()
+            + std::mem::size_of::<GridDecorationInstance>();
+
+        // Frame 1: uploads full grid + aux buffers.
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_shared(
+            grid.id(),
+            clip,
+            clip,
+            cell_size,
+            grid.row_slots_arc(),
+            grid.cells_arc(),
+            grid.slot_generations_arc(),
+            grid.overflow_glyphs_arc(),
+            grid.decorations_arc(),
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_grid_upload_bytes(), full_bytes);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 1);
+        assert_eq!(gpu.last_frame_grid_aux_upload_bytes(), expected_aux_bytes);
+        assert_eq!(gpu.last_frame_grid_aux_buffer_allocs(), 3);
+
+        // Frame 2: unchanged frame via PersistentUnchanged uploads 0 bytes and allocates 0 buffers.
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_shared(
+            grid.id(),
+            clip,
+            clip,
+            cell_size,
+            grid.row_slots_arc(),
+            grid.cells_arc(),
+            grid.slot_generations_arc(),
+            grid.overflow_glyphs_arc(),
+            grid.decorations_arc(),
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(gpu.last_frame_grid_upload_bytes(), 0);
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+        assert_eq!(gpu.last_frame_grid_aux_upload_bytes(), 0);
+        assert_eq!(gpu.last_frame_grid_aux_buffer_allocs(), 0);
+
+        // Frame 3: edit 1 row -> uploads 1 row of cells and 0 aux bytes/allocs.
+        let new_row = vec![
+            GridCellInstance {
+                col: 0,
+                row_slot: 0,
+                glyph_rect: [0, 0, 0, 0],
+                glyph_offset: [0, 0],
+                fg_rgba: [255, 255, 255, 255],
+                bg_rgba: [200, 20, 20, 255],
+                flags: 0,
+                reserved: 0,
+            };
+            cols
+        ];
+        grid.set_row(1, 99, &new_row);
+        gpu.begin_frame(
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            1.0,
+        );
+        gpu.draw_retained_grid_shared(
+            grid.id(),
+            clip,
+            clip,
+            cell_size,
+            grid.row_slots_arc(),
+            grid.cells_arc(),
+            grid.slot_generations_arc(),
+            grid.overflow_glyphs_arc(),
+            grid.decorations_arc(),
+            &[],
+        );
+        gpu.end_frame();
+        gpu.wait_idle();
+        assert_eq!(
+            gpu.last_frame_grid_upload_bytes(),
+            cols * std::mem::size_of::<GridCellInstance>()
+        );
+        assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+        assert_eq!(gpu.last_frame_grid_aux_upload_bytes(), 0);
+        assert_eq!(gpu.last_frame_grid_aux_buffer_allocs(), 0);
+    }
+
+    #[test]
+    fn metal_gpu_limits_configure_512_atlas_page_and_custom_vram_budget() {
+        let default_gpu = MetalGpu::new_offscreen(64, 64, 1.0).expect("default MetalGpu");
+        assert_eq!(default_gpu.atlases().monochrome.inner().page_size(), 1024);
+        assert_eq!(default_gpu.atlases().polychrome.inner().page_size(), 1024);
+        assert_eq!(
+            default_gpu.vram_budget().limit_bytes(),
+            DEFAULT_VRAM_BUDGET_BYTES
+        );
+
+        let compact_budget = 64 * 1024 * 1024;
+        let compact_gpu =
+            MetalGpu::new_offscreen_with_limits(64, 64, 1.0, Some(512), Some(compact_budget))
+                .expect("compact MetalGpu");
+        assert_eq!(compact_gpu.atlases().monochrome.inner().page_size(), 512);
+        assert_eq!(compact_gpu.atlases().polychrome.inner().page_size(), 512);
+        assert_eq!(compact_gpu.vram_budget().limit_bytes(), compact_budget);
     }
 }

@@ -602,6 +602,52 @@ pub trait GpuBackend {
         );
     }
 
+    /// Draws a retained terminal grid using shared `Arc<[T]>` buffers so unchanged frames
+    /// avoid CPU/GPU copies and buffer reallocations when supported by the backend.
+    ///
+    /// Default implementation delegates to [`Self::draw_retained_grid_retained`] when
+    /// `grid_id.is_valid()`, or [`Self::draw_retained_grid_surface`] otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_retained_grid_shared(
+        &mut self,
+        grid_id: crate::id::GridId,
+        bounds: Bounds<ScaledPixels>,
+        clip: Bounds<ScaledPixels>,
+        cell_size: Size<ScaledPixels>,
+        row_slots: Arc<[u32]>,
+        cells: Arc<[GridCellInstance]>,
+        slot_generations: Arc<[u64]>,
+        overflow_glyphs: Arc<[crate::retained::OverflowGlyph]>,
+        decorations: Arc<[GridDecorationInstance]>,
+        placements: &[TexturePlacementRef],
+    ) {
+        if grid_id.is_valid() {
+            self.draw_retained_grid_retained(
+                grid_id,
+                bounds,
+                clip,
+                cell_size,
+                &row_slots,
+                &cells,
+                &slot_generations,
+                &overflow_glyphs,
+                &decorations,
+                placements,
+            );
+        } else {
+            self.draw_retained_grid_surface(
+                bounds,
+                clip,
+                cell_size,
+                &row_slots,
+                &cells,
+                &overflow_glyphs,
+                &decorations,
+                placements,
+            );
+        }
+    }
+
     /// Finishes and submits the current frame.
     fn end_frame(&mut self);
 

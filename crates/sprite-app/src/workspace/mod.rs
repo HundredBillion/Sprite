@@ -98,6 +98,9 @@ pub struct Workspace {
     /// neither undoes the zoom nor reports a font change. What panes run with
     /// is `active_settings`.
     settings: crate::config::Settings,
+    /// Whether `--low-memory` was passed on the command line, preserved across
+    /// `config reload` even if the file omits `profile = "compact"`.
+    low_memory: bool,
     /// The size font zoom chose, while it differs from the file's.
     ///
     /// `None` follows the file's size. Reset clears it, which returns to what
@@ -193,6 +196,11 @@ impl Mode {
 }
 
 impl Workspace {
+    pub fn init_compact_runtime() {
+        crate::picture::init_vram_budget(crate::config::Settings::COMPACT_VRAM_BUDGET_BYTES);
+        crate::surface::svg_decode::set_skip_system_fonts(true);
+    }
+
     pub fn new(
         command: Option<Vec<std::ffi::OsString>>,
         settings: crate::config::Settings,
@@ -200,6 +208,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_low_memory(command, settings, config_path, false, window, cx)
+    }
+
+    pub fn new_with_low_memory(
+        command: Option<Vec<std::ffi::OsString>>,
+        mut settings: crate::config::Settings,
+        config_path: Option<std::path::PathBuf>,
+        low_memory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        if low_memory {
+            settings.apply_low_memory();
+        }
         // Opened before the first session, so every session this window
         // launches — including the first — is told the key and its own pane.
         let panes = WindowPanes::new();
@@ -340,6 +362,7 @@ impl Workspace {
             command,
             font_zoom: None,
             settings,
+            low_memory,
             focus: cx.focus_handle(),
             mode: Mode::Idle,
             quit_gesture: QuitGesture::default(),

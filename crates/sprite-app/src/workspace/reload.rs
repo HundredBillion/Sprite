@@ -32,7 +32,10 @@ impl Workspace {
                 return format!("not reloaded; the running configuration is unchanged\n{error}");
             }
         };
-        let (settings, complaints) = candidate;
+        let (mut settings, complaints) = candidate;
+        if self.low_memory {
+            settings.apply_low_memory();
+        }
 
         // A file that says what the window already uses has nothing to tell
         // the panes. Republishing it would still have every pane re-read the
@@ -50,6 +53,7 @@ impl Workspace {
                 .apply_theme(&settings.colors);
         }
         self.settings = settings;
+        crate::surface::svg_decode::set_skip_system_fonts(self.settings.is_compact());
         // A zoom that now matches the file's own size is no zoom at all, so
         // the window follows the file from here on.
         if self.font_zoom == Some(self.settings.font.size) {
@@ -653,6 +657,50 @@ mod tests {
         workspace.update(cx, |workspace, cx| workspace.reload(cx));
         std::fs::remove_file(&path).unwrap();
         assert_eq!(active_size(cx), 22.0, "an unzoomed window follows the file");
+    }
+
+    #[sprite_ui::test]
+    fn low_memory_survives_config_reload(cx: &mut sprite_ui::TestAppContext) {
+        let (workspace, cx) = test_workspace(cx);
+        let path = std::env::temp_dir().join(format!(
+            "sprite-low-memory-reload-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "[font]\nsize = 19\n[scrollback]\nbytes = 67108864\n\
+             [graphics]\nstorage_bytes = 67108864\ntexture_bytes = 134217728\n",
+        )
+        .unwrap();
+        workspace.update(cx, |workspace, _| {
+            workspace.config_path = Some(path.clone());
+            workspace.low_memory = true;
+            workspace.settings.apply_low_memory();
+        });
+
+        let report = workspace.update(cx, |workspace, cx| workspace.reload(cx));
+        std::fs::remove_file(&path).unwrap();
+        assert!(report.starts_with("reloaded "), "{report}");
+
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.settings.profile, crate::config::Profile::Compact);
+            assert_eq!(workspace.settings.font.size, 19.0);
+            assert_eq!(
+                workspace.settings.scrollback.bytes,
+                crate::config::Settings::COMPACT_SCROLLBACK_BYTES
+            );
+            assert_eq!(
+                workspace.settings.graphics.storage_bytes,
+                crate::config::Settings::COMPACT_STORAGE_BYTES
+            );
+            assert_eq!(
+                workspace.settings.graphics.texture_bytes,
+                crate::config::Settings::COMPACT_TEXTURE_BYTES
+            );
+        });
+        #[cfg(feature = "svg-surfaces")]
+        assert!(crate::surface::svg_decode::skip_system_fonts());
+        crate::surface::svg_decode::set_skip_system_fonts(false);
     }
 }
 

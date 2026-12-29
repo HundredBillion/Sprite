@@ -422,12 +422,24 @@ pub struct Window {
 }
 
 impl Window {
+    #[cfg(test)]
     pub(crate) fn new(
         handle: AnyWindowHandle,
         platform_window: Box<dyn PlatformWindow>,
         text_system: Arc<TextSystem>,
         invalidator: Rc<WindowInvalidator>,
     ) -> Self {
+        Self::new_with_limits(handle, platform_window, text_system, invalidator, None)
+    }
+
+    pub(crate) fn new_with_limits(
+        handle: AnyWindowHandle,
+        platform_window: Box<dyn PlatformWindow>,
+        text_system: Arc<TextSystem>,
+        invalidator: Rc<WindowInvalidator>,
+        atlas_page_size: Option<u32>,
+    ) -> Self {
+        let page_size = atlas_page_size.unwrap_or(crate::gpu::atlas::DEFAULT_ATLAS_PAGE_SIZE);
         let viewport_size = platform_window.content_size();
         let scale_factor = platform_window.scale_factor();
         let active = platform_window.is_active();
@@ -488,8 +500,16 @@ impl Window {
             next_frame_callbacks: Vec::new(),
             platform_window,
             text_system,
-            glyph_atlas_mono: BoundedAtlas::new(AtlasTextureKind::Monochrome),
-            glyph_atlas_poly: BoundedAtlas::new(AtlasTextureKind::Polychrome),
+            glyph_atlas_mono: BoundedAtlas::with_page_size_and_cap(
+                AtlasTextureKind::Monochrome,
+                page_size,
+                crate::gpu::atlas::ATLAS_BYTE_CAP,
+            ),
+            glyph_atlas_poly: BoundedAtlas::with_page_size_and_cap(
+                AtlasTextureKind::Polychrome,
+                page_size,
+                crate::gpu::atlas::ATLAS_BYTE_CAP,
+            ),
             glyph_raster_bounds: FxHashMap::default(),
             glyph_frame_index: 1,
             render_image_textures: FxHashMap::default(),
@@ -1989,6 +2009,39 @@ impl Window {
         out
     }
 
+    /// Rasterizes a single glyph directly into this window's GPU glyph atlas without
+    /// invoking line shaping, matching [`Self::rasterize_shaped_line_glyphs`] metrics.
+    pub fn rasterize_glyph_direct(
+        &mut self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        line_height: Pixels,
+        is_emoji: bool,
+    ) -> Option<RasterizedGlyph> {
+        let scale = self.scale_factor();
+        let ascent = self.text_system.ascent(font_id, font_size);
+        let descent = self.text_system.descent(font_id, font_size);
+        let padding_top = ((line_height.0 - ascent.0 - descent.0) * 0.5).max(0.0);
+        let baseline_y = padding_top + ascent.0;
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant: point(0, 0),
+            scale_factor: scale,
+            is_emoji,
+        };
+        let (tile, raster_bounds) = self.get_or_rasterize_glyph(&params)?;
+        let dev_x = raster_bounds.origin.x.0 as f32;
+        let dev_y = (baseline_y * scale).round() + raster_bounds.origin.y.0 as f32;
+        Some(RasterizedGlyph {
+            tile,
+            device_offset: point(dev_x, dev_y),
+            polychrome: is_emoji,
+        })
+    }
+
     /// Paints a monochrome glyph tile tinted by `color`.
     pub fn paint_glyph(&mut self, bounds: Bounds<Pixels>, tile: AtlasTile, color: Hsla) {
         let scale = self.scale_factor;
@@ -2089,11 +2142,11 @@ impl Window {
             crate::id::GridId::INVALID,
             bounds,
             size(px(8.0), px(16.0)),
-            row_slots,
-            cells,
-            Vec::new(),
-            Vec::new(),
-            decorations,
+            Arc::from(row_slots),
+            Arc::from(cells),
+            Arc::from([]),
+            Arc::from([]),
+            Arc::from(decorations),
             placements,
         );
     }
@@ -2104,11 +2157,11 @@ impl Window {
         grid_id: crate::id::GridId,
         bounds: Bounds<Pixels>,
         cell_size: Size<Pixels>,
-        row_slots: Vec<u32>,
-        cells: Vec<GridCellInstance>,
-        slot_generations: Vec<u64>,
-        overflow_glyphs: Vec<crate::retained::OverflowGlyph>,
-        decorations: Vec<GridDecorationInstance>,
+        row_slots: Arc<[u32]>,
+        cells: Arc<[GridCellInstance]>,
+        slot_generations: Arc<[u64]>,
+        overflow_glyphs: Arc<[crate::retained::OverflowGlyph]>,
+        decorations: Arc<[GridDecorationInstance]>,
         placements: Vec<TexturePlacementRef>,
     ) {
         let scale = self.scale_factor;
@@ -2137,10 +2190,14 @@ impl Window {
     ) {
         let scale = self.scale_factor;
         let active_mask = self.content_mask().scale(scale).bounds;
-        let placement_refs: Vec<TexturePlacementRef> = placements
-            .iter()
-            .map(|placement| placement.to_ref(scale, active_mask))
-            .collect();
+        let placement_refs: Vec<TexturePlacementRef> = if placements.is_empty() {
+            Vec::new()
+        } else {
+            placements
+                .iter()
+                .map(|placement| placement.to_ref(scale, active_mask))
+                .collect()
+        };
 
         let mut surface_bounds = grid.pixel_bounds(origin);
         for placement in placements {
@@ -2168,11 +2225,11 @@ impl Window {
             grid.id(),
             surface_bounds,
             grid.cell_size(),
-            grid.row_slots().to_vec(),
-            grid.cells().to_vec(),
-            grid.slot_generations().to_vec(),
-            grid.overflow_glyphs(),
-            grid.decorations().to_vec(),
+            grid.row_slots_arc(),
+            grid.cells_arc(),
+            grid.slot_generations_arc(),
+            grid.overflow_glyphs_arc(),
+            grid.decorations_arc(),
             placement_refs,
         );
     }
@@ -4300,5 +4357,201 @@ mod tests {
             }
         }
         assert!(red_image_pixels > 0);
+    }
+
+    #[test]
+    fn paint_retained_grid_reuses_arc_snapshots_across_unchanged_frames() {
+        use crate::platform::{HeadlessPlatform, WindowBounds, WindowOptions};
+        use crate::retained::RetainedGrid;
+        use crate::scene::{PaintOperation, Primitive};
+
+        let app_cell = App::new_for_test(Rc::new(HeadlessPlatform::new()));
+        let mut app = app_cell.borrow_mut();
+        let win = app
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(320.0), px(200.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|_| crate::view::EmptyView),
+            )
+            .expect("open window");
+
+        let mut grid = RetainedGrid::new(4, 8);
+        grid.set_row(
+            0,
+            1,
+            &[GridCellInstance {
+                col: 0,
+                row_slot: 0,
+                glyph_rect: [0, 0, 8, 16],
+                glyph_offset: [0, 0],
+                fg_rgba: [255, 255, 255, 255],
+                bg_rgba: [10, 20, 30, 255],
+                flags: 1,
+                reserved: 0,
+            }; 8],
+        );
+
+        let extract_surface = |window: &mut Window| -> PaintSurface {
+            window.next_frame.clear();
+            window.paint_retained_grid(point(px(0.0), px(0.0)), &grid, &[]);
+            window
+                .next_frame
+                .scene
+                .paint_operations
+                .iter()
+                .find_map(|op| match op {
+                    PaintOperation::Primitive(Primitive::Surface(s)) => Some(s.clone()),
+                    PaintOperation::Primitive(_)
+                    | PaintOperation::StartLayer(_)
+                    | PaintOperation::EndLayer => None,
+                })
+                .expect("PaintSurface")
+        };
+
+        win.into_any()
+            .update(&mut *app, |_, window, _| {
+                let s1 = extract_surface(window);
+                let s2 = extract_surface(window);
+                assert!(Arc::ptr_eq(&s1.row_slots, &s2.row_slots));
+                assert!(Arc::ptr_eq(&s1.cells, &s2.cells));
+                assert!(Arc::ptr_eq(&s1.slot_generations, &s2.slot_generations));
+                assert!(Arc::ptr_eq(&s1.overflow_glyphs, &s2.overflow_glyphs));
+                assert!(Arc::ptr_eq(&s1.decorations, &s2.decorations));
+                assert!(s1.placements.is_empty());
+                assert!(s2.placements.is_empty());
+            })
+            .expect("update window");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rasterize_glyph_direct_matches_shaped_line_metrics_and_skips_layout_line() {
+        use crate::id::WindowId;
+        use crate::platform::macos::CoreTextBackend;
+        use crate::platform::{
+            HeadlessPlatform, TextRun, font, layout_line_calls_for_test,
+            reset_layout_line_calls_for_test,
+        };
+
+        struct DummyPlatformWindow(Bounds<Pixels>);
+        impl PlatformWindow for DummyPlatformWindow {
+            fn bounds(&self) -> Bounds<Pixels> {
+                self.0
+            }
+            fn content_size(&self) -> Size<Pixels> {
+                self.0.size
+            }
+            fn resize(&mut self, sz: Size<Pixels>) {
+                self.0.size = sz;
+            }
+            fn scale_factor(&self) -> f32 {
+                2.0
+            }
+            fn mouse_position(&self) -> Point<Pixels> {
+                Point::default()
+            }
+            fn modifiers(&self) -> Modifiers {
+                Modifiers::none()
+            }
+            fn set_input_handler(&mut self, _: PlatformInputHandler) {}
+            fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+                None
+            }
+            fn activate(&self) {}
+            fn is_active(&self) -> bool {
+                true
+            }
+            fn set_title(&mut self, _: &str) {}
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+        }
+
+        let _app = App::new_for_test(Rc::new(HeadlessPlatform::new()));
+        let text_system = Arc::new(TextSystem::new(Arc::new(CoreTextBackend::new())));
+        let mut window = Window::new(
+            AnyWindowHandle::new(WindowId::from(1), TypeId::of::<crate::view::EmptyView>()),
+            Box::new(DummyPlatformWindow(Bounds::new(
+                Point::default(),
+                size(px(300.0), px(120.0)),
+            ))),
+            Arc::clone(&text_system),
+            Rc::new(WindowInvalidator::new()),
+        );
+
+        let font_id = text_system.resolve_font(&font("Menlo"));
+        let font_size = px(14.0);
+        let line_height = px(18.0);
+        let gid = text_system
+            .backend()
+            .glyph_for_char(font_id, 'A')
+            .expect("glyph for 'A'");
+
+        reset_layout_line_calls_for_test();
+        let direct = window
+            .rasterize_glyph_direct(font_id, gid, font_size, line_height, false)
+            .expect("direct rasterize");
+        assert_eq!(layout_line_calls_for_test(), 0);
+
+        let text = SharedString::from("A");
+        let run = TextRun {
+            len: 1,
+            font: font("Menlo"),
+            color: crate::geometry::white(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = text_system.shape_line(text, font_size, &[run], None);
+        assert_eq!(layout_line_calls_for_test(), 1);
+        let shaped_glyphs = window.rasterize_shaped_line_glyphs(&shaped, line_height);
+        assert_eq!(shaped_glyphs.len(), 1);
+        assert_eq!(direct.tile, shaped_glyphs[0].tile);
+        assert_eq!(direct.device_offset, shaped_glyphs[0].device_offset);
+        assert_eq!(direct.polychrome, shaped_glyphs[0].polychrome);
+    }
+
+    #[test]
+    fn window_options_atlas_page_size_wires_to_window_atlases() {
+        use crate::platform::{HeadlessPlatform, WindowOptions};
+
+        let app_cell = App::new_for_test(Rc::new(HeadlessPlatform::new()));
+        let mut app = app_cell.borrow_mut();
+
+        let default_win = app
+            .open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| crate::view::EmptyView)
+            })
+            .expect("default window");
+        default_win
+            .into_any()
+            .update(&mut *app, |_, window, _| {
+                assert_eq!(window.glyph_atlas_mono.page_size(), 1024);
+                assert_eq!(window.glyph_atlas_poly.page_size(), 1024);
+            })
+            .expect("default update");
+
+        let compact_win = app
+            .open_window(
+                WindowOptions {
+                    atlas_page_size: Some(512),
+                    vram_budget_bytes: Some(64 * 1024 * 1024),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|_| crate::view::EmptyView),
+            )
+            .expect("compact window");
+        compact_win
+            .into_any()
+            .update(&mut *app, |_, window, _| {
+                assert_eq!(window.glyph_atlas_mono.page_size(), 512);
+                assert_eq!(window.glyph_atlas_poly.page_size(), 512);
+            })
+            .expect("compact update");
     }
 }

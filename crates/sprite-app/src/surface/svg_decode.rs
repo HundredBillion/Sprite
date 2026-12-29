@@ -13,8 +13,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
+#[cfg(feature = "svg-surfaces")]
+use std::sync::LazyLock;
 
+#[cfg(feature = "svg-surfaces")]
 use resvg::usvg;
 use sprite_ui::{Context, RenderImage};
 
@@ -27,8 +30,10 @@ const MAX_SURFACE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// icon is 4 KiB, so 64 Surfaces of 500 distinct icons each take 125 MiB.
 const MAX_PROCESS_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 /// Pixels one decoded SVG may hold.
+#[cfg(feature = "svg-surfaces")]
 const MAX_SVG_RASTER_BYTES: usize = 16 * 1024 * 1024;
 /// The longest side, in pixels, of one decoded SVG.
+#[cfg(feature = "svg-surfaces")]
 const MAX_SVG_RASTER_DIMENSION: f32 = 4096.0;
 
 /// Filter primitives one document may apply, counted once for every group
@@ -45,6 +50,7 @@ const MAX_SVG_RASTER_DIMENSION: f32 = 4096.0;
 /// Medians for 33, 65, 97, 129, 161, 193 and 257 uses were 47, 92, 139, 178,
 /// 229, 277 and 359 ms. The machine was under background load, so the cap is
 /// conservative.
+#[cfg_attr(not(feature = "svg-surfaces"), allow(dead_code))]
 pub(crate) const MAX_FILTER_PRIMITIVE_USES: usize = 161;
 
 /// Decodes one cache runs at the same time. The rest wait in the order they
@@ -55,6 +61,7 @@ pub(crate) const MAX_CONCURRENT_SVG_DECODES: usize = 2;
 
 /// Why an SVG was not drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "svg-surfaces"), allow(dead_code))]
 pub(crate) enum RefusalKind {
     /// usvg could not read the text.
     Unparsable,
@@ -380,7 +387,16 @@ where
 
 #[cfg(test)]
 impl<K: Clone + Eq + Hash> SvgDecodes<K> {
+    pub(crate) fn keys(&self) -> Vec<K> {
+        self.queue.borrow().entries.keys().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
+impl<K: Clone + Eq + Hash> SvgDecodes<K> {
     /// What `key` has come to, without asking for it.
+    #[cfg(feature = "svg-surfaces")]
     pub(crate) fn state<Q>(&self, key: &Q) -> Option<SvgState>
     where
         K: std::borrow::Borrow<Q>,
@@ -393,23 +409,23 @@ impl<K: Clone + Eq + Hash> SvgDecodes<K> {
             .map(|entry| entry.state.clone())
     }
 
-    pub(crate) fn keys(&self) -> Vec<K> {
-        self.queue.borrow().entries.keys().cloned().collect()
-    }
-
     /// Every key whose decode has started, in the order they started.
+    #[cfg(feature = "svg-surfaces")]
     pub(crate) fn started(&self) -> Vec<K> {
         self.queue.borrow().started.clone()
     }
 
+    #[cfg(feature = "svg-surfaces")]
     pub(crate) fn in_flight(&self) -> usize {
         self.queue.borrow().in_flight
     }
 
+    #[cfg(feature = "svg-surfaces")]
     pub(crate) fn peak_in_flight(&self) -> usize {
         self.queue.borrow().peak_in_flight
     }
 
+    #[cfg(feature = "svg-surfaces")]
     pub(crate) fn retained_bytes(&self) -> usize {
         self.queue.borrow().retained_bytes
     }
@@ -417,6 +433,7 @@ impl<K: Clone + Eq + Hash> SvgDecodes<K> {
 
 /// Pixels the ready pictures of every cache hold together.
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 pub(crate) fn process_retained_bytes() -> usize {
     PROCESS_RETAINED_BYTES.with(Cell::get)
 }
@@ -424,6 +441,7 @@ pub(crate) fn process_retained_bytes() -> usize {
 /// Lowers the process budget to `limit` until the guard is dropped, so a test
 /// can fill it with a few small rasters.
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 pub(crate) fn limit_process_images(limit: usize) -> impl Drop {
     struct Restore(usize);
     impl Drop for Restore {
@@ -434,9 +452,29 @@ pub(crate) fn limit_process_images(limit: usize) -> impl Drop {
     Restore(PROCESS_IMAGE_LIMIT.with(|cell| cell.replace(limit)))
 }
 
+#[cfg(feature = "svg-surfaces")]
+static SKIP_SYSTEM_FONTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "svg-surfaces")]
+#[allow(dead_code)]
+pub fn set_skip_system_fonts(skip: bool) {
+    SKIP_SYSTEM_FONTS.store(skip, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(feature = "svg-surfaces")]
+#[cfg(test)]
+pub(crate) fn skip_system_fonts() -> bool {
+    SKIP_SYSTEM_FONTS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(not(feature = "svg-surfaces"))]
+#[allow(dead_code)]
+pub fn set_skip_system_fonts(_skip: bool) {}
+
 /// The picture `svg` draws, `target_width` pixels wide or at its own size,
 /// holding no more than `available_bytes` of pixels. Only a decode task
 /// calls this, never a frame.
+#[cfg(feature = "svg-surfaces")]
 fn decode(
     svg: &str,
     target_width: Option<f32>,
@@ -449,43 +487,89 @@ fn decode(
     rasterise(&tree, target_width, available_bytes)
 }
 
+#[cfg(not(feature = "svg-surfaces"))]
+fn decode(
+    _svg: &str,
+    _target_width: Option<f32>,
+    _available_bytes: usize,
+) -> Result<Arc<Picture>, RefusalKind> {
+    Err(RefusalKind::Unrasterisable)
+}
+
+#[cfg(feature = "svg-surfaces")]
+fn build_font_db(load_system: bool) -> Arc<usvg::fontdb::Database> {
+    let mut db = usvg::fontdb::Database::new();
+    if load_system {
+        db.load_system_fonts();
+    }
+    db.load_font_data(include_bytes!("../../assets/fonts/AdwaitaSans-Regular.ttf").to_vec());
+    db.load_font_data(include_bytes!("../../assets/fonts/AdwaitaSans-Bold.ttf").to_vec());
+    db.set_sans_serif_family("Adwaita Sans");
+    Arc::new(db)
+}
+
+#[cfg(feature = "svg-surfaces")]
+fn build_options(db: &'static LazyLock<Arc<usvg::fontdb::Database>>) -> usvg::Options<'static> {
+    let select = usvg::FontResolver::default_font_selector();
+    usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        font_resolver: usvg::FontResolver {
+            select_font: Box::new(move |font, out_db| {
+                if out_db.is_empty() {
+                    *out_db = (*db).clone();
+                }
+                select(font, out_db)
+            }),
+            select_fallback: usvg::FontResolver::default_fallback_selector(),
+        },
+        ..Default::default()
+    }
+}
+
+#[cfg(feature = "svg-surfaces")]
+static DEFAULT_FONT_DB: LazyLock<Arc<usvg::fontdb::Database>> =
+    LazyLock::new(|| build_font_db(true));
+
+#[cfg(feature = "svg-surfaces")]
+static COMPACT_FONT_DB: LazyLock<Arc<usvg::fontdb::Database>> =
+    LazyLock::new(|| build_font_db(false));
+
+#[cfg(feature = "svg-surfaces")]
+static DEFAULT_OPTIONS: LazyLock<usvg::Options<'static>> =
+    LazyLock::new(|| build_options(&DEFAULT_FONT_DB));
+
+#[cfg(feature = "svg-surfaces")]
+static COMPACT_OPTIONS: LazyLock<usvg::Options<'static>> =
+    LazyLock::new(|| build_options(&COMPACT_FONT_DB));
+
+#[cfg(feature = "svg-surfaces")]
+fn parse_with_options(svg: &str, skip_system_fonts: bool) -> Result<usvg::Tree, RefusalKind> {
+    let options = if skip_system_fonts {
+        &*COMPACT_OPTIONS
+    } else {
+        &*DEFAULT_OPTIONS
+    };
+    usvg::Tree::from_data(svg.as_bytes(), options).map_err(|_| RefusalKind::Unparsable)
+}
+
 /// The parsed document. The font database is loaded the first time a
 /// document with text is parsed, on whichever thread parses it.
+#[cfg(feature = "svg-surfaces")]
 fn parse(svg: &str) -> Result<usvg::Tree, RefusalKind> {
-    static FONT_DB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        db.load_font_data(include_bytes!("../../assets/fonts/AdwaitaSans-Regular.ttf").to_vec());
-        db.load_font_data(include_bytes!("../../assets/fonts/AdwaitaSans-Bold.ttf").to_vec());
-        db.set_sans_serif_family("Adwaita Sans");
-        Arc::new(db)
-    });
-    static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
-        let select = usvg::FontResolver::default_font_selector();
-        usvg::Options {
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_string: Box::new(|_, _| None),
-                ..Default::default()
-            },
-            font_resolver: usvg::FontResolver {
-                select_font: Box::new(move |font, db| {
-                    if db.is_empty() {
-                        *db = FONT_DB.clone();
-                    }
-                    select(font, db)
-                }),
-                select_fallback: usvg::FontResolver::default_fallback_selector(),
-            },
-            ..Default::default()
-        }
-    });
-    usvg::Tree::from_data(svg.as_bytes(), &OPTIONS).map_err(|_| RefusalKind::Unparsable)
+    parse_with_options(
+        svg,
+        SKIP_SYSTEM_FONTS.load(std::sync::atomic::Ordering::Acquire),
+    )
 }
 
 /// How many filter primitives `tree` applies. Each group adds the primitives
 /// of every filter it applies, so a filter two groups share counts twice.
 /// Clip paths, masks, patterns, nested SVG images and text outlines are
 /// walked too, because they are rendered too.
+#[cfg(feature = "svg-surfaces")]
 fn count_filter_primitive_uses(tree: &usvg::Tree) -> usize {
     fn walk(group: &usvg::Group, uses: &mut usize) {
         for filter in group.filters() {
@@ -505,6 +589,7 @@ fn count_filter_primitive_uses(tree: &usvg::Tree) -> usize {
 
 /// Draws `tree`. Refuses a raster that is empty, not finite, past one
 /// image's dimension or byte limit, or past `available_bytes`.
+#[cfg(feature = "svg-surfaces")]
 fn rasterise(
     tree: &usvg::Tree,
     target_width: Option<f32>,
@@ -565,11 +650,13 @@ fn raster_bytes(picture: &RenderImage) -> usize {
 /// `decode` with a whole image's budget, for tests that only care whether
 /// and how an SVG draws.
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 pub(crate) fn render_svg(svg: &str, target_width: Option<f32>) -> Option<Arc<Picture>> {
     decode(svg, target_width, MAX_SVG_RASTER_BYTES).ok()
 }
 
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 thread_local! {
     /// How many rasters this thread has drawn, counted just before resvg
     /// renders, so a test can see that a refused document cost no raster.
@@ -578,6 +665,7 @@ thread_local! {
 
 /// How many rasters this thread has drawn so far.
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 pub(crate) fn rasterised() -> usize {
     RASTERISED.with(std::cell::Cell::get)
 }
@@ -586,6 +674,7 @@ pub(crate) fn rasterised() -> usize {
 /// results and merges them all: `results + 1` primitive uses in a few hundred
 /// bytes, the shape that once took seconds to decode.
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 pub(crate) fn merged_floods(results: usize, side: u32) -> String {
     let floods: String = (0..results)
         .map(|n| {
@@ -606,6 +695,7 @@ pub(crate) fn merged_floods(results: usize, side: u32) -> String {
 }
 
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 mod tests {
     use super::*;
     use sprite_ui::AppContext as _;
@@ -956,5 +1046,58 @@ mod tests {
             ),
             None => println!("no measured document decodes in under {BUDGET_MS} ms"),
         }
+    }
+
+    #[test]
+    fn compact_font_db_skips_system_fonts_without_poisoning_default_path() {
+        let compact_faces: Vec<_> = COMPACT_FONT_DB.faces().collect();
+        assert_eq!(
+            compact_faces.len(),
+            2,
+            "compact mode should only load bundled AdwaitaSans Regular + Bold faces"
+        );
+        for face in &compact_faces {
+            assert!(
+                face.families
+                    .iter()
+                    .any(|(family, _)| family == "Adwaita Sans"),
+                "unexpected face in compact font db: {:?}",
+                face.families
+            );
+        }
+
+        let text_svg = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='24'>\
+                        <text x='4' y='16' font-family='sans-serif' font-size='14'>hello</text>\
+                        </svg>";
+        let compact_tree = parse_with_options(text_svg, true).expect("compact SVG text parse");
+        assert!(!compact_tree.root().children().is_empty());
+
+        let default_tree = parse_with_options(text_svg, false).expect("default SVG text parse");
+        assert!(!default_tree.root().children().is_empty());
+        assert!(
+            DEFAULT_FONT_DB.faces().count() >= compact_faces.len(),
+            "desktop font db remains intact"
+        );
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(feature = "svg-surfaces"))]
+mod disabled_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_svg_decode_refuses_and_set_skip_system_fonts_is_noop() {
+        set_skip_system_fonts(true);
+        set_skip_system_fonts(false);
+        assert_eq!(
+            decode(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>",
+                None,
+                1024,
+            )
+            .map(|_| ()),
+            Err(RefusalKind::Unrasterisable)
+        );
     }
 }

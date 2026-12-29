@@ -507,6 +507,36 @@ pub struct RetainedGrid {
     overflow_by_slot: Vec<Vec<OverflowGlyph>>,
     decorations: Vec<GridDecorationInstance>,
     glyph_cache: CellGlyphCache,
+    cached_row_slots: Mutex<Option<Arc<[u32]>>>,
+    cached_cells: Mutex<Option<Arc<[GridCellInstance]>>>,
+    cached_slot_generations: Mutex<Option<Arc<[u64]>>>,
+    cached_overflow_glyphs: Mutex<Option<Arc<[OverflowGlyph]>>>,
+    cached_decorations: Mutex<Option<Arc<[GridDecorationInstance]>>>,
+}
+
+fn empty_arc_u32() -> Arc<[u32]> {
+    static EMPTY: std::sync::OnceLock<Arc<[u32]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+}
+
+fn empty_arc_cells() -> Arc<[GridCellInstance]> {
+    static EMPTY: std::sync::OnceLock<Arc<[GridCellInstance]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+}
+
+fn empty_arc_u64() -> Arc<[u64]> {
+    static EMPTY: std::sync::OnceLock<Arc<[u64]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+}
+
+fn empty_arc_overflow() -> Arc<[OverflowGlyph]> {
+    static EMPTY: std::sync::OnceLock<Arc<[OverflowGlyph]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+}
+
+fn empty_arc_decorations() -> Arc<[GridDecorationInstance]> {
+    static EMPTY: std::sync::OnceLock<Arc<[GridDecorationInstance]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
 }
 
 impl RetainedGrid {
@@ -542,6 +572,11 @@ impl RetainedGrid {
             overflow_by_slot: Vec::new(),
             decorations: Vec::new(),
             glyph_cache: CellGlyphCache::new(),
+            cached_row_slots: Mutex::new(None),
+            cached_cells: Mutex::new(None),
+            cached_slot_generations: Mutex::new(None),
+            cached_overflow_glyphs: Mutex::new(None),
+            cached_decorations: Mutex::new(None),
         };
         grid.resize(rows, cols);
         grid
@@ -577,6 +612,11 @@ impl RetainedGrid {
         }
         self.overflow_by_slot = vec![Vec::new(); rows];
         self.decorations.clear();
+        *self.cached_row_slots.get_mut() = None;
+        *self.cached_cells.get_mut() = None;
+        *self.cached_slot_generations.get_mut() = None;
+        *self.cached_overflow_glyphs.get_mut() = None;
+        *self.cached_decorations.get_mut() = None;
     }
 
     /// Returns the grid's 64-bit generational [`GridId`].
@@ -655,6 +695,8 @@ impl RetainedGrid {
         if let Some(gen_slot) = self.slot_generations.get_mut(slot) {
             *gen_slot = generation;
         }
+        *self.cached_cells.get_mut() = None;
+        *self.cached_slot_generations.get_mut() = None;
         self.mark_row_dirty(row);
     }
 
@@ -784,6 +826,8 @@ impl RetainedGrid {
         }
 
         self.row_slots = next_row_slots;
+        *self.cached_row_slots.get_mut() = None;
+        *self.cached_overflow_glyphs.get_mut() = None;
         dirty_indices
     }
 
@@ -828,6 +872,8 @@ impl RetainedGrid {
             }
             self.mark_row_dirty(r);
         }
+        *self.cached_row_slots.get_mut() = None;
+        *self.cached_overflow_glyphs.get_mut() = None;
     }
 
     fn clear_slot_cells(&mut self, slot: u32) {
@@ -846,6 +892,8 @@ impl RetainedGrid {
             if let Some(gen_slot) = self.slot_generations.get_mut(slot_usize) {
                 *gen_slot = generation;
             }
+            *self.cached_cells.get_mut() = None;
+            *self.cached_slot_generations.get_mut() = None;
         }
     }
 
@@ -904,14 +952,62 @@ impl RetainedGrid {
         &self.row_slots
     }
 
+    /// Returns a shared immutable snapshot of [`Self::row_slots`], caching across unchanged frames.
+    pub fn row_slots_arc(&self) -> Arc<[u32]> {
+        if self.row_slots.is_empty() {
+            return empty_arc_u32();
+        }
+        {
+            let guard = self.cached_row_slots.lock();
+            if let Some(arc) = guard.as_ref() {
+                return Arc::clone(arc);
+            }
+        }
+        let arc: Arc<[u32]> = Arc::from(self.row_slots.as_slice());
+        *self.cached_row_slots.lock() = Some(Arc::clone(&arc));
+        arc
+    }
+
     /// Returns the monotonic per-slot write generations indexed by GPU slot (`0..rows`).
     pub fn slot_generations(&self) -> &[u64] {
         &self.slot_generations
     }
 
+    /// Returns a shared immutable snapshot of [`Self::slot_generations`], caching across unchanged frames.
+    pub fn slot_generations_arc(&self) -> Arc<[u64]> {
+        if self.slot_generations.is_empty() {
+            return empty_arc_u64();
+        }
+        {
+            let guard = self.cached_slot_generations.lock();
+            if let Some(arc) = guard.as_ref() {
+                return Arc::clone(arc);
+            }
+        }
+        let arc: Arc<[u64]> = Arc::from(self.slot_generations.as_slice());
+        *self.cached_slot_generations.lock() = Some(Arc::clone(&arc));
+        arc
+    }
+
     /// Returns the flat backing slice of GPU cell instances (`rows * cols`).
     pub fn cells(&self) -> &[GridCellInstance] {
         &self.cells
+    }
+
+    /// Returns a shared immutable snapshot of [`Self::cells`], caching across unchanged frames.
+    pub fn cells_arc(&self) -> Arc<[GridCellInstance]> {
+        if self.cells.is_empty() {
+            return empty_arc_cells();
+        }
+        {
+            let guard = self.cached_cells.lock();
+            if let Some(arc) = guard.as_ref() {
+                return Arc::clone(arc);
+            }
+        }
+        let arc: Arc<[GridCellInstance]> = Arc::from(self.cells.as_slice());
+        *self.cached_cells.lock() = Some(Arc::clone(&arc));
+        arc
     }
 
     /// Returns the GPU cell slice for logical `row`, or `&[]` if out of bounds.
@@ -933,6 +1029,7 @@ impl RetainedGrid {
         if let Some(list) = self.overflow_by_slot.get_mut(slot as usize) {
             glyph.row_slot = slot as u16;
             list.push(glyph);
+            *self.cached_overflow_glyphs.get_mut() = None;
         }
     }
 
@@ -941,8 +1038,11 @@ impl RetainedGrid {
         let Some(&slot) = self.row_slots.get(row) else {
             return;
         };
-        if let Some(list) = self.overflow_by_slot.get_mut(slot as usize) {
+        if let Some(list) = self.overflow_by_slot.get_mut(slot as usize)
+            && !list.is_empty()
+        {
             list.clear();
+            *self.cached_overflow_glyphs.get_mut() = None;
         }
     }
 
@@ -965,19 +1065,56 @@ impl RetainedGrid {
         all
     }
 
+    /// Returns a shared immutable snapshot of [`Self::overflow_glyphs`], caching across unchanged frames.
+    pub fn overflow_glyphs_arc(&self) -> Arc<[OverflowGlyph]> {
+        if self.overflow_by_slot.iter().all(Vec::is_empty) {
+            return empty_arc_overflow();
+        }
+        {
+            let guard = self.cached_overflow_glyphs.lock();
+            if let Some(arc) = guard.as_ref() {
+                return Arc::clone(arc);
+            }
+        }
+        let all = self.overflow_glyphs();
+        let arc: Arc<[OverflowGlyph]> = Arc::from(all);
+        *self.cached_overflow_glyphs.lock() = Some(Arc::clone(&arc));
+        arc
+    }
+
     /// Appends an overlay decoration instance (underline, strikethrough, cursor).
     pub fn push_decoration(&mut self, decoration: GridDecorationInstance) {
         self.decorations.push(decoration);
+        *self.cached_decorations.get_mut() = None;
     }
 
     /// Clears all overlay decoration instances.
     pub fn clear_decorations(&mut self) {
-        self.decorations.clear();
+        if !self.decorations.is_empty() {
+            self.decorations.clear();
+            *self.cached_decorations.get_mut() = None;
+        }
     }
 
     /// Returns all overlay decoration instances.
     pub fn decorations(&self) -> &[GridDecorationInstance] {
         &self.decorations
+    }
+
+    /// Returns a shared immutable snapshot of [`Self::decorations`], caching across unchanged frames.
+    pub fn decorations_arc(&self) -> Arc<[GridDecorationInstance]> {
+        if self.decorations.is_empty() {
+            return empty_arc_decorations();
+        }
+        {
+            let guard = self.cached_decorations.lock();
+            if let Some(arc) = guard.as_ref() {
+                return Arc::clone(arc);
+            }
+        }
+        let arc: Arc<[GridDecorationInstance]> = Arc::from(self.decorations.as_slice());
+        *self.cached_decorations.lock() = Some(Arc::clone(&arc));
+        arc
     }
 
     /// Returns an immutable reference to the grid's O(1) [`CellGlyphCache`].
@@ -1744,5 +1881,85 @@ mod tests {
                 && y.checked_add(rh).is_some_and(|ey| ey <= h);
             prop_assert_eq!(res.is_ok(), in_bounds);
         }
+    }
+
+    #[test]
+    fn retained_grid_arc_snapshots_cache_across_stationary_frames_and_invalidate_selectively() {
+        let mut grid = RetainedGrid::new(3, 4);
+        grid.set_row(0, 10, &make_row(1, 4));
+        grid.set_row(1, 20, &make_row(2, 4));
+        grid.set_row(2, 30, &make_row(3, 4));
+        grid.push_overflow_glyph(
+            0,
+            OverflowGlyph {
+                col: 1,
+                glyph_rect: [1, 2, 3, 4],
+                ..OverflowGlyph::default()
+            },
+        );
+        grid.push_decoration(GridDecorationInstance {
+            bounds: [0.0, 14.0, 8.0, 2.0],
+            color_rgba: [255, 255, 255, 255],
+            kind: 1,
+        });
+        grid.clear_dirty();
+
+        let slots_1 = grid.row_slots_arc();
+        let cells_1 = grid.cells_arc();
+        let gens_1 = grid.slot_generations_arc();
+        let ov_1 = grid.overflow_glyphs_arc();
+        let deco_1 = grid.decorations_arc();
+
+        // Stationary sync_row_tokens + repeated *_arc() calls return identical Arc allocations.
+        let dirty = grid.sync_row_tokens(&[10, 20, 30]);
+        assert!(dirty.is_empty());
+        assert!(Arc::ptr_eq(&slots_1, &grid.row_slots_arc()));
+        assert!(Arc::ptr_eq(&cells_1, &grid.cells_arc()));
+        assert!(Arc::ptr_eq(&gens_1, &grid.slot_generations_arc()));
+        assert!(Arc::ptr_eq(&ov_1, &grid.overflow_glyphs_arc()));
+        assert!(Arc::ptr_eq(&deco_1, &grid.decorations_arc()));
+
+        // set_row invalidates only cells & slot_generations.
+        grid.set_row(1, 21, &make_row(9, 4));
+        let cells_2 = grid.cells_arc();
+        let gens_2 = grid.slot_generations_arc();
+        assert!(!Arc::ptr_eq(&cells_1, &cells_2));
+        assert!(!Arc::ptr_eq(&gens_1, &gens_2));
+        assert!(Arc::ptr_eq(&slots_1, &grid.row_slots_arc()));
+        assert!(Arc::ptr_eq(&ov_1, &grid.overflow_glyphs_arc()));
+        assert!(Arc::ptr_eq(&deco_1, &grid.decorations_arc()));
+
+        // Non-stationary sync_row_tokens invalidates row_slots and overflow_glyphs.
+        let _ = grid.sync_row_tokens(&[21, 30, 10]);
+        let slots_2 = grid.row_slots_arc();
+        let ov_2 = grid.overflow_glyphs_arc();
+        assert!(!Arc::ptr_eq(&slots_1, &slots_2));
+        assert!(!Arc::ptr_eq(&ov_1, &ov_2));
+        assert!(Arc::ptr_eq(&cells_2, &grid.cells_arc()));
+        assert!(Arc::ptr_eq(&gens_2, &grid.slot_generations_arc()));
+        assert!(Arc::ptr_eq(&deco_1, &grid.decorations_arc()));
+
+        // push_decoration / clear_decorations invalidate only decorations.
+        grid.clear_decorations();
+        let deco_2 = grid.decorations_arc();
+        assert!(!Arc::ptr_eq(&deco_1, &deco_2));
+        assert!(deco_2.is_empty());
+        assert!(Arc::ptr_eq(&slots_2, &grid.row_slots_arc()));
+        assert!(Arc::ptr_eq(&cells_2, &grid.cells_arc()));
+        assert!(Arc::ptr_eq(&gens_2, &grid.slot_generations_arc()));
+        assert!(Arc::ptr_eq(&ov_2, &grid.overflow_glyphs_arc()));
+
+        // Empty overflow/decorations reuse static empty Arc across calls.
+        grid.clear_overflow_row(2);
+        let ov_empty_a = grid.overflow_glyphs_arc();
+        let ov_empty_b = grid.overflow_glyphs_arc();
+        assert!(ov_empty_a.is_empty());
+        assert!(Arc::ptr_eq(&ov_empty_a, &ov_empty_b));
+
+        // scroll_up invalidates row_slots, cells, slot_generations, overflow_glyphs.
+        grid.scroll_up(1);
+        assert!(!Arc::ptr_eq(&slots_2, &grid.row_slots_arc()));
+        assert!(!Arc::ptr_eq(&cells_2, &grid.cells_arc()));
+        assert!(!Arc::ptr_eq(&gens_2, &grid.slot_generations_arc()));
     }
 }

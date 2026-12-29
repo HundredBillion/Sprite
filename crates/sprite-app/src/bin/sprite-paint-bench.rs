@@ -95,22 +95,22 @@ fn main() {
 
 /// Why the shaping section has counts and no timings.
 const SHAPING_TIMING: &str = "not measured: GPUI shapes text only through a window's text \
-    system, and a headless process can open no window; counts come from the live shape \
-    cache with a stand-in for each shape";
+    system, and a headless process can open no window; counts come from the live retained \
+    glyph and cluster caches with a stand-in for each resolution";
 
 fn shaping_report() -> Value {
     let mut shaping = serde_json::Map::new();
-    for split in [false, true] {
+    for pass in ["whole", "split"] {
         for scenario in Scenario::ALL {
             // A fresh driver primed the way the allocation samples are, so each
             // count describes that one transition.
             let mut fixture = PaintBenchmark::new();
             if scenario != Scenario::FirstFrame {
-                fixture.shaping(Scenario::FirstFrame, split);
+                fixture.shaping(Scenario::FirstFrame);
             }
-            let sample = fixture.shaping(scenario, split);
+            let sample = fixture.shaping(scenario);
             shaping.insert(
-                metric_name(scenario, split),
+                metric_name(scenario, pass),
                 json!({"glyph_cells": sample.glyph_cells, "shape_calls": sample.shape_calls}),
             );
         }
@@ -121,10 +121,10 @@ fn shaping_report() -> Value {
 fn run() -> Result<(), String> {
     let options = Options::parse(std::env::args_os())?;
     let mut metrics = serde_json::Map::new();
-    for split in [false, true] {
+    for pass in ["whole", "split"] {
         for scenario in Scenario::ALL {
-            let name = metric_name(scenario, split);
-            metrics.insert(name, measure(scenario, split, options.samples));
+            let name = metric_name(scenario, pass);
+            metrics.insert(name, measure(scenario, options.samples));
         }
     }
     let mut report = json!({
@@ -151,33 +151,29 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn metric_name(scenario: Scenario, split: bool) -> String {
-    format!(
-        "{}_{}",
-        if split { "split" } else { "whole" },
-        scenario.name()
-    )
+fn metric_name(scenario: Scenario, pass: &str) -> String {
+    format!("{pass}_{}", scenario.name())
 }
 
-fn prepare_sample(scenario: Scenario, split: bool) -> PaintBenchmark {
+fn prepare_sample(scenario: Scenario) -> PaintBenchmark {
     let mut fixture = PaintBenchmark::new();
     if scenario != Scenario::FirstFrame {
-        fixture.run(Scenario::FirstFrame, split);
+        fixture.run(Scenario::FirstFrame);
     }
     fixture
 }
 
-fn measure(scenario: Scenario, split: bool, samples: usize) -> Value {
+fn measure(scenario: Scenario, samples: usize) -> Value {
     // Process warmup and each sample's priming happen before the guard starts.
-    prepare_sample(scenario, split).run(scenario, split);
+    prepare_sample(scenario).run(scenario);
     let mut times = Vec::with_capacity(samples);
     let mut allocations = Vec::with_capacity(samples);
     let mut bytes = Vec::with_capacity(samples);
     for _ in 0..samples {
-        let mut fixture = prepare_sample(scenario, split);
+        let mut fixture = prepare_sample(scenario);
         let guard = MeasurementGuard::start();
         let started = Instant::now();
-        fixture.run(scenario, split);
+        fixture.run(scenario);
         let elapsed = started.elapsed().as_secs_f64() * 1_000.0;
         let sample = guard.finish();
         times.push(elapsed);
@@ -242,9 +238,9 @@ fn validate_report(report: &Value) -> Result<(), String> {
     if metrics.len() != 8 {
         return Err("report must contain all eight scenarios/passes".to_owned());
     }
-    for split in [false, true] {
+    for pass in ["whole", "split"] {
         for scenario in Scenario::ALL {
-            let name = metric_name(scenario, split);
+            let name = metric_name(scenario, pass);
             let metric = &report["metrics"][&name];
             if metric["samples"].as_u64() != Some(samples) {
                 return Err(format!("{name}: inconsistent sample count"));

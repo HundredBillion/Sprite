@@ -1571,6 +1571,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprite-ctl"
+version = "0.10.1"
+dependencies = [
+ "nix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sprite-pane"
 version = "0.10.1"
 dependencies = [

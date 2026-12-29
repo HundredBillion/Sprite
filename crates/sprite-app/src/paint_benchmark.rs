@@ -1,16 +1,17 @@
 //! Headless access to the terminal's live row preparation and cell decisions.
 //! Window layout, image elements, glyph rasterisation and GPU submission are
-//! excluded. Shaping is counted through the live shape cache but not timed:
-//! GPUI shapes text only through a window, and none can be opened headless.
+//! excluded. Shaping is counted through the retained glyph and cluster caches
+//! but not timed: GPUI shapes text only through a window, and none can be
+//! opened headless.
 
 use sprite_term::{
     CellStyle, CellWidth, CursorSnapshot, CursorStyle, HyperlinkSpan, RenderCell, RenderRow,
     RenderSnapshot, Rgb, SnapshotColor, TerminalSize, UnderlineStyle, Viewport,
 };
-use sprite_ui::px;
+use sprite_ui::{point, px};
 
 use crate::grid::prepare_rows;
-use crate::grid_paint::{GridPaint, GridPaintSpec, RowPass};
+use crate::grid_paint::{GlyphKind, GridPaint, GridPaintSpec, RowPaints, glyph_kind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scenario {
@@ -41,10 +42,9 @@ impl Scenario {
 /// What one transition asks of the text system.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ShapingSample {
-    /// Cells whose text reaches the text system: every one of them was shaped
-    /// on every frame before the shape cache existed.
+    /// Cells whose text reaches the text system.
     pub glyph_cells: usize,
-    /// Of those, how many the shape cache had to shape.
+    /// Of those, how many missed the retained glyph/cluster caches.
     pub shape_calls: usize,
 }
 
@@ -56,7 +56,7 @@ pub struct PaintBenchmark {
     snapshot: RenderSnapshot,
     changed: RenderSnapshot,
     cache: crate::grid::LayoutCache,
-    shapes: std::rc::Rc<std::cell::RefCell<crate::grid_paint::ShapeCache>>,
+    shaping_row_paints: std::rc::Rc<std::cell::RefCell<RowPaints>>,
 }
 
 impl Default for PaintBenchmark {
@@ -76,36 +76,43 @@ impl PaintBenchmark {
             snapshot,
             changed,
             cache: Default::default(),
-            shapes: Default::default(),
+            shaping_row_paints: Default::default(),
         }
     }
 
-    pub fn run(&mut self, scenario: Scenario, split: bool) {
-        let (background, text) = self.prepare(scenario, split);
-        background.benchmark_draw_decisions();
-        if let Some(text) = &text {
-            text.benchmark_draw_decisions();
-        }
-        std::hint::black_box((background, text));
+    pub fn run(&mut self, scenario: Scenario) {
+        let paint = self.prepare_with_row_paints(scenario, None);
+        paint.benchmark_draw_decisions();
+        std::hint::black_box(paint);
     }
 
     /// Counts, for one transition, the glyphs live painting hands to the text
-    /// system and how many of them the shape cache has to shape.
-    pub fn shaping(&mut self, scenario: Scenario, split: bool) -> ShapingSample {
-        let (background, text) = self.prepare(scenario, split);
-        let pass = text.as_ref().unwrap_or(&background);
-        let (glyph_cells, shape_calls) = pass.benchmark_shaping(BENCHMARK_SCALE);
+    /// system and how many of them missed the retained glyph/cluster caches.
+    pub fn shaping(&mut self, scenario: Scenario) -> ShapingSample {
+        let row_paints = std::rc::Rc::clone(&self.shaping_row_paints);
+        let paint = self.prepare_with_row_paints(scenario, Some(row_paints));
+        let glyph_cells = paint_glyph_cells(&paint);
+        let shape_calls = self.shaping_row_paints.borrow_mut().sync_and_count_misses(
+            &paint,
+            point(px(0.0), px(0.0)),
+            BENCHMARK_SCALE,
+        );
         ShapingSample {
             glyph_cells,
             shape_calls,
         }
     }
 
-    pub(crate) fn prepare(
+    #[cfg(test)]
+    pub(crate) fn prepare(&mut self, scenario: Scenario) -> GridPaint {
+        self.prepare_with_row_paints(scenario, None)
+    }
+
+    fn prepare_with_row_paints(
         &mut self,
         scenario: Scenario,
-        split: bool,
-    ) -> (GridPaint, Option<GridPaint>) {
+        row_paints: Option<std::rc::Rc<std::cell::RefCell<RowPaints>>>,
+    ) -> GridPaint {
         let snapshot = match scenario {
             Scenario::OneRowChange => &self.changed,
             Scenario::FirstFrame | Scenario::SameGenerationBlink | Scenario::Hover => {
@@ -115,28 +122,32 @@ impl PaintBenchmark {
         let hover = (scenario == Scenario::Hover)
             .then_some((snapshot.generation, HyperlinkSpan::single(12, 20, 48)));
         let rows = prepare_rows(&mut self.cache, Some(snapshot), hover);
-        GridPaint::prepare_spec(
-            GridPaintSpec {
-                rows,
-                pass: RowPass::Whole,
-                cursor: Some(snapshot.cursor)
-                    .filter(|cursor| scenario != Scenario::SameGenerationBlink || !cursor.blinking),
-                cursor_color: snapshot.cursor_color,
-                palette: Some(snapshot.palette.clone()),
-                default_fg: snapshot.default_foreground,
-                default_bg: snapshot.default_background,
-                cell_width: px(8.4),
-                cell_height: px(18.0),
-                stroke_height: px(18.0),
-                font_family: "monospace".into(),
-                font_size: px(14.0),
-                shapes: std::rc::Rc::clone(&self.shapes),
-                row_paints: None,
-                focused: true,
-            },
-            split,
-        )
+        GridPaint::new(GridPaintSpec {
+            rows,
+            cursor: Some(snapshot.cursor)
+                .filter(|cursor| scenario != Scenario::SameGenerationBlink || !cursor.blinking),
+            cursor_color: snapshot.cursor_color,
+            palette: Some(snapshot.palette.clone()),
+            default_fg: snapshot.default_foreground,
+            default_bg: snapshot.default_background,
+            cell_width: px(8.4),
+            cell_height: px(18.0),
+            stroke_height: px(18.0),
+            font_family: "monospace".into(),
+            font_size: px(14.0),
+            row_paints,
+            focused: true,
+        })
     }
+}
+
+fn paint_glyph_cells(paint: &GridPaint) -> usize {
+    paint
+        .rows()
+        .iter()
+        .flat_map(|row| row.iter())
+        .filter(|cell| glyph_kind(cell) == GlyphKind::Text)
+        .count()
 }
 
 #[expect(
@@ -276,42 +287,40 @@ mod tests {
         assert_eq!(changed_rows, [30]);
     }
 
-    /// Each transition, counted through the live shape cache. The fixture has
-    /// 110 cells per row that reach the text system (6,600 on screen); before
-    /// the cache every one of them was shaped on every frame.
+    /// Each transition, counted through the retained glyph and cluster caches.
+    /// The fixture has 110 cells per row that reach the text system (6,600 on
+    /// screen).
     #[test]
-    fn shaping_counts_follow_the_shape_cache_through_each_transition() {
-        for split in [false, true] {
-            let mut benchmark = PaintBenchmark::new();
-            let first = benchmark.shaping(Scenario::FirstFrame, split);
-            assert_eq!(first.glyph_cells, 6_600);
-            assert!(first.shape_calls > 0 && first.shape_calls <= first.glyph_cells);
-            assert_eq!(
-                benchmark.shaping(Scenario::FirstFrame, split),
-                ShapingSample {
-                    glyph_cells: 6_600,
-                    shape_calls: 0
-                },
-                "an unchanged frame shapes nothing"
-            );
-            let blink = benchmark.shaping(Scenario::SameGenerationBlink, split);
-            assert!(
-                blink.shape_calls <= 1,
-                "a blink shapes at most the cursor's cell"
-            );
-            let hover = benchmark.shaping(Scenario::Hover, split);
-            assert!(
-                (1..=110).contains(&hover.shape_calls),
-                "hover reshapes only within row 12: {}",
-                hover.shape_calls
-            );
-            let changed = benchmark.shaping(Scenario::OneRowChange, split);
-            assert_eq!(changed.glyph_cells, 6_601, "row 30 gained a glyph");
-            assert!(
-                (1..=111).contains(&changed.shape_calls),
-                "a one-row change reshapes only row 30: {}",
-                changed.shape_calls
-            );
-        }
+    fn shaping_counts_follow_retained_caches_through_each_transition() {
+        let mut benchmark = PaintBenchmark::new();
+        let first = benchmark.shaping(Scenario::FirstFrame);
+        assert_eq!(first.glyph_cells, 6_600);
+        assert!(first.shape_calls > 0 && first.shape_calls <= first.glyph_cells);
+        assert_eq!(
+            benchmark.shaping(Scenario::FirstFrame),
+            ShapingSample {
+                glyph_cells: 6_600,
+                shape_calls: 0
+            },
+            "an unchanged frame shapes nothing"
+        );
+        let blink = benchmark.shaping(Scenario::SameGenerationBlink);
+        assert!(
+            blink.shape_calls <= 1,
+            "a blink shapes at most the cursor's cell"
+        );
+        let hover = benchmark.shaping(Scenario::Hover);
+        assert!(
+            (1..=110).contains(&hover.shape_calls),
+            "hover reshapes only within row 12: {}",
+            hover.shape_calls
+        );
+        let changed = benchmark.shaping(Scenario::OneRowChange);
+        assert_eq!(changed.glyph_cells, 6_601, "row 30 gained a glyph");
+        assert!(
+            (1..=111).contains(&changed.shape_calls),
+            "a one-row change reshapes only row 30: {}",
+            changed.shape_calls
+        );
     }
 }

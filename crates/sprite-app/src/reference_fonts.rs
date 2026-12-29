@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "svg-surfaces"))]
 pub fn install(cx: &mut sprite_ui::App) {
     // A refusal costs only the reference faces; the system's own fonts still
     // draw the window, so say so and carry on.
@@ -10,12 +10,13 @@ pub fn install(cx: &mut sprite_ui::App) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "svg-surfaces"))]
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/AdwaitaSans-Regular.ttf");
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "svg-surfaces"))]
 const BOLD: &[u8] = include_bytes!("../assets/fonts/AdwaitaSans-Bold.ttf");
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(all(target_os = "linux", feature = "svg-surfaces"))]
 mod tests {
     use super::*;
     use resvg::usvg::fontdb::{Database, Family, Query, Weight};
