@@ -21,10 +21,11 @@ the dependency removes from Sprite.
 
 ## Current direct dependencies
 
-Fifteen direct external runtime crates: fourteen exact version requirements and
+Eighteen direct external runtime crates: seventeen exact version requirements and
 `resvg` with a compatible `0.45.1` requirement. All resolved versions are locked
-in `Cargo.lock`. Test-only dependencies `flate2 =1.1.9` (`sprite-term`) and
-`proptest =1.10.0` (`sprite-app`) are separate from the runtime count.
+in `Cargo.lock`. Test-only dependencies `flate2 =1.1.9` (`sprite-term`),
+`proptest =1.10.0` (`sprite-app`) and `wayland-server =0.31.14` (`sprite-ui`, Linux
+only) are separate from the runtime count.
 
 ### `toml` `=0.8.23`
 
@@ -222,6 +223,43 @@ It links the system's `libxkbcommon`, which the Arch package already requires.
 
 **Pin and updates.** Exact pin. Updates need the `platform::linux::keyboard`
 tests.
+
+### `wayland-client` `=0.31.15` and `wayland-protocols` `=0.32.13` (Linux only)
+
+**Capability.** Talking to the Wayland compositor: windows, displays, the
+keyboard and the pointer. `wayland-protocols` adds the parts that are not in the
+core protocol, such as title bars and fractional scales.
+
+**Why not std.** The standard library has no windowing. Wayland is a binary
+protocol whose code is generated from published descriptions.
+
+**Features.** `system` in `wayland-client` uses the system's `libwayland-client`,
+because the Vulkan driver needs its handles to show a window. `client`, `staging`
+and `unstable` in `wayland-protocols` include the protocols Sprite uses.
+
+**License and source.** MIT. <https://github.com/Smithay/wayland-rs>. The Arch
+package already requires `libwayland-client`.
+
+**Pin and updates.** Exact pins. Update both together, with `wayland-server`,
+which the tests use as a small compositor. Updates need the
+`platform::linux::wayland` tests and a run in a real session.
+
+### `rustix` `=1.1.6` (Linux only)
+
+**Capability.** Waiting for the compositor, a key repeat and other threads at
+once, with `poll` and `eventfd`.
+
+**Why not std.** The standard library cannot wait for more than one file.
+`libc` can, but only through `unsafe` calls. An event loop library such as
+`calloop` would add a second scheduler beside Sprite's own.
+
+**Features.** Defaults off; `std` and `event`.
+
+**License and source.** Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
+<https://github.com/bytecodealliance/rustix>.
+
+**Pin and updates.** Exact pin. 1.1.7 needs a newer `libc` than `sprite-app`
+pins, so update them together.
 
 ### `png` `=0.18.1`
 
