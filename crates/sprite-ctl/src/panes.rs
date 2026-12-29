@@ -771,12 +771,12 @@ fn configuration_path() -> Option<PathBuf> {
             return Some(PathBuf::from(base).join("sprite").join("config.toml"));
         }
         let home = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())?;
-        return Some(
+        Some(
             PathBuf::from(home)
                 .join(".config")
                 .join("sprite")
                 .join("config.toml"),
-        );
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
