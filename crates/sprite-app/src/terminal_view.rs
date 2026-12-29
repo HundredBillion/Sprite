@@ -269,6 +269,20 @@ impl TerminalView {
                 .is_some_and(|current| Arc::ptr_eq(row, current))
     }
 
+    /// Whether the link already held covers `cell` too, on a row unchanged
+    /// since the answer was asked for.
+    ///
+    /// Moving along a link asks nothing new, so the answer held may have been
+    /// asked about another of its cells.
+    fn held_link_covers(&self, cell: sprite_term::CellPosition) -> bool {
+        self.hovered_link
+            .is_some_and(|(_, span)| span.contains(cell))
+            && self
+                .hover_basis
+                .as_ref()
+                .is_some_and(|(asked, _)| asked.row == cell.row && self.hover_basis_holds(*asked))
+    }
+
     /// Carries the hover across a new snapshot.
     ///
     /// Output elsewhere on screen does not change what is under the pointer,
@@ -283,7 +297,7 @@ impl TerminalView {
         if self.hover_request.is_some() {
             return;
         }
-        if !self.hover_basis_holds(cell) {
+        if !self.hover_basis_holds(cell) && !self.held_link_covers(cell) {
             self.request_hover_link(cell);
             return;
         }
@@ -1130,6 +1144,12 @@ impl TerminalView {
                 panic!("expected a running session for test VT injection");
             }
         }
+    }
+
+    /// Sends the child a line, as typing it would.
+    #[cfg(all(test, windows))]
+    pub(crate) fn send_line_for_test(&mut self) {
+        self.send(TerminalCommand::Input(b"\n".to_vec()));
     }
 
     /// Whether this view's worker is stalled behind its event stream. False
