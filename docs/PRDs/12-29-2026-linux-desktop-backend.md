@@ -1,0 +1,222 @@
+# Run Sprite on Linux with `sprite-ui`
+
+Status: design approved by the owner on 2026-12-29; written PRD awaiting review.
+
+Issue: https://github.com/HundredBillion/Sprite/issues/192
+
+Base: `5bf0094` (`master`, v0.10.1).
+
+## Outcome
+
+Sprite opens a window on Linux again. Since v0.10.0, `sprite-ui` replaces GPUI
+and only macOS has a desktop backend. On Linux, `Application::new()` uses
+`HeadlessPlatform`, which opens no window, so Linux users must stay on v0.9.1.
+
+This work adds a native Wayland backend. It is done when the owner can replace
+v0.9.1 with it on their Omarchy laptop and lose nothing they use today.
+
+## Scope
+
+In scope: fonts, GPU rendering, keyboard input, Wayland windows, clipboard,
+links, cursors, file drop and input methods, inside `crates/sprite-ui`.
+
+Out of scope:
+
+- **X11.** The owner decides on it after Wayland works. Phase 1 currently
+  requires native X11, so until that decision #192 stays open and the
+  requirement stands. Running through XWayland is not X11 support.
+- **Windows (#193).** The renderer should not prevent later reuse there, but
+  nothing is built or tested for Windows here.
+- **macOS changes.** AppKit, Metal and CoreText stay as they are.
+- Accessibility, and new user-facing features.
+
+## Decisions
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Display system | Wayland first | It is what the owner runs, and GNOME and KDE are moving to it |
+| Windowing | Adapt v0.9.1's GPUI Wayland code | It already runs Sprite daily; `winit` lacks Wayland file drop in stable 0.30 |
+| GPU | `wgpu` on Vulkan, after a prototype check | It validates usage and avoids most unsafe Vulkan code; `blade` is the fallback |
+| Fonts | Adapt v0.9.1's `cosmic-text` code | Closest to today's text for the least work |
+
+Two of these differ from the wording of #192. It names FreeType, and this uses
+`cosmic-text`, which rasterizes with `swash`. It names native Vulkan or WGSL
+through `naga`, and this reaches both through `wgpu`. The required results do
+not change.
+
+Source for adapted code is the `v0.9.1` tag, under `vendor/gpui/src/platform/`:
+`linux/wayland/` (about 3,900 lines), `linux/text_system.rs` (581 lines) and
+`blade/shaders.wgsl` (1,296 lines). It includes Sprite's own Linux changes:
+`8688f06` (pause idle frames) and `d271b54` (tell text commits from key
+fallback). Only the needed parts move. GPUI itself does not return.
+
+### Licensing
+
+The adapted code is Apache-2.0 only; Sprite is `MIT OR Apache-2.0` (ADR 0007).
+Files containing adapted code keep Apache-2.0, name Zed Industries and say they
+were changed. The `sprite-ui` package license and `THIRD-PARTY-NOTICES.md` must
+state this. New dependencies must have permissive licenses.
+
+## Design
+
+Everything sits behind the existing interfaces, so `sprite-app` should need
+little change.
+
+| Unit | Location in `sprite-ui/src` | Implements | Depends on |
+| --- | --- | --- | --- |
+| Fonts | `platform/linux/text.rs` | `TextBackend` | `cosmic-text`, Fontconfig lookup |
+| Renderer | `gpu/wgpu/` | `GpuBackend` | `wgpu` |
+| Keyboard | `platform/linux/keyboard.rs` | mapping to `RawKeyInput` | `xkbcommon` |
+| Window | `platform/linux/wayland/` | `Platform`, `PlatformWindow`, `PlatformDisplay` | the three above, Wayland crates |
+
+Fonts, renderer and keyboard do not depend on each other. Linux keeps
+`HeadlessPlatform` until the window step, so earlier steps can merge safely.
+Tests keep a headless platform after that.
+
+### Step 0: check `wgpu`
+
+A throwaway program outside the workspace draws a full terminal grid in a
+Wayland window and pauses when nothing changes. It is not merged; its results
+are recorded under `docs/performance/`. It and v0.9.1 run the same workload on
+the owner's laptop, on the Intel GPU, at the same window size and scale.
+
+| Measure | Limit compared with v0.9.1 |
+| --- | --- |
+| Idle CPU, steady cursor | No higher, and no periodic frame callbacks |
+| Resident memory | At most 20% more |
+| GPU memory (`drm-total-system0`) | No higher |
+| Time to draw a busy screen | At most 10% slower |
+| Stripped release binary size | At most 10 MB larger |
+
+A prototype contains less than Sprite does. So memory and size are compared as
+the cost `wgpu` adds over an equivalent `blade` program, applied to v0.9.1's
+figures. The method in `docs/performance/linux-resource-release/` supplies the
+idle, memory and GPU counters. Its fixed Wayland build recorded 0 CPU ticks and
+0 callbacks in 15 seconds.
+
+If a limit is missed, the owner sees the numbers before the plan moves to
+`blade`. The limits are checked again on the complete application after step 5.
+
+### Step 1: fonts
+
+- Adapt the v0.9.1 text system to `TextBackend` and a current `cosmic-text`.
+- Return glyph bounds, bearings and advances in the convention
+  `CoreTextBackend` uses. Replace v0.9.1's approximate typographic bounds.
+- Emit emoji as RGBA. v0.9.1's swap to BGRA is not carried over.
+- Support `add_fonts`, so `reference_fonts::install` works.
+- Font discovery must not make startup slower than v0.9.1.
+
+Font choice on Linux, first match wins:
+
+1. The configured `font.family`, if installed.
+2. The family Fontconfig returns for `monospace`, if it is monospaced.
+3. The existing `MONOSPACE_PREFERENCES` list.
+4. Bundled Adwaita Sans, with a visible warning. It is proportional, so columns
+   will look uneven; this keeps Sprite usable on a system with no monospaced
+   font.
+
+A configured family that is missing still produces today's notice.
+
+### Step 2: renderer
+
+- Implement all of `GpuBackend`: quads, shadows, glyphs, sprites, paths,
+  underlines and the retained grid, including its overflow glyphs, decorations
+  and texture placements.
+- Upload only changed grid rows, as Metal does since #191.
+- Write shaders in WGSL. v0.9.1's shaders help with quads, shadows and
+  underlines; the grid shaders are new and follow `grid.metal`.
+- Blend premultiplied linear color into an sRGB target.
+- Keep the shared atlas limits: 64 MiB mono and 64 MiB color.
+- Report `completed_frame` from real GPU completion.
+- Render to a window or to an offscreen image through the same code.
+- On the owner's laptop, prefer the integrated GPU by default.
+
+### Step 3: keyboard
+
+- Turn `xkbcommon` key symbols into `RawKeyInput::named_key` and feed
+  `normalize_keystroke`.
+- `Mod4` (Super) becomes `platform`. Named keys are lowercase. `Ctrl+Shift`
+  with punctuation matches regardless of case.
+- Support key repeat, Caps Lock, layout changes, and dead and Compose keys.
+
+### Step 4: window
+
+- Open, resize, maximize, fullscreen, activate and close windows. Closing asks
+  `on_should_close` first.
+- Use server decorations where offered. Where they are not, the window must
+  still be movable, resizable and closable.
+- Support fractional scaling and moving between displays with different scales.
+- Draw only when something changed. Pause frame callbacks when idle and wake on
+  input, terminal output or resize.
+- Send ordinary keys to `terminal_view` through `KeyTextScope`, so typing works
+  at the end of this step.
+
+At the end of this step Sprite opens and can be typed in.
+
+### Step 5: desktop features
+
+- Clipboard and primary selection, including images and file lists where
+  Sprite already accepts them.
+- File drop through `ExternalPaths`, `open_url` through `xdg-open`, and cursor
+  styles.
+- `text-input-v3`: committed text reaches `replace_text_in_range` once; ordinary
+  keys reach `replace_text_in_range_from_key`. Nothing is typed twice. The
+  candidate window appears at the cursor.
+
+At the end of this step Sprite can replace v0.9.1 on the owner's laptop.
+
+## When something goes wrong
+
+- **No Wayland display:** Sprite prints a clear reason and exits with an error.
+  If X11 is available, it says X11 is not supported yet.
+- **No usable GPU:** Sprite prints the reason and exits with an error.
+- **GPU device or surface lost:** Sprite rebuilds the device, surface and atlas,
+  uploads live textures again and redraws. Terminal Sessions keep running.
+- **Wayland connection lost:** Sprite ends its Terminal Sessions through the
+  existing bounded cleanup, then exits. The window cannot be recovered.
+- **A glyph cannot be drawn:** that glyph is skipped or shown as missing. It
+  does not stop the frame.
+
+## Tests
+
+In CI on Arch Linux, with Mesa's software Vulkan driver (`vulkan-swrast`) added
+to the image:
+
+- **Fonts:** bounds, bearings, advances and pixels for letters, a Nerd Font
+  style icon and color emoji, using fonts the test controls.
+- **Renderer:** offscreen readback for each primitive, the sRGB round trip, and
+  a retained grid before and after one row changes. The test required by #192
+  draws `ShapedLine::paint` and `RenderImage::from_rgba` through `Window`.
+- **Keyboard:** `xkbcommon` to `normalize_keystroke` to `workspace_action` and
+  `gpui_key_event`, as #192 requires.
+- **Window:** idle pause and resume, continuing v0.9.1's
+  `tests/wayland_frame_delivery.rs`.
+- **Input methods:** one commit produces one insertion.
+- `cargo test --workspace` and
+  `cargo clippy --workspace --all-targets -- -D warnings` pass. macOS stays
+  green.
+
+A missing GPU fails the renderer tests; it does not skip them.
+
+By hand on the owner's laptop: typing, `fcitx5`, clipboard, primary selection,
+file drop, links, Kitty graphics, SVG and Markdown images, sleep and wake, and
+scales of 1, 1.25, 1.5 and 2. Text is compared side by side with v0.9.1.
+
+## Delivery
+
+Each step has its own TSP, branch and pull request. The laptop stays on v0.9.1
+until step 5 passes; new builds run beside it.
+
+No Linux package of v0.10 or later should be offered until step 5 passes.
+`packaging/PKGBUILD` currently builds v0.10.1, which opens no window on Linux.
+
+## Risks
+
+- **Owning Wayland code.** Compositor bugs become Sprite's to fix. Keeping the
+  adapted code close to its source makes later upstream fixes easier to apply.
+- **`wgpu` overhead.** Step 0 measures it before anything depends on it.
+- **`cosmic-text` changes.** v0.9.1 used 0.14.2 and 0.19.0 is current. The side
+  by side comparison covers this.
+- **Tested on one desktop.** Hyprland is the only compositor on the laptop.
+  GNOME and KDE behave differently, especially for decorations, so support
+  there is not claimed until someone tests it.
