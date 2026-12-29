@@ -141,3 +141,9 @@ given above, and the restructure analysis is unaffected. But a future reader
 should not take the 600-line figure as a live constraint that Sprite is
 meeting, and anyone re-running that restructure cost estimate should scale it
 accordingly.
+
+## Amendment, December 2026
+
+This decision no longer holds. v0.10.0 (PR #190) replaced GPUI with Sprite's own
+`sprite-ui`, and only macOS had a desktop backend at that point. v0.9.1 is the
+last release built on GPUI. ADR 0041 covers how Linux gets its window back.
