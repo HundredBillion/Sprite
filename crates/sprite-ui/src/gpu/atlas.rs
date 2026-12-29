@@ -590,11 +590,16 @@ impl Default for AtlasSet {
 }
 
 impl AtlasSet {
-    /// Creates a new [`AtlasSet`].
+    /// Creates a new [`AtlasSet`] with [`DEFAULT_ATLAS_PAGE_SIZE`] and [`ATLAS_BYTE_CAP`].
     pub fn new() -> Self {
+        Self::with_page_size_and_cap(DEFAULT_ATLAS_PAGE_SIZE, ATLAS_BYTE_CAP)
+    }
+
+    /// Creates a new [`AtlasSet`] with explicit `page_size` and per-atlas `byte_cap`.
+    pub fn with_page_size_and_cap(page_size: u32, byte_cap: usize) -> Self {
         Self {
-            monochrome: MonochromeAtlas::new(),
-            polychrome: PolychromeAtlas::new(),
+            monochrome: MonochromeAtlas::with_page_size_and_cap(page_size, byte_cap),
+            polychrome: PolychromeAtlas::with_page_size_and_cap(page_size, byte_cap),
             cell_cache: CellGlyphCache::new(),
         }
     }
@@ -1440,5 +1445,33 @@ mod tests {
         );
         assert_eq!(atlas.inner().eviction_count(), 1);
         assert_eq!(atlas.inner().dealloc_count(), 1);
+    }
+
+    #[test]
+    fn bounded_atlas_and_atlas_set_support_512_page_size_and_custom_cap() {
+        let mut mono = BoundedAtlas::<u32>::with_page_size_and_cap(
+            AtlasTextureKind::Monochrome,
+            512,
+            1024 * 1024,
+        );
+        assert_eq!(mono.page_size(), 512);
+        assert_eq!(mono.byte_cap(), 1024 * 1024);
+
+        let tile = mono
+            .insert_with_pixels(
+                1,
+                1,
+                size(DevicePixels(16), DevicePixels(16)),
+                &[0xFF; 16 * 16],
+            )
+            .expect("insert 16x16 into 512 page");
+        assert_eq!(tile.texture_id.index, 0);
+        assert_eq!(mono.allocated_bytes(), 512 * 512);
+
+        let set = AtlasSet::with_page_size_and_cap(512, 8 * 1024 * 1024);
+        assert_eq!(set.monochrome.inner().page_size(), 512);
+        assert_eq!(set.polychrome.inner().page_size(), 512);
+        assert_eq!(set.monochrome.inner().byte_cap(), 8 * 1024 * 1024);
+        assert_eq!(set.polychrome.inner().byte_cap(), 8 * 1024 * 1024);
     }
 }

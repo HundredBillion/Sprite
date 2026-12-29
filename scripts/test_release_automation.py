@@ -48,6 +48,7 @@ class PrepareReleaseTests(unittest.TestCase):
             )
             (root / "Cargo.lock").write_text(
                 '[[package]]\nname = "sprite-app"\nversion = "0.2.0"\n\n'
+                '[[package]]\nname = "sprite-ctl"\nversion = "0.2.0"\n\n'
                 '[[package]]\nname = "sprite-pane"\nversion = "0.2.0"\n\n'
                 '[[package]]\nname = "sprite-term"\nversion = "0.2.0"\n\n'
                 '[[package]]\nname = "sprite-ui"\nversion = "0.2.0"\n\n'
@@ -68,7 +69,7 @@ class PrepareReleaseTests(unittest.TestCase):
 
             self.assertIn('version = "0.2.1"', (root / "Cargo.toml").read_text())
             self.assertEqual(
-                5,
+                6,
                 (root / "Cargo.lock").read_text().count('version = "0.2.1"'),
             )
             self.assertEqual(
@@ -163,6 +164,9 @@ class PrepareReleaseTests(unittest.TestCase):
                 'name = "sprite-app"\n'
                 'version = "0.2.0"\n\n'
                 '[[package]]\n'
+                'name = "sprite-ctl"\n'
+                'version = "0.2.0"\n\n'
+                '[[package]]\n'
                 'name = "sprite-pane"\n'
                 'version = "0.2.0"\n\n'
                 '[[package]]\n'
@@ -192,7 +196,7 @@ class PrepareReleaseTests(unittest.TestCase):
             )
 
             lockfile = (root / "Cargo.lock").read_text()
-            self.assertEqual(5, lockfile.count('version = "0.2.1"'))
+            self.assertEqual(6, lockfile.count('version = "0.2.1"'))
             self.assertIn('name = "other-package"\nversion = "0.2.0"', lockfile)
 
 
@@ -250,7 +254,7 @@ class ReleaseWriteRecoveryTests(unittest.TestCase):
                 import tomllib
                 self.assertEqual(tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['package']['version'], '0.2.3')
                 packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
-                workspace_names = ("sprite-app", "sprite-pane", "sprite-term", "sprite-ui", "sprite-ui-macros")
+                workspace_names = ("sprite-app", "sprite-ctl", "sprite-pane", "sprite-term", "sprite-ui", "sprite-ui-macros")
                 versions = {package["name"]: package["version"] for package in packages if package["name"] in workspace_names}
                 self.assertEqual(versions, {name: "0.2.3" for name in workspace_names})
             self.assertEqual(lock.stat().st_mode & 0o777, 0o444)

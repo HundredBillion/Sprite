@@ -761,21 +761,21 @@ fn only_open_panes_count_toward_the_cap(cx: &mut sprite_ui::TestAppContext) {
     if !private_runtime(module_path!(), cx) {
         return;
     }
-    // Every pane runs the test child, which ends as soon as it is hung up.
-    // The workspace's own command is what a split runs, ahead of the shell
-    // setting, and the missing test command would fall back to the login
-    // shell — on Windows a PowerShell that, closed while it starts, can take
-    // the full escalation to end, a cap's worth of which outlasts the child
-    // test's deadline.
-    let (workspace, cx) = cx.add_window_view(|window, cx| {
-        super::Workspace::new(
-            Some(crate::test_event_pressure::child_command(&["--cat"])),
-            crate::config::Settings::default(),
-            None,
-            window,
-            cx,
-        )
-    });
+    // Every pane runs the test child, which ends as soon as it is hung up. A
+    // pane created through Pane Control runs the shell setting, not the
+    // workspace's own command, and the login shell it would otherwise be can
+    // take the full escalation to end: a cap's worth of those outlasts the
+    // child test's deadline.
+    let mut command = crate::test_event_pressure::child_command(&["--emit", "READY", "--cat"])
+        .into_iter()
+        .map(|part| part.into_string().expect("a UTF-8 child command"));
+    let mut settings = crate::config::Settings::default();
+    settings.shell.program = command
+        .next()
+        .map(|program| crate::config::NonBlank::new(program).expect("the test child has a name"));
+    settings.shell.args = Some(command.collect());
+    let (workspace, cx) =
+        cx.add_window_view(|window, cx| super::Workspace::new(None, settings, None, window, cx));
     let fixed = target(&workspace, cx);
     let human = format!("{}:0", fixed.window);
     for _ in 0..control::MAX_PANES {
@@ -787,6 +787,12 @@ fn only_open_panes_count_toward_the_cap(cx: &mut sprite_ui::TestAppContext) {
             },
             cx,
         ));
+        // A Windows process whose console closes while it is still starting
+        // takes about a second to end, and a cap's worth of those outlasts
+        // that deadline too.
+        let view = test_support::terminal_view(&workspace, PaneId(pane), cx);
+        test_support::wait_for_text(&view, "READY", cx);
+        drop(view);
         close_by_control(&workspace, &fixed, pane, cx);
         // Closed panes stop counting at once, but their cleanups have a cap
         // of their own; on a loaded machine they would pile up and refuse

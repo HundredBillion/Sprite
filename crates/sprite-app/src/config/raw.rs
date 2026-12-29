@@ -60,6 +60,7 @@ macro_rules! section {
     };
 }
 section!(RawConfig {
+    profile: String,
     font: RawFont, surface_font: RawFont, grid: RawGrid, colors: RawColors,
     highlights: BTreeMap<String, Field<RawHighlight>>,
     cursor: RawCursor, shell: RawShell, scrollback: RawScrollback,
@@ -161,6 +162,20 @@ impl RawConfig {
         let mut complaints = Complaints::default();
         let c = &mut complaints;
         unknown(self.unknown, "", c);
+
+        if let Some(text) = self.profile.read("profile", "a name in quotes", c) {
+            match Profile::parse(&text) {
+                Some(profile) => settings.profile = profile,
+                None => c.0.push(format!(
+                    "profile {text:?} is not \"default\" or \"compact\"; keeping the default"
+                )),
+            }
+        }
+        if matches!(settings.profile, Profile::Compact) {
+            settings.scrollback.bytes = ScrollbackBytes::new(Settings::COMPACT_SCROLLBACK_BYTES);
+            settings.graphics.storage_bytes = StorageBytes::new(Settings::COMPACT_STORAGE_BYTES);
+            settings.graphics.texture_bytes = TextureBytes::new(Settings::COMPACT_TEXTURE_BYTES);
+        }
 
         settings.font = self.font.section("font", c).validate("font", c);
         settings.surface_font = self

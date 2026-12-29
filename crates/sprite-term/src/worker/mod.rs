@@ -1088,19 +1088,28 @@ fn return_to_bottom(terminal: &mut Terminal<'_, '_>) -> bool {
 /// The kernel is told the total pixel size it reports to the child, while
 /// libghostty is given the per-cell metrics it uses for image protocols and
 /// size reports; the two are different numbers describing the same window.
+///
+/// ConPTY knows only rows and columns, and answers every resize by drawing the
+/// whole screen again, so a change of cell size alone is not passed on to it.
 fn apply_resize(
     master: &(dyn MasterPty + Send),
     terminal: &mut Terminal<'_, '_>,
     size: ValidTerminalSize,
 ) -> Result<(), SessionError> {
-    master
-        .resize(PtySize {
-            rows: size.rows(),
-            cols: size.cols(),
-            pixel_width: size.pixel_width(),
-            pixel_height: size.pixel_height(),
-        })
-        .map_err(|error| SessionError::new("resize_pty", error))?;
+    let already_sized = cfg!(windows)
+        && master
+            .get_size()
+            .is_ok_and(|now| (now.rows, now.cols) == (size.rows(), size.cols()));
+    if !already_sized {
+        master
+            .resize(PtySize {
+                rows: size.rows(),
+                cols: size.cols(),
+                pixel_width: size.pixel_width(),
+                pixel_height: size.pixel_height(),
+            })
+            .map_err(|error| SessionError::new("resize_pty", error))?;
+    }
 
     terminal
         .resize(

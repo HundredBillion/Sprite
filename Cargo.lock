@@ -1679,7 +1679,7 @@ checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
 
 [[package]]
 name = "sprite-app"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -1704,15 +1704,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprite-ctl"
+version = "0.10.2"
+dependencies = [
+ "nix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sprite-pane"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "sprite-ui",
 ]
 
 [[package]]
 name = "sprite-term"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "async-channel",
  "flate2",
@@ -1726,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "sprite-ui"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "async-channel",
  "async-task",
@@ -1758,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "sprite-ui-macros"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "proc-macro2",
  "quote",
