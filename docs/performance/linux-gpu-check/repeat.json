@@ -1,0 +1,124 @@
+{
+  "wgpu": {
+    "bytes": 5601440,
+    "idle": {
+      "ticks": 0,
+      "frames": 0,
+      "rss_kib": 84216,
+      "gpu_kib": 73920,
+      "window": [
+        941,
+        568
+      ],
+      "log": [
+        "library wgpu",
+        "gpu Intel(R) UHD Graphics (TGL GT1)",
+        "drew 1"
+      ]
+    },
+    "busy": [
+      {
+        "median_ms": 0.8817,
+        "p95_ms": 2.9312,
+        "size": "1882x1136",
+        "gpu": "Intel(R) UHD Graphics (TGL GT1)"
+      },
+      {
+        "median_ms": 0.962,
+        "p95_ms": 3.0403,
+        "size": "1882x1136",
+        "gpu": "Intel(R) UHD Graphics (TGL GT1)"
+      },
+      {
+        "median_ms": 0.8803,
+        "p95_ms": 2.97,
+        "size": "1882x1136",
+        "gpu": "Intel(R) UHD Graphics (TGL GT1)"
+      }
+    ]
+  },
+  "blade": {
+    "bytes": 3345112,
+    "idle": {
+      "ticks": 0,
+      "frames": 0,
+      "rss_kib": 69968,
+      "gpu_kib": 75972,
+      "window": [
+        941,
+        568
+      ],
+      "log": [
+        "library blade",
+        "gpu Intel(R) UHD Graphics (TGL GT1)",
+        "drew 1"
+      ]
+    },
+    "busy": [
+      {
+        "median_ms": 0.8483,
+        "p95_ms": 2.7888,
+        "size": "1882x1136",
+        "gpu": "Intel(R) UHD Graphics (TGL GT1)"
+      },
+      {
+        "median_ms": 0.8417,
+        "p95_ms": 2.8323,
+        "size": "1882x1136",
+        "gpu": "Intel(R) UHD Graphics (TGL GT1)"
+      },
+      {
+        "median_ms": 0.8669,
+        "p95_ms": 2.8147,
+        "size": "1882x1136",
+        "gpu": "Intel(R) UHD Graphics (TGL GT1)"
+      }
+    ]
+  },
+  "sprite": {
+    "bytes": 25480272,
+    "idle": {
+      "ticks": 0,
+      "frames": 0,
+      "rss_kib": 90076,
+      "gpu_kib": 137524,
+      "window": [
+        941,
+        568
+      ],
+      "log": []
+    }
+  },
+  "limits": {
+    "idle CPU ticks above blade": {
+      "value": 0,
+      "limit": 0,
+      "ok": true
+    },
+    "idle frames drawn": {
+      "value": 0,
+      "limit": 0,
+      "ok": true
+    },
+    "added memory, % of v0.9.1": {
+      "value": 15.818,
+      "limit": 20,
+      "ok": true
+    },
+    "added GPU memory, KiB": {
+      "value": -2052,
+      "limit": 0,
+      "ok": true
+    },
+    "draw time above blade, %": {
+      "value": 3.937,
+      "limit": 10,
+      "ok": true
+    },
+    "added program size, MB": {
+      "value": 2.256,
+      "limit": 10,
+      "ok": true
+    }
+  }
+}

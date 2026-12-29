@@ -40,7 +40,7 @@ Out of scope:
 | --- | --- | --- |
 | Display system | Wayland first | It is what the owner runs, and GNOME and KDE are moving to it |
 | Windowing | Adapt v0.9.1's GPUI Wayland code | It already runs Sprite daily; `winit` lacks Wayland file drop in stable 0.30 |
-| GPU | `wgpu` on Vulkan, after a prototype check | It validates usage and avoids most unsafe Vulkan code; `blade` is the fallback |
+| GPU | `wgpu` on Vulkan | It validates usage and avoids most unsafe Vulkan code, and it met every step 0 limit |
 | Fonts | Adapt v0.9.1's `cosmic-text` code | Closest to today's text for the least work |
 
 Two of these differ from the wording of #192. It names FreeType, and this uses
@@ -110,7 +110,12 @@ idle, memory and GPU counters. Its fixed Wayland build recorded 0 CPU ticks and
 0 callbacks in 15 seconds.
 
 If a limit is missed, the owner sees the numbers before the plan moves to
-`blade`. The limits are checked again on the complete application after step 5.
+`blade`. The limits are checked again on the complete application after step 5,
+including in a full-screen window.
+
+Result, 2026-12-29: `wgpu` met every limit in both runs. The test windows covered
+about a quarter of the screen. See
+[the measurements](../performance/linux-gpu-check/README.md).
 
 ### Step 1: fonts
 
@@ -234,7 +239,8 @@ name in the README because `scripts/prepare_release.py` requires it.
 
 - **Owning Wayland code.** Compositor bugs become Sprite's to fix. Keeping the
   adapted code close to its source makes later upstream fixes easier to apply.
-- **`wgpu` overhead.** Step 0 measures it before anything depends on it.
+- **`wgpu` overhead.** Step 0 found about 14 MiB more memory, near the limit, and
+  did not test a full-screen window. Step 5 checks both on the real application.
 - **`cosmic-text` changes.** v0.9.1 used 0.14.2 and 0.19.0 is current. The side
   by side comparison covers this.
 - **Tested on one desktop.** Hyprland is the only compositor on the laptop.
