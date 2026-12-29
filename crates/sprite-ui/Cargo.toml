@@ -42,6 +42,7 @@ objc2-quartz-core = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 cosmic-text = { workspace = true }
 unicode-script = { workspace = true }
+wgpu = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

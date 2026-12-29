@@ -482,7 +482,7 @@ impl<T> RetirementRing<T> {
     }
 }
 
-/// Internal GPU backend contract implemented by `TestGpu` (M1c) and `MetalGpu` (M2).
+/// Internal GPU backend contract implemented by `TestGpu` (M1c), `MetalGpu` (M2) and `WgpuGpu`.
 pub trait GpuBackend {
     /// Begins recording commands for a frame of `viewport` size at `scale_factor`.
     fn begin_frame(&mut self, viewport: Size<DevicePixels>, scale_factor: f32);
@@ -651,6 +651,14 @@ pub trait GpuBackend {
         0
     }
 
+    /// Opens the GPU again if it was lost, and returns `true` if it did.
+    ///
+    /// Everything uploaded before is then gone: atlas tiles must be uploaded
+    /// again, and textures from [`Self::create_texture`] no longer exist.
+    fn recover_lost_device(&mut self) -> bool {
+        false
+    }
+
     /// Returns primitives recorded in the current/last frame for headless visual assertions.
     #[cfg(any(test, feature = "test-support"))]
     fn drawn_primitives(&self) -> &[DrawnPrimitive] {
@@ -662,6 +670,9 @@ pub mod atlas;
 #[cfg(target_os = "macos")]
 pub mod metal;
 
+#[cfg(target_os = "linux")]
+pub mod wgpu;
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_gpu;
 
@@ -669,6 +680,8 @@ pub mod test_gpu;
 pub use metal::MetalGpu;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_gpu::TestGpu;
+#[cfg(target_os = "linux")]
+pub use wgpu::WgpuGpu;
 
 #[cfg(test)]
 mod tests {
