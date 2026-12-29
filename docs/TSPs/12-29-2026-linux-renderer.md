@@ -61,14 +61,14 @@ PRD: [Run Sprite on Linux with `sprite-ui`](../PRDs/12-29-2026-linux-desktop-bac
   - with `test-support`: `readback_offscreen_bgra(&self) -> Result<Vec<u8>, GpuError>`, `lose_device(&self)`
 - Produces: `GpuBackend::recover_lost_device(&mut self) -> bool`, `false` by default. `true` means the GPU was opened again and everything uploaded before is gone.
 
-- [ ] **Step 1: Prepare the worktree**
+- [x] **Step 1: Prepare the worktree**
 
 ```sh
 cd /home/hundredbillion/Projects/Sprite/.worktrees/linux-renderer
 git submodule update --init
 ```
 
-- [ ] **Step 2: Add the dependency, the module and the trait method**
+- [x] **Step 2: Add the dependency, the module and the trait method**
 
 ```diff
 diff --git a/Cargo.toml b/Cargo.toml
@@ -144,7 +144,7 @@ index e8f7110..1e88613 100644
  mod tests {
 ```
 
-- [ ] **Step 3: Write the tests**
+- [x] **Step 3: Write the tests**
 
 They need a Vulkan GPU, real or software.
 
@@ -851,7 +851,7 @@ fn a_lost_gpu_is_replaced() {
 }
 ```
 
-- [ ] **Step 4: Run them and see them fail**
+- [x] **Step 4: Run them and see them fail**
 
 Create `crates/sprite-ui/src/gpu/wgpu/mod.rs` with only these lines:
 
@@ -864,7 +864,7 @@ Run: `cargo test -p sprite-ui --lib gpu::wgpu`
 
 Expected: FAIL to compile, with `WgpuGpu` and the types it uses not found.
 
-- [ ] **Step 5: Write the shaders**
+- [x] **Step 5: Write the shaders**
 
 Shapes are strips of four vertices, except paths, which are triangles. The color and text math follows `gpu/metal/shaders/common.metal`.
 
@@ -1654,7 +1654,7 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
 }
 ```
 
-- [ ] **Step 6: Open the GPU and its target**
+- [x] **Step 6: Open the GPU and its target**
 
 A window surface can be outdated or lost without the GPU being lost. `Target::next_frame` repairs it and tries once more; if that fails, the frame is skipped.
 
@@ -1928,7 +1928,7 @@ fn default_view(texture: &wgpu::Texture) -> wgpu::TextureView {
 }
 ```
 
-- [ ] **Step 7: Describe the data and the pipelines**
+- [x] **Step 7: Describe the data and the pipelines**
 
 `crates/sprite-ui/src/gpu/wgpu/instances.rs`:
 
@@ -2520,7 +2520,7 @@ impl Pipelines {
 }
 ```
 
-- [ ] **Step 8: Write the renderer**
+- [x] **Step 8: Write the renderer**
 
 Replace `mod.rs`:
 
@@ -3938,7 +3938,7 @@ impl GpuBackend for WgpuGpu {
 }
 ```
 
-- [ ] **Step 9: Test and lint side by side**
+- [x] **Step 9: Test and lint side by side**
 
 ```sh
 (CARGO_TARGET_DIR=target/lint cargo clippy -p sprite-ui --all-targets -- -D warnings) & lint=$!
@@ -3948,7 +3948,7 @@ wait $lint && [ $tests -eq 0 ] && cargo fmt --all --check && echo PASS
 
 Expected: the 21 tests in `gpu::wgpu` pass with the rest of the crate, then `PASS`.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```sh
 git add Cargo.toml Cargo.lock crates/sprite-ui
@@ -3967,7 +3967,7 @@ git commit -m "feat(sprite-ui): draw with wgpu on Linux (#192)"
 - Consumes: `GpuBackend::recover_lost_device() -> bool`, `WgpuGpu::new_offscreen`, `readback_offscreen_bgra` and `lose_device` from Task 1; `CosmicTextBackend` from the font step.
 - Produces: `BoundedAtlas::tiles(&self) -> impl Iterator<Item = (K, AtlasTile)>`. `Window` recovers by itself after presenting a frame; callers do nothing.
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
 
 Apply the part of this diff that is inside `mod tests`. It turns the macOS test `live_text_and_render_image_produce_lit_metal_pixels` into one that runs on both systems, which #192 requires, and adds `a_lost_gpu_is_replaced_and_draws_the_same_frame`.
 
@@ -4317,13 +4317,13 @@ index 60613fc..2a4dce6 100644
  }
 ```
 
-- [ ] **Step 2: Run them and see the second one fail**
+- [x] **Step 2: Run them and see the second one fail**
 
 Run: `cargo test -p sprite-ui --lib -- lit_pixels lost_gpu`
 
 Expected: `live_text_and_render_image_produce_lit_pixels` passes. `a_lost_gpu_is_replaced_and_draws_the_same_frame` FAILS with "the window must draw again".
 
-- [ ] **Step 3: Restore glyphs and images**
+- [x] **Step 3: Restore glyphs and images**
 
 Apply the rest of the diff above, and this one:
 
@@ -4346,7 +4346,7 @@ index 0468897..4471fef 100644
          std::mem::take(&mut self.pending_uploads)
 ```
 
-- [ ] **Step 4: Test and lint side by side**
+- [x] **Step 4: Test and lint side by side**
 
 ```sh
 (CARGO_TARGET_DIR=target/lint cargo clippy -p sprite-ui --all-targets -- -D warnings) & lint=$!
@@ -4356,7 +4356,7 @@ wait $lint && [ $tests -eq 0 ] && cargo fmt --all --check && echo PASS
 
 Expected: 177 tests pass, then `PASS`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```sh
 git add crates/sprite-ui
@@ -4374,7 +4374,7 @@ git commit -m "feat(sprite-ui): redraw after the GPU is lost (#192)"
 - Consumes: Task 1's dependency and tests.
 - Produces: a CI image that can run the renderer tests. The Arch package already depends on `vulkan-icd-loader`.
 
-- [ ] **Step 1: Record the dependency, give CI a GPU and correct the PRD**
+- [x] **Step 1: Record the dependency, give CI a GPU and correct the PRD**
 
 The PRD said `Window` clears its glyph cache after a loss. It keeps the cache and uploads the glyphs again.
 
@@ -4449,13 +4449,13 @@ index 25a5aef..968a754 100644
  | --- | --- | --- | --- |
 ```
 
-- [ ] **Step 2: Regenerate the notices**
+- [x] **Step 2: Regenerate the notices**
 
 Run: `python3 packaging/third-party-notices.py > THIRD-PARTY-NOTICES.md`, then read `git diff THIRD-PARTY-NOTICES.md`. It needs the `vendor/ghostty` submodule from Task 1.
 
 Expected: `wgpu`, `naga`, `ash` and what they use are added, all under permissive licenses. Windows, macOS and web packages are listed too, because the file covers every system.
 
-- [ ] **Step 3: Run every check**
+- [x] **Step 3: Run every check**
 
 ```sh
 (CARGO_TARGET_DIR=target/lint cargo clippy --workspace --all-targets --locked -- -D warnings) & lint=$!
@@ -4467,9 +4467,12 @@ wait $lint && wait $scripts && [ $tests -eq 0 ] && cargo fmt --all --check && ec
 
 `SPRITE_PANE` must be unset, as in the font step.
 
-Expected: `PASS`. Two tests in `surface::channel::tests`, `a_closed_peer_stops_further_sends` and `a_failed_write_leaves_later_batches_unconsumed`, failed once while other work ran beside them and passed in every later run. If only they fail, run the suite again and report both results.
+Expected: `PASS`. Three `sprite-app` tests can fail when the computer is busy, for example with lint running beside them. If only they fail, run the suite again by itself and report both results:
 
-- [ ] **Step 4: Run the renderer tests on the software driver**
+- `only_the_displayed_url_opens_once_for_each_intentional_click` runs out of its 20 seconds. Under load it failed in 3 of 7 runs here and in 1 of 7 on `feat/192-linux-fonts`, so it is older than this step.
+- `a_closed_peer_stops_further_sends` and `a_failed_write_leaves_later_batches_unconsumed` in `surface::channel::tests` failed in two runs and one run. They were not seen failing on `feat/192-linux-fonts`, but this step does not change `sprite-app`.
+
+- [x] **Step 4: Run the renderer tests on the software driver**
 
 CI has no GPU. This repeats its conditions without installing anything:
 
@@ -4483,7 +4486,7 @@ VK_DRIVER_FILES=$dir/lvp.json cargo test -p sprite-ui --lib -- gpu::wgpu lit_pix
 
 Expected: 23 tests pass.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```sh
 git add DEPENDENCIES.md THIRD-PARTY-NOTICES.md .github/workflows/ci.yml docs
