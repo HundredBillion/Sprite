@@ -21,7 +21,7 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::geometry::{
     BackgroundTag, BorderStyle, Bounds, ColorSpace, DevicePixels, Point, ScaledPixels, Size,
@@ -35,8 +35,8 @@ use crate::gpu::{
 };
 use crate::id::{GridId, TextureId};
 use crate::retained::{
-    OverflowGlyph, TextureDirtyRect, alloc_texture_id, free_texture_id, is_mutable_texture_live,
-    snapshot_mutable_texture_if_stale, take_retired_grids, take_retired_mutable_textures,
+    OverflowGlyph, TextureDirtyRect, alloc_texture_id, free_texture_id, is_grid_live,
+    is_mutable_texture_live, snapshot_mutable_texture_if_stale, take_retired_mutable_textures,
     total_live_mutable_texture_bytes,
 };
 
@@ -1411,7 +1411,6 @@ impl MetalGpu {
         &mut self,
         slot_idx: usize,
         g: &QueuedGrid,
-        retired_grids: &FxHashSet<GridId>,
         pending_gen_commits: &mut Vec<(GridId, Vec<u64>)>,
     ) -> Result<(), GpuError> {
         let frame_token = self.current_frame_token();
@@ -1423,7 +1422,7 @@ impl MetalGpu {
                 cells,
                 slot_generations,
             } => {
-                if cells.is_empty() || !grid_id.is_valid() || retired_grids.contains(grid_id) {
+                if cells.is_empty() || !is_grid_live(*grid_id) {
                     return Ok(());
                 }
                 let cell_count = cells.len();
@@ -1483,7 +1482,7 @@ impl MetalGpu {
                 slot_generations,
                 ..
             } => {
-                if !grid_id.is_valid() || retired_grids.contains(grid_id) {
+                if !is_grid_live(*grid_id) {
                     return Ok(());
                 }
                 if runs.is_empty() {
@@ -1818,8 +1817,13 @@ impl MetalGpu {
                 );
             }
         }
-        let retired_grids: FxHashSet<GridId> = take_retired_grids().into_iter().collect();
-        for &grid_id in &retired_grids {
+        let stale_grid_ids: Vec<GridId> = self
+            .grid_buffers
+            .keys()
+            .copied()
+            .filter(|&id| !is_grid_live(id))
+            .collect();
+        for grid_id in stale_grid_ids {
             if let Some(rec) = self.grid_buffers.remove(&grid_id) {
                 self.retirement_ring.retire(
                     self.current_frame_token(),
@@ -1912,12 +1916,7 @@ impl MetalGpu {
         let mut pending_gen_commits: Vec<(GridId, Vec<u64>)> = Vec::new();
         for draw in &draws {
             if let QueuedDraw::Grid(g) = draw {
-                self.prepare_persistent_grid_buffer(
-                    slot_idx,
-                    g,
-                    &retired_grids,
-                    &mut pending_gen_commits,
-                )?;
+                self.prepare_persistent_grid_buffer(slot_idx, g, &mut pending_gen_commits)?;
             }
         }
 
@@ -4844,6 +4843,60 @@ mod tests {
         gpu.wait_idle();
         assert_eq!(gpu.grid_buffers.len(), 0);
         assert_eq!(gpu.last_frame_grid_buffer_allocs(), 0);
+    }
+
+    #[test]
+    fn metal_multi_instance_retires_dropped_retained_grids() {
+        let mut gpu_a = MetalGpu::new_offscreen(32, 32, 1.0).expect("offscreen MetalGpu A");
+        let mut gpu_b = MetalGpu::new_offscreen(32, 32, 1.0).expect("offscreen MetalGpu B");
+        let clip = sp_bounds(0.0, 0.0, 32.0, 32.0);
+        let cell_size = size(ScaledPixels(8.0), ScaledPixels(8.0));
+        let row = vec![
+            GridCellInstance {
+                col: 0,
+                row_slot: 0,
+                glyph_rect: [0, 0, 0, 0],
+                glyph_offset: [0, 0],
+                fg_rgba: [255, 255, 255, 255],
+                bg_rgba: [0, 200, 100, 255],
+                flags: 0,
+                reserved: 0,
+            };
+            4
+        ];
+
+        let mut grid_b = RetainedGrid::new(2, 4);
+        grid_b.set_row(0, 1, &row);
+        grid_b.set_row(1, 2, &row);
+        gpu_b.begin_frame(size(DevicePixels(32), DevicePixels(32)), 1.0);
+        gpu_b.draw_retained_grid_retained(
+            grid_b.id(),
+            clip,
+            clip,
+            cell_size,
+            grid_b.row_slots(),
+            grid_b.cells(),
+            grid_b.slot_generations(),
+            &[],
+            &[],
+            &[],
+        );
+        gpu_b.end_frame();
+        gpu_b.wait_idle();
+        assert_eq!(gpu_b.grid_buffers.len(), 1);
+
+        // Drop grid_b, then let a completely separate MetalGpu instance (gpu_a) submit a frame first.
+        // Because grid liveness is tracked via LIVE_GRIDS instead of a destructive global queue,
+        // gpu_a's frame must NOT swallow the retirement notice for gpu_b.
+        drop(grid_b);
+        gpu_a.begin_frame(size(DevicePixels(32), DevicePixels(32)), 1.0);
+        gpu_a.end_frame();
+        gpu_a.wait_idle();
+
+        gpu_b.begin_frame(size(DevicePixels(32), DevicePixels(32)), 1.0);
+        gpu_b.end_frame();
+        gpu_b.wait_idle();
+        assert_eq!(gpu_b.grid_buffers.len(), 0);
     }
 
     #[test]

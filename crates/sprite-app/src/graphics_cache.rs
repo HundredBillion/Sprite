@@ -115,6 +115,7 @@ impl GraphicsCache {
     /// Drawing looks up rather than builds: textures are made when a snapshot
     /// arrives, so a frame that asked to build one would be converting during
     /// paint.
+    #[cfg(test)]
     pub fn get(&self, id: u32, generation: u64) -> Option<Arc<RenderImage>> {
         self.entries
             .get(&id)
@@ -192,6 +193,7 @@ impl GraphicsCache {
     }
 
     /// Builds a [`TexturePlacement`] for a fixed Kitty placement against `grid_origin`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn texture_placement(
         &self,

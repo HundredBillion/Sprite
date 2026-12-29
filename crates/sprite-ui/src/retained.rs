@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::geometry::{Bounds, Pixels, Point, ScaledPixels, Size, bounds, point, px, size};
 use crate::gpu::{
@@ -27,7 +27,7 @@ static LIVE_TEXTURE_BYTES: Mutex<Option<FxHashMap<TextureId, usize>>> = Mutex::n
 static LIVE_MUTABLE_TEXTURES: Mutex<Option<FxHashMap<TextureId, MutableTextureSnapshot>>> =
     Mutex::new(None);
 static RETIRED_MUTABLE_TEXTURES: Mutex<Vec<TextureId>> = Mutex::new(Vec::new());
-static RETIRED_GRIDS: Mutex<Vec<GridId>> = Mutex::new(Vec::new());
+static LIVE_GRIDS: Mutex<Option<FxHashSet<GridId>>> = Mutex::new(None);
 
 const MAX_TEXTURE_DIRTY_RECTS: usize = 16;
 
@@ -195,13 +195,12 @@ pub(crate) fn take_retired_mutable_textures() -> Vec<TextureId> {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn take_retired_grids() -> Vec<GridId> {
-    let mut retired = RETIRED_GRIDS.lock();
-    if retired.is_empty() {
-        Vec::new()
-    } else {
-        std::mem::take(&mut *retired)
+pub(crate) fn is_grid_live(id: GridId) -> bool {
+    if !id.is_valid() {
+        return false;
     }
+    let set_guard = LIVE_GRIDS.lock();
+    set_guard.as_ref().is_some_and(|set| set.contains(&id))
 }
 
 fn register_live_texture_snapshot(id: TextureId, snapshot: MutableTextureSnapshot) {
@@ -514,6 +513,10 @@ impl RetainedGrid {
     /// Creates a new [`RetainedGrid`] with `rows` rows and `cols` columns.
     pub fn new(rows: usize, cols: usize) -> Self {
         let id = GRID_ALLOCATOR.lock().alloc();
+        LIVE_GRIDS
+            .lock()
+            .get_or_insert_with(FxHashSet::default)
+            .insert(id);
         Self::with_id(id, rows, cols)
     }
 
@@ -991,7 +994,9 @@ impl RetainedGrid {
 impl Drop for RetainedGrid {
     fn drop(&mut self) {
         if self.id.is_valid() {
-            RETIRED_GRIDS.lock().push(self.id);
+            if let Some(set) = LIVE_GRIDS.lock().as_mut() {
+                set.remove(&self.id);
+            }
             GRID_ALLOCATOR.lock().free(self.id);
         }
     }

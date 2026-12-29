@@ -1,6 +1,7 @@
 //! Decode Kitty Unicode image placeholders in terminal cells.
 
 use sprite_term::{Placement, SnapshotColor};
+#[cfg(test)]
 use sprite_ui::{Pixels, px};
 use std::collections::HashMap;
 
@@ -388,6 +389,7 @@ pub(super) fn fit_image(
 
 /// Where one placeholder tile and the image inside it sit, relative to the
 /// grid's corner.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TileGeometry {
     pub left: Pixels,
@@ -408,6 +410,7 @@ pub(super) struct TileGeometry {
 /// image inside is positioned from the placement's own unsnapped corner, which
 /// every tile of it shares, so the picture is one continuous image across
 /// tiles.
+#[cfg(test)]
 pub(super) fn tile_geometry(
     cell: &ImageCell<'_>,
     fit: &ImageFit,
