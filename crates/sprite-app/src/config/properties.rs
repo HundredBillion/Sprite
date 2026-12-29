@@ -58,6 +58,7 @@ fn style() -> impl Strategy<Value = HighlightStyle> {
 }
 fn settings() -> impl Strategy<Value = Settings> {
     (
+        prop_oneof![Just(Profile::Default), Just(Profile::Compact)],
         (text(), number(), number()),
         proptest::option::of((text(), number(), number())),
         (
@@ -80,6 +81,7 @@ fn settings() -> impl Strategy<Value = Settings> {
     )
         .prop_map(
             |(
+                profile,
                 font,
                 surface_font,
                 colors,
@@ -92,6 +94,7 @@ fn settings() -> impl Strategy<Value = Settings> {
             )| {
                 use sprite_term::CursorStyle;
                 Settings {
+                    profile,
                     surface_font: surface_font.map(|font| Font {
                         family: NonBlank::new(font.0),
                         size: FontSize::new(font.1),

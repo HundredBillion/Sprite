@@ -6,8 +6,11 @@
 //! image draws nothing. Redraws find each decode by its place in the tree,
 //! without touching the text.
 
+#[cfg(test)]
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,7 +21,7 @@ use sprite_ui::{
 };
 
 use crate::config::Highlights;
-use crate::grid_paint::{GridPaint, GridPaintSpec, RowPass, ShapeCache, pack};
+use crate::grid_paint::{GridPaint, GridPaintSpec, pack};
 use crate::picture::Picture;
 use crate::surface::SurfaceId;
 use crate::surface::channel::{SurfaceConnection, event_click};
@@ -138,6 +141,7 @@ fn drawn_images<'a>(node: &'a Element, drawn: &mut HashSet<&'a str>) {
 }
 
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 impl ElementImageCache {
     pub(crate) fn image_for(&self, svg: &str) -> Option<Arc<Picture>> {
         self.decodes.state(svg).and_then(|state| state.picture())
@@ -240,6 +244,7 @@ impl ElementBody {
 }
 
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 impl ElementBody {
     pub(crate) fn images(&self) -> &ElementImageCache {
         &self.images
@@ -420,7 +425,6 @@ pub(crate) fn render_grid(
     grid: &mut GridSurface,
     highlights: &Highlights,
     metrics: &GridMetrics,
-    shapes: &Rc<RefCell<ShapeCache>>,
 ) -> AnyElement {
     let (default_fg, default_bg) = grid.default_colors(metrics.defaults);
     // A blinking cursor is absent for half of each blink, exactly as the
@@ -431,7 +435,6 @@ pub(crate) fn render_grid(
     let rows = grid.positioned_rows(highlights);
     let paint = GridPaint::new(GridPaintSpec {
         rows,
-        pass: RowPass::Whole,
         cursor,
         cursor_color: None,
         default_fg,
@@ -442,7 +445,6 @@ pub(crate) fn render_grid(
         stroke_height: metrics.cells.natural_height(),
         font_family: metrics.cells.family().clone(),
         font_size: metrics.cells.font_size(),
-        shapes: Rc::clone(shapes),
         row_paints: None,
         focused: metrics.focused,
     });
@@ -596,18 +598,22 @@ mod tests {
 
     use crate::config::Colors;
     use crate::surface::description;
+    #[cfg(feature = "svg-surfaces")]
     use crate::surface::svg_decode::{
         self, MAX_CONCURRENT_SVG_DECODES, MAX_FILTER_PRIMITIVE_USES, RefusalKind, SvgState,
         merged_floods, render_svg,
     };
+    #[cfg(feature = "svg-surfaces")]
     use sprite_ui::AppContext as _;
 
     /// Stands in for the view that draws a Surface: a finished decode tells
     /// this entity to draw again.
+    #[cfg(feature = "svg-surfaces")]
     struct Owner;
 
     /// One frame of `description`, as a view draws it: builds the elements,
     /// then starts the decodes that frame asked for.
+    #[cfg(feature = "svg-surfaces")]
     fn draw_frame(
         cx: &mut sprite_ui::TestAppContext,
         owner: &Entity<Owner>,
@@ -630,6 +636,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[test]
     fn svg_raster_refuses_oversized_dimensions_and_bytes() {
         let mut accepted = Vec::new();
@@ -647,6 +654,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[test]
     fn svg_raster_requires_positive_finite_target_width() {
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='3'/>";
@@ -657,6 +665,7 @@ mod tests {
         assert_eq!(image.pixels().len(), 3 * 5 * 4);
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn element_image_cache_bounds_retained_pixels_and_resets(cx: &mut sprite_ui::TestAppContext) {
         let (ours, _peer) = LocalStream::pair().unwrap();
@@ -719,6 +728,7 @@ mod tests {
         assert!(cache.image_for(&svg(4)).is_some());
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn retaining_a_new_description_releases_what_it_does_not_draw_and_retries_what_did_not_fit(
         cx: &mut sprite_ui::TestAppContext,
@@ -792,6 +802,7 @@ mod tests {
     /// once more after a decode finishes; every other frame finds each image
     /// by its place in the tree, so a repaint never hashes or compares the
     /// text.
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn an_unchanged_description_never_looks_its_svg_text_up_again(
         cx: &mut sprite_ui::TestAppContext,
@@ -937,6 +948,7 @@ mod tests {
         assert_eq!(names, ["outer", "a", "inner", "b", "c"]);
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[test]
     fn text_only_svg_renders_visible_pixels() {
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='40'><text x='4' y='29' font-family='sans-serif' font-size='28' fill='white'>Sprite</text></svg>";
@@ -951,6 +963,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn legacy_image_redraw_reuses_decode_and_new_cache_decodes_changed_svg(
         cx: &mut sprite_ui::TestAppContext,
@@ -1134,12 +1147,7 @@ mod tests {
         };
         // As for element Surfaces: the tree is rebuilt every frame and needs no
         // window to build; only painting does.
-        let _element = render_grid(
-            &mut grid,
-            &crate::config::Highlights::default(),
-            &metrics,
-            &Rc::default(),
-        );
+        let _element = render_grid(&mut grid, &crate::config::Highlights::default(), &metrics);
     }
 
     fn metrics(cell_width: f32, cell_height: f32) -> GridMetrics {
@@ -1194,6 +1202,7 @@ mod tests {
         assert_eq!(wheel_turns(0, "up", "down"), None);
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn a_pending_image_draws_nothing_and_nothing_is_rasterised_until_the_executor_runs(
         cx: &mut sprite_ui::TestAppContext,
@@ -1238,6 +1247,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn a_document_over_the_filter_cap_is_refused_never_rasterised_and_not_tried_again(
         cx: &mut sprite_ui::TestAppContext,
@@ -1281,6 +1291,7 @@ mod tests {
         assert_eq!(cache.decodes(), 1, "a refused document is decoded once");
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn a_cache_decodes_at_most_two_images_at_a_time_in_the_order_they_were_drawn(
         cx: &mut sprite_ui::TestAppContext,
@@ -1329,6 +1340,7 @@ mod tests {
         assert!((0..5).all(|n| cache.image_for(&svg(n)).is_some()));
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn a_decode_that_finishes_after_its_image_left_the_description_is_discarded(
         cx: &mut sprite_ui::TestAppContext,
@@ -1369,6 +1381,7 @@ mod tests {
         assert_eq!(cache.retained_bytes(), 4 * 4 * 4);
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn a_decode_refused_for_a_budget_an_update_has_since_freed_is_tried_again(
         cx: &mut sprite_ui::TestAppContext,
@@ -1417,6 +1430,7 @@ mod tests {
         assert_eq!(cache.retained_bytes(), 16 * 1024 * 1024);
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn a_decode_for_an_image_dropped_and_drawn_again_is_installed_once(
         cx: &mut sprite_ui::TestAppContext,

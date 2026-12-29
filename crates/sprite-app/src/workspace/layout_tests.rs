@@ -489,14 +489,27 @@ fn placeholder_tiles_land_on_this_frames_cells_after_a_scale_change(
     });
     let unfocused = panes.into_iter().find(|pane| *pane != focused).unwrap();
     let view = terminal_view(&workspace, unfocused, cx);
-    #[cfg(windows)]
-    view.update(cx, |view, _| {
-        view.inject_test_vt_output(
-            b"\x1b_Ga=T,U=1,f=32,s=1,v=1,i=1,c=2,r=1,q=2;/////w==\x1b\\\x1b[38;2;0;0;1m\xf4\x8e\xbb\xae\xcc\x85\xcc\x85\xf4\x8e\xbb\xae\xcc\x85\xcc\x8d\x1b[39m",
-        );
-    });
     let executor = cx.executor();
     executor.allow_parking();
+    #[cfg(windows)]
+    {
+        // Wait for ConPTY to settle after `simulate_resize(1000, 700)` before
+        // injecting VT output so ConPTY's delayed initial/resize screen clear
+        // cannot arrive later and erase the injected placeholder row.
+        executor.block_test(crate::test_blocking_wait::condition(
+            &view,
+            cx,
+            |view, _| {
+                view.bundle_for_test()
+                    .is_some_and(|bundle| bundle.render.rows.len() >= 40)
+            },
+        ));
+        view.update(cx, |view, _| {
+            view.inject_test_vt_output(
+                b"\x1b_Ga=T,U=1,f=32,s=1,v=1,i=1,c=2,r=1,q=2;/////w==\x1b\\\x1b[38;2;0;0;1m\xf4\x8e\xbb\xae\xcc\x85\xcc\x85\xf4\x8e\xbb\xae\xcc\x85\xcc\x8d\x1b[39m",
+            );
+        });
+    }
     executor.block_test(crate::test_blocking_wait::condition(
         &view,
         cx,

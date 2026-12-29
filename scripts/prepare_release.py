@@ -15,6 +15,7 @@ VERSION_RE = re.compile(
 )
 WORKSPACE_PACKAGES = (
     "sprite-app",
+    "sprite-ctl",
     "sprite-pane",
     "sprite-term",
     "sprite-ui",

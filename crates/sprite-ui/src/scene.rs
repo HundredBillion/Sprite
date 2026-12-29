@@ -1,6 +1,7 @@
 //! Paint scene graph, `BoundsTree` draw-order batching, paint recordings, and GPU submission.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::geometry::Rgba;
@@ -356,15 +357,15 @@ pub struct PaintSurface {
     /// Cell dimensions in scaled device pixels.
     pub cell_size: Size<ScaledPixels>,
     /// Row indirection slots.
-    pub row_slots: Vec<u32>,
+    pub row_slots: Arc<[u32]>,
     /// Cell instances.
-    pub cells: Vec<GridCellInstance>,
+    pub cells: Arc<[GridCellInstance]>,
     /// Monotonic per-slot write generations indexed by GPU slot (`0..rows`).
-    pub slot_generations: Vec<u64>,
+    pub slot_generations: Arc<[u64]>,
     /// Overflow glyph cluster instances.
-    pub overflow_glyphs: Vec<crate::retained::OverflowGlyph>,
+    pub overflow_glyphs: Arc<[crate::retained::OverflowGlyph]>,
     /// Decoration instances.
-    pub decorations: Vec<GridDecorationInstance>,
+    pub decorations: Arc<[GridDecorationInstance]>,
     /// Inline texture placements.
     pub placements: Vec<TexturePlacementRef>,
 }
@@ -878,7 +879,7 @@ impl Scene {
                             });
                         }
                     }
-                    for deco in &s.decorations {
+                    for deco in &*s.decorations {
                         let color = Hsla::from(Rgba {
                             r: f32::from(deco.color_rgba[0]) / 255.0,
                             g: f32::from(deco.color_rgba[1]) / 255.0,
@@ -1012,31 +1013,18 @@ impl Scene {
                     }
                 },
                 Primitive::Surface(s) => {
-                    if s.grid_id.is_valid() {
-                        gpu.draw_retained_grid_retained(
-                            s.grid_id,
-                            s.bounds,
-                            s.content_mask.bounds,
-                            s.cell_size,
-                            &s.row_slots,
-                            &s.cells,
-                            &s.slot_generations,
-                            &s.overflow_glyphs,
-                            &s.decorations,
-                            &s.placements,
-                        );
-                    } else {
-                        gpu.draw_retained_grid_surface(
-                            s.bounds,
-                            s.content_mask.bounds,
-                            s.cell_size,
-                            &s.row_slots,
-                            &s.cells,
-                            &s.overflow_glyphs,
-                            &s.decorations,
-                            &s.placements,
-                        );
-                    }
+                    gpu.draw_retained_grid_shared(
+                        s.grid_id,
+                        s.bounds,
+                        s.content_mask.bounds,
+                        s.cell_size,
+                        Arc::clone(&s.row_slots),
+                        Arc::clone(&s.cells),
+                        Arc::clone(&s.slot_generations),
+                        Arc::clone(&s.overflow_glyphs),
+                        Arc::clone(&s.decorations),
+                        &s.placements,
+                    );
                 }
             }
         }

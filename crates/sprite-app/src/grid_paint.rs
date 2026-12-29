@@ -63,8 +63,8 @@ use sprite_ui::{
     FontFeatures, FontId, FontStyle, FontWeight, GlobalElementId, GlyphCacheKey, GlyphId,
     GridCellInstance, GridDecorationInstance, InspectorElementId, IntoElement, LayoutId,
     OverflowGlyph, Pixels, Point, Position, RasterizedGlyph, RenderGlyphParams, RetainedGrid, Rgba,
-    ShapedLine, SharedString, StrikethroughStyle, Style, TextRun, TextSystem, TextureId,
-    TextureLayer, TexturePlacement, Window, fill, point, px, relative, rgb, size,
+    SharedString, StrikethroughStyle, Style, TextRun, TextSystem, TextureId, TextureLayer,
+    TexturePlacement, Window, fill, point, px, relative, rgb, size,
 };
 
 use crate::block_elements::{BlockFill, block_fill, fill_rects};
@@ -90,150 +90,8 @@ thread_local! {
     pub(crate) static PAINTED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The most distinct shapes a pane's shared pool keeps for reuse.
-///
-/// A shaped line carries room for thirty-two decoration runs inline, a few
-/// kilobytes per line, so one shape is shared by every cell that would shape
-/// identically. A screen of ordinary text needs a few hundred; when the pool
-/// fills it is emptied and starts again.
-///
-/// This caps only the pool. Each row also keeps the shape of every glyph cell
-/// it painted, which the visible grid bounds rather than this constant: output
-/// that gives every cell its own truecolour leaves one shape per glyph cell,
-/// tens of megabytes for a 200x60 pane, until those rows change.
-const MAX_DISTINCT_SHAPES: usize = 4096;
-
-/// What every cached shape depends on besides the cell itself.
-///
-/// A change to any of it changes how every glyph is shaped or coloured, so the
-/// whole cache goes rather than being checked cell by cell.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ShapeContext {
-    pub family: SharedString,
-    pub font_size: Pixels,
-    pub scale: f32,
-    pub default_fg: Rgb,
-    pub default_bg: Rgb,
-    pub palette: Option<Arc<[Rgb; 256]>>,
-}
-
-/// Everything that makes two cells shape to the same line.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct ShapeKey {
-    text: CellText,
-    bold: bool,
-    italic: bool,
-    /// A hovered link is drawn a pixel larger.
-    enlarged: bool,
-    /// The drawn colour, bit for bit: the text system bakes it into the line.
-    color: [u32; 4],
-}
-
-fn color_bits(color: Rgba) -> [u32; 4] {
-    [
-        color.r.to_bits(),
-        color.g.to_bits(),
-        color.b.to_bits(),
-        color.a.to_bits(),
-    ]
-}
-
-/// One cell's slot: the colour it was shaped in, and the shape.
-type ShapedSlot = Option<(Rgba, Arc<ShapedLine>)>;
-
-/// The shapes of one laid-out row.
-#[derive(Default)]
-struct ShapedRow {
-    /// The row these shapes belong to. The layout cache hands back the same
-    /// allocation while a row is unchanged, so a different one means the row
-    /// was rebuilt and its shapes start again.
-    source: Option<Arc<Vec<PositionedCell>>>,
-    cells: Vec<ShapedSlot>,
-}
-
-/// Shaped glyphs kept between frames, filled lazily as cells are painted.
-///
-/// Sits beside the layout cache: rows the layout reuses keep their shapes, and
-/// a cell is shaped again only when the colour it is drawn in differs from the
-/// one it was shaped in. Shapes themselves are pooled, so a rebuilt row whose
-/// cells look as they did before finds them without asking the text system.
-#[derive(Default)]
-pub(crate) struct ShapeCache {
-    context: Option<ShapeContext>,
-    rows: Vec<ShapedRow>,
-    shapes: HashMap<ShapeKey, Arc<ShapedLine>>,
-}
-
-impl ShapeCache {
-    /// Starts a frame of `rows` rows drawn under `context`, dropping every
-    /// shape if the font, theme or scale changed since the last.
-    pub(crate) fn begin_frame(&mut self, context: ShapeContext, rows: usize) {
-        if self.context.as_ref() != Some(&context) {
-            self.context = Some(context);
-            self.rows.clear();
-            self.shapes.clear();
-        }
-        self.rows.truncate(rows);
-    }
-
-    /// The shape for cell `column` of row `row`, drawn in `color`, calling
-    /// `shape` only when neither the row nor the pool already holds it.
-    pub(crate) fn shaped(
-        &mut self,
-        row: usize,
-        cells: &Arc<Vec<PositionedCell>>,
-        column: usize,
-        color: Rgba,
-        shape: impl FnOnce() -> ShapedLine,
-    ) -> Arc<ShapedLine> {
-        if self.rows.len() <= row {
-            self.rows.resize_with(row + 1, ShapedRow::default);
-        }
-        let slots = &mut self.rows[row];
-        if !slots
-            .source
-            .as_ref()
-            .is_some_and(|source| Arc::ptr_eq(source, cells))
-        {
-            slots.source = Some(Arc::clone(cells));
-            slots.cells.clear();
-            slots.cells.resize(cells.len(), None);
-        }
-        if let Some((drawn, line)) = &slots.cells[column]
-            && *drawn == color
-        {
-            return Arc::clone(line);
-        }
-        let cell = &cells[column];
-        let key = ShapeKey {
-            text: cell.text.clone(),
-            bold: cell.style.bold,
-            italic: cell.style.italic,
-            enlarged: cell.hovered_link,
-            color: color_bits(color),
-        };
-        let line = match self.shapes.get(&key) {
-            Some(line) => Arc::clone(line),
-            None => {
-                if self.shapes.len() >= MAX_DISTINCT_SHAPES {
-                    // Only a shape no visible slot holds can go: one still
-                    // drawn would be shaped again on the next frame. Each
-                    // slot holds a clone, so the pool's own reference is the
-                    // only one left on an unused shape.
-                    self.shapes.retain(|_, line| Arc::strong_count(line) > 1);
-                    if self.shapes.len() >= MAX_DISTINCT_SHAPES {
-                        self.shapes.clear();
-                    }
-                }
-                let line = Arc::new(shape());
-                self.shapes.insert(key, Arc::clone(&line));
-                line
-            }
-        };
-        slots.cells[column] = Some((color, Arc::clone(&line)));
-        line
-    }
-}
+/// The most distinct multi-glyph or hovered-link clusters kept for reuse.
+const MAX_CLUSTER_SHAPES: usize = 4096;
 
 /// Fixed Kitty image placement ready to be resolved against the grid's window
 /// origin and scale factor at paint time.
@@ -458,10 +316,9 @@ fn resolve_single_char_with_window(
 
     let text = Arc::clone(window.text_system());
     let backend = text.backend();
-    let mut utf8 = [0_u8; 4];
-    let ch_str = ch.encode_utf8(&mut utf8);
 
-    if let Some(glyph_id) = backend.glyph_for_char(primary_font_id, ch)
+    if ('\x20'..='\x7E').contains(&ch)
+        && let Some(glyph_id) = backend.glyph_for_char(primary_font_id, ch)
         && glyph_id.0 != 0
     {
         let params = RenderGlyphParams {
@@ -473,33 +330,31 @@ fn resolve_single_char_with_window(
             is_emoji: false,
         };
         let raster_bounds = backend.glyph_raster_bounds(&params).unwrap_or_default();
-        if raster_bounds.size.width.0 > 0 && raster_bounds.size.height.0 > 0 {
-            let run = TextRun {
-                len: ch_str.len(),
-                font: terminal_font(family, bold, italic),
-                color: rgb(0xffffff).into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
+        if raster_bounds.size.width.0 <= 0 || raster_bounds.size.height.0 <= 0 {
+            return CachedCellGlyph::Resolved {
+                font_id: primary_font_id,
+                glyph_id,
+                glyph_rect: [0, 0, 0, 0],
+                glyph_offset: [0, 0],
+                atlas_page: 0,
+                polychrome: false,
+                is_fallback: false,
             };
-            let line = text.shape_line(SharedString::new(ch_str), font_size, &[run], None);
-            if let Some(rasterized) = window
-                .rasterize_shaped_line_glyphs(&line, cell_height)
-                .into_iter()
-                .next()
-            {
-                let (glyph_rect, glyph_offset, atlas_page, polychrome) =
-                    resolved_from_rasterized(rasterized);
-                return CachedCellGlyph::Resolved {
-                    font_id: primary_font_id,
-                    glyph_id,
-                    glyph_rect,
-                    glyph_offset,
-                    atlas_page,
-                    polychrome,
-                    is_fallback: false,
-                };
-            }
+        }
+        if let Some(rasterized) =
+            window.rasterize_glyph_direct(primary_font_id, glyph_id, font_size, cell_height, false)
+        {
+            let (glyph_rect, glyph_offset, atlas_page, polychrome) =
+                resolved_from_rasterized(rasterized);
+            return CachedCellGlyph::Resolved {
+                font_id: primary_font_id,
+                glyph_id,
+                glyph_rect,
+                glyph_offset,
+                atlas_page,
+                polychrome,
+                is_fallback: false,
+            };
         }
         return CachedCellGlyph::Resolved {
             font_id: primary_font_id,
@@ -512,6 +367,8 @@ fn resolve_single_char_with_window(
         };
     }
 
+    let mut utf8 = [0_u8; 4];
+    let ch_str = ch.encode_utf8(&mut utf8);
     let run = TextRun {
         len: ch_str.len(),
         font: terminal_font(family, bold, italic),
@@ -615,7 +472,6 @@ struct RetainedContext {
     default_bg: Rgb,
     palette: Option<Arc<[Rgb; 256]>>,
     cursor_color: Option<Rgb>,
-    pass: RowPass,
     has_below_background: bool,
 }
 
@@ -641,7 +497,6 @@ impl RetainedContext {
             default_bg: paint.default_bg,
             palette: paint.palette.clone(),
             cursor_color: paint.cursor_color,
-            pass: paint.pass,
             has_below_background: paint.placements.has_below_background(),
         }
     }
@@ -666,7 +521,6 @@ impl RetainedContext {
             && self.default_fg == paint.default_fg
             && self.default_bg == paint.default_bg
             && self.cursor_color == paint.cursor_color
-            && self.pass == paint.pass
             && self.has_below_background == paint.placements.has_below_background()
             && match (&self.palette, &paint.palette) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
@@ -695,8 +549,10 @@ pub(crate) struct RetainedGridState {
     font_ids: [Option<FontId>; 4],
     decoration_metrics: DecorationMetricsCache,
     cluster_cache: HashMap<ClusterCacheKey, Vec<ResolvedAtlasGlyph>>,
+    cluster_misses: u64,
     last_rows: Vec<Arc<Vec<PositionedCell>>>,
     last_tokens: Vec<u64>,
+    last_decorations_key: Option<(Point<Pixels>, f32, Option<CursorSnapshot>)>,
     tokens_scratch: Vec<u64>,
     row_cells_scratch: Vec<GridCellInstance>,
     placements_scratch: Vec<TexturePlacement>,
@@ -724,8 +580,10 @@ impl RetainedGridState {
             font_ids: [None; 4],
             decoration_metrics: [None; 8],
             cluster_cache: HashMap::new(),
+            cluster_misses: 0,
             last_rows: Vec::new(),
             last_tokens: Vec::new(),
+            last_decorations_key: None,
             tokens_scratch: Vec::new(),
             row_cells_scratch: Vec::new(),
             placements_scratch: Vec::new(),
@@ -750,6 +608,10 @@ impl RetainedGridState {
         self.last_upload_bytes
     }
 
+    pub(crate) fn glyph_and_cluster_misses(&self) -> u64 {
+        self.grid.glyph_cache().misses() + self.cluster_misses
+    }
+
     fn primary_font_id(
         &mut self,
         family: &SharedString,
@@ -772,8 +634,7 @@ impl RetainedGridState {
             scale,
             &mut self.placements_scratch,
         );
-        let has_geometry =
-            paint.pass != RowPass::Background && self.row_has_geometry.iter().any(|&has| has);
+        let has_geometry = self.row_has_geometry.iter().any(|&has| has);
         let has_above_text = has_geometry
             && self
                 .placements_scratch
@@ -866,6 +727,7 @@ impl RetainedGridState {
                 .set_font_size_and_scale(f32::from(paint.font_size), scale);
             self.last_tokens.clear();
             self.last_rows.clear();
+            self.last_decorations_key = None;
             self.row_has_geometry.clear();
             self.row_has_geometry.resize(row_count, false);
             self.context = Some(RetainedContext::from_paint(
@@ -886,53 +748,76 @@ impl RetainedGridState {
         }
 
         let cell_stride = std::mem::size_of::<GridCellInstance>();
-        if self.last_tokens == self.tokens_scratch {
+        let tokens_unchanged = self.last_tokens == self.tokens_scratch;
+        if tokens_unchanged {
             self.grid.clear_dirty();
             self.last_dirty_rows = 0;
             self.last_upload_bytes = 0;
-        } else if self.last_tokens.is_empty() {
-            self.grid.clear_dirty();
-            for row_idx in 0..row_count {
-                let token = self.tokens_scratch[row_idx];
-                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
-            }
-            self.last_tokens.clear();
-            self.last_tokens.extend_from_slice(&self.tokens_scratch);
-            self.last_rows.clear();
-            self.last_rows.extend(paint.rows.iter().map(Arc::clone));
-            self.last_dirty_rows = row_count;
-            self.last_upload_bytes = row_count * cols * cell_stride;
-        } else if self.last_tokens.len() == self.tokens_scratch.len() {
-            let mut changed_row = None;
-            let mut diff_count = 0_usize;
-            for (idx, (&old, &new)) in self
-                .last_tokens
-                .iter()
-                .zip(self.tokens_scratch.iter())
-                .enumerate()
-            {
-                if old != new {
-                    changed_row = Some(idx);
-                    diff_count += 1;
-                    if diff_count > 1 {
-                        break;
+        } else {
+            self.last_decorations_key = None;
+            if self.last_tokens.is_empty() {
+                self.grid.clear_dirty();
+                for row_idx in 0..row_count {
+                    let token = self.tokens_scratch[row_idx];
+                    self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
+                }
+                self.last_tokens.clear();
+                self.last_tokens.extend_from_slice(&self.tokens_scratch);
+                self.last_rows.clear();
+                self.last_rows.extend(paint.rows.iter().map(Arc::clone));
+                self.last_dirty_rows = row_count;
+                self.last_upload_bytes = row_count * cols * cell_stride;
+            } else if self.last_tokens.len() == self.tokens_scratch.len() {
+                let mut changed_row = None;
+                let mut diff_count = 0_usize;
+                for (idx, (&old, &new)) in self
+                    .last_tokens
+                    .iter()
+                    .zip(self.tokens_scratch.iter())
+                    .enumerate()
+                {
+                    if old != new {
+                        changed_row = Some(idx);
+                        diff_count += 1;
+                        if diff_count > 1 {
+                            break;
+                        }
                     }
                 }
-            }
-            if diff_count == 1
-                && let Some(row_idx) = changed_row
-            {
-                self.grid.clear_dirty();
-                let token = self.tokens_scratch[row_idx];
-                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
-                self.last_tokens[row_idx] = token;
-                if let Some(slot) = self.last_rows.get_mut(row_idx) {
-                    *slot = Arc::clone(&paint.rows[row_idx]);
+                if diff_count == 1
+                    && let Some(row_idx) = changed_row
+                {
+                    self.grid.clear_dirty();
+                    let token = self.tokens_scratch[row_idx];
+                    self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
+                    self.last_tokens[row_idx] = token;
+                    if let Some(slot) = self.last_rows.get_mut(row_idx) {
+                        *slot = Arc::clone(&paint.rows[row_idx]);
+                    }
+                    self.last_dirty_rows = 1;
+                    self.last_upload_bytes = cols * cell_stride;
+                } else {
+                    self.grid.clear_dirty();
+                    let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
+                    for &row_idx in &dirty {
+                        let token = self.tokens_scratch[row_idx];
+                        self.populate_row(
+                            paint,
+                            row_idx,
+                            cols,
+                            token,
+                            scale,
+                            target.as_deref_mut(),
+                        );
+                    }
+                    self.last_tokens.clear();
+                    self.last_tokens.extend_from_slice(&self.tokens_scratch);
+                    self.last_rows.clear();
+                    self.last_rows.extend(paint.rows.iter().map(Arc::clone));
+                    self.last_dirty_rows = dirty.len();
+                    self.last_upload_bytes = dirty.len() * cols * cell_stride;
                 }
-                self.last_dirty_rows = 1;
-                self.last_upload_bytes = cols * cell_stride;
             } else {
-                self.grid.clear_dirty();
                 let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
                 for &row_idx in &dirty {
                     let token = self.tokens_scratch[row_idx];
@@ -945,26 +830,21 @@ impl RetainedGridState {
                 self.last_dirty_rows = dirty.len();
                 self.last_upload_bytes = dirty.len() * cols * cell_stride;
             }
-        } else {
-            let dirty = self.grid.sync_row_tokens(&self.tokens_scratch);
-            for &row_idx in &dirty {
-                let token = self.tokens_scratch[row_idx];
-                self.populate_row(paint, row_idx, cols, token, scale, target.as_deref_mut());
-            }
-            self.last_tokens.clear();
-            self.last_tokens.extend_from_slice(&self.tokens_scratch);
-            self.last_rows.clear();
-            self.last_rows.extend(paint.rows.iter().map(Arc::clone));
-            self.last_dirty_rows = dirty.len();
-            self.last_upload_bytes = dirty.len() * cols * cell_stride;
         }
 
-        self.sync_decorations(
-            paint,
-            origin,
-            scale,
-            target.as_ref().map(|w| w.text_system().as_ref()),
-        );
+        let decorations_key = (origin, scale, paint.cursor);
+        if !(tokens_unchanged
+            && context_matches
+            && self.last_decorations_key == Some(decorations_key))
+        {
+            self.sync_decorations(
+                paint,
+                origin,
+                scale,
+                target.as_ref().map(|w| w.text_system().as_ref()),
+            );
+            self.last_decorations_key = Some(decorations_key);
+        }
     }
 
     fn populate_row(
@@ -1018,120 +898,118 @@ impl RetainedGridState {
                 has_geometry = true;
             }
 
-            let (glyph_rect, glyph_offset, atlas_page, polychrome) =
-                if paint.pass != RowPass::Background && kind == GlyphKind::Text {
-                    let mut chars = cell.text.chars();
-                    match (chars.next(), chars.next()) {
-                        (Some(primary), None) if !cell.hovered_link => {
-                            let resolved = if let Some(window) = target.as_deref_mut() {
-                                let text = Arc::clone(window.text_system());
-                                let primary_font_id = self.primary_font_id(
+            let (glyph_rect, glyph_offset, atlas_page, polychrome) = if kind == GlyphKind::Text {
+                let mut chars = cell.text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(primary), None) if !cell.hovered_link => {
+                        let resolved = if let Some(window) = target.as_deref_mut() {
+                            let text = Arc::clone(window.text_system());
+                            let primary_font_id = self.primary_font_id(
+                                &paint.font_family,
+                                cell.style.bold,
+                                cell.style.italic,
+                                &text,
+                            );
+                            let key = GlyphCacheKey::new(
+                                primary_font_id,
+                                primary,
+                                cell.style.bold,
+                                cell.style.italic,
+                            );
+                            self.grid.glyph_cache_mut().resolve_or_cache(key, |_| {
+                                resolve_single_char_with_window(
+                                    window,
                                     &paint.font_family,
-                                    cell.style.bold,
-                                    cell.style.italic,
-                                    &text,
-                                );
-                                let key = GlyphCacheKey::new(
+                                    paint.font_size,
+                                    paint.cell_height,
+                                    scale,
                                     primary_font_id,
                                     primary,
                                     cell.style.bold,
                                     cell.style.italic,
-                                );
-                                self.grid.glyph_cache_mut().resolve_or_cache(key, |_| {
-                                    resolve_single_char_with_window(
-                                        window,
-                                        &paint.font_family,
-                                        paint.font_size,
-                                        paint.cell_height,
-                                        scale,
-                                        primary_font_id,
-                                        primary,
-                                        cell.style.bold,
-                                        cell.style.italic,
-                                    )
-                                })
-                            } else {
-                                Self::resolve_cached_glyph_headless(
-                                    self.grid.glyph_cache_mut(),
-                                    primary,
-                                    cell.style.bold,
-                                    cell.style.italic,
-                                    glyph_w,
-                                    glyph_h,
                                 )
-                            };
-                            match resolved {
-                                CachedCellGlyph::Resolved {
-                                    glyph_rect,
-                                    glyph_offset,
-                                    atlas_page,
-                                    polychrome,
-                                    ..
-                                } => (glyph_rect, glyph_offset, atlas_page, polychrome),
-                                CachedCellGlyph::Notdef => ([0, 0, 0, 0], [0, 0], 0, false),
-                            }
+                            })
+                        } else {
+                            Self::resolve_cached_glyph_headless(
+                                self.grid.glyph_cache_mut(),
+                                primary,
+                                cell.style.bold,
+                                cell.style.italic,
+                                glyph_w,
+                                glyph_h,
+                            )
+                        };
+                        match resolved {
+                            CachedCellGlyph::Resolved {
+                                glyph_rect,
+                                glyph_offset,
+                                atlas_page,
+                                polychrome,
+                                ..
+                            } => (glyph_rect, glyph_offset, atlas_page, polychrome),
+                            CachedCellGlyph::Notdef => ([0, 0, 0, 0], [0, 0], 0, false),
                         }
-                        (Some(primary), second) => {
-                            if let Some(window) = target.as_deref_mut() {
-                                let cluster_key = ClusterCacheKey {
-                                    text: cell.text.clone(),
-                                    bold: cell.style.bold,
-                                    italic: cell.style.italic,
-                                    enlarged: cell.hovered_link,
-                                };
-                                let glyphs =
-                                    if let Some(cached) = self.cluster_cache.get(&cluster_key) {
-                                        cached.as_slice()
-                                    } else {
-                                        let font_size = if cell.hovered_link {
-                                            paint.font_size + px(1.0)
-                                        } else {
-                                            paint.font_size
-                                        };
-                                        let resolved = resolve_cluster_with_window(
-                                            window,
-                                            &paint.font_family,
-                                            cell.text.as_str(),
-                                            font_size,
-                                            paint.cell_height,
-                                            cell.style.bold,
-                                            cell.style.italic,
-                                        );
-                                        if self.cluster_cache.len() >= MAX_DISTINCT_SHAPES {
-                                            self.cluster_cache.clear();
-                                        }
-                                        self.cluster_cache
-                                            .entry(cluster_key)
-                                            .or_insert(resolved)
-                                            .as_slice()
-                                    };
-                                let mut iter = glyphs.iter().copied();
-                                let first = iter.next().unwrap_or(([0, 0, 0, 0], [0, 0], 0, false));
-                                for (o_rect, o_offset, o_page, o_poly) in iter {
-                                    self.grid.push_overflow_glyph(
-                                        row_idx,
-                                        OverflowGlyph {
-                                            row_slot: 0,
-                                            col: cell.column,
-                                            glyph_rect: o_rect,
-                                            glyph_offset: o_offset,
-                                            fg_rgba,
-                                            flags: pack_cell_flags(o_page, col_span, o_poly),
-                                            reserved: 0,
-                                        },
-                                    );
-                                }
-                                first
+                    }
+                    (Some(primary), second) => {
+                        let cluster_key = ClusterCacheKey {
+                            text: cell.text.clone(),
+                            bold: cell.style.bold,
+                            italic: cell.style.italic,
+                            enlarged: cell.hovered_link,
+                        };
+                        if let Some(window) = target.as_deref_mut() {
+                            let glyphs = if let Some(cached) = self.cluster_cache.get(&cluster_key)
+                            {
+                                cached.as_slice()
                             } else {
-                                let resolved = Self::resolve_cached_glyph_headless(
-                                    self.grid.glyph_cache_mut(),
-                                    primary,
+                                self.cluster_misses += 1;
+                                let font_size = if cell.hovered_link {
+                                    paint.font_size + px(1.0)
+                                } else {
+                                    paint.font_size
+                                };
+                                let resolved = resolve_cluster_with_window(
+                                    window,
+                                    &paint.font_family,
+                                    cell.text.as_str(),
+                                    font_size,
+                                    paint.cell_height,
                                     cell.style.bold,
                                     cell.style.italic,
-                                    glyph_w,
-                                    glyph_h,
                                 );
-                                for extra_ch in second.into_iter().chain(chars) {
+                                if self.cluster_cache.len() >= MAX_CLUSTER_SHAPES {
+                                    self.cluster_cache.clear();
+                                }
+                                self.cluster_cache
+                                    .entry(cluster_key)
+                                    .or_insert(resolved)
+                                    .as_slice()
+                            };
+                            let mut iter = glyphs.iter().copied();
+                            let first = iter.next().unwrap_or(([0, 0, 0, 0], [0, 0], 0, false));
+                            for (o_rect, o_offset, o_page, o_poly) in iter {
+                                self.grid.push_overflow_glyph(
+                                    row_idx,
+                                    OverflowGlyph {
+                                        row_slot: 0,
+                                        col: cell.column,
+                                        glyph_rect: o_rect,
+                                        glyph_offset: o_offset,
+                                        fg_rgba,
+                                        flags: pack_cell_flags(o_page, col_span, o_poly),
+                                        reserved: 0,
+                                    },
+                                );
+                            }
+                            first
+                        } else {
+                            let glyphs = if let Some(cached) = self.cluster_cache.get(&cluster_key)
+                            {
+                                cached.as_slice()
+                            } else {
+                                self.cluster_misses += 1;
+                                let mut resolved = Vec::new();
+                                for ch in std::iter::once(primary).chain(second).chain(chars) {
                                     if let CachedCellGlyph::Resolved {
                                         glyph_rect,
                                         glyph_offset,
@@ -1140,45 +1018,52 @@ impl RetainedGridState {
                                         ..
                                     } = Self::resolve_cached_glyph_headless(
                                         self.grid.glyph_cache_mut(),
-                                        extra_ch,
+                                        ch,
                                         cell.style.bold,
                                         cell.style.italic,
                                         glyph_w,
                                         glyph_h,
                                     ) {
-                                        self.grid.push_overflow_glyph(
-                                            row_idx,
-                                            OverflowGlyph {
-                                                row_slot: 0,
-                                                col: cell.column,
-                                                glyph_rect,
-                                                glyph_offset,
-                                                fg_rgba,
-                                                flags: pack_cell_flags(
-                                                    atlas_page, col_span, polychrome,
-                                                ),
-                                                reserved: 0,
-                                            },
-                                        );
+                                        resolved.push((
+                                            glyph_rect,
+                                            glyph_offset,
+                                            atlas_page,
+                                            polychrome,
+                                        ));
                                     }
                                 }
-                                match resolved {
-                                    CachedCellGlyph::Resolved {
-                                        glyph_rect,
-                                        glyph_offset,
-                                        atlas_page,
-                                        polychrome,
-                                        ..
-                                    } => (glyph_rect, glyph_offset, atlas_page, polychrome),
-                                    CachedCellGlyph::Notdef => ([0, 0, 0, 0], [0, 0], 0, false),
+                                if self.cluster_cache.len() >= MAX_CLUSTER_SHAPES {
+                                    self.cluster_cache.clear();
                                 }
+                                self.cluster_cache
+                                    .entry(cluster_key)
+                                    .or_insert(resolved)
+                                    .as_slice()
+                            };
+                            let mut iter = glyphs.iter().copied();
+                            let first = iter.next().unwrap_or(([0, 0, 0, 0], [0, 0], 0, false));
+                            for (o_rect, o_offset, o_page, o_poly) in iter {
+                                self.grid.push_overflow_glyph(
+                                    row_idx,
+                                    OverflowGlyph {
+                                        row_slot: 0,
+                                        col: cell.column,
+                                        glyph_rect: o_rect,
+                                        glyph_offset: o_offset,
+                                        fg_rgba,
+                                        flags: pack_cell_flags(o_page, col_span, o_poly),
+                                        reserved: 0,
+                                    },
+                                );
                             }
+                            first
                         }
-                        (None, _) => ([0, 0, 0, 0], [0, 0], 0, false),
                     }
-                } else {
-                    ([0, 0, 0, 0], [0, 0], 0, false)
-                };
+                    (None, _) => ([0, 0, 0, 0], [0, 0], 0, false),
+                }
+            } else {
+                ([0, 0, 0, 0], [0, 0], 0, false)
+            };
 
             self.row_cells_scratch[col] = GridCellInstance {
                 col: cell.column,
@@ -1232,9 +1117,6 @@ impl RetainedGridState {
         text: Option<&TextSystem>,
     ) {
         self.grid.clear_decorations();
-        if paint.pass == RowPass::Background {
-            return;
-        }
         let effective_scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -1385,15 +1267,19 @@ impl RowPaints {
     pub(crate) fn retained(&self) -> &RetainedGridState {
         &self.retained
     }
+
+    pub(crate) fn sync_and_count_misses(
+        &mut self,
+        paint: &GridPaint,
+        origin: Point<Pixels>,
+        scale: f32,
+    ) -> usize {
+        let before = self.retained.glyph_and_cluster_misses();
+        self.retained.sync(paint, origin, scale);
+        (self.retained.glyph_and_cluster_misses() - before) as usize
+    }
 }
 
-/// Which part of a row a pass draws.
-///
-/// Cells normally paint their background and their glyph together, which is
-/// cheapest and is what a pane without images does. An image that belongs
-/// *between* those two — Ghostty's below-text band is above the background and
-/// under the glyphs — can only be drawn if they are separate passes, so the
-/// split is made only when such an image exists.
 /// One frame at 60 Hz. A grid that takes longer to paint than this has cost
 /// the window a frame by itself.
 pub(crate) const SLOW_PAINT: std::time::Duration = std::time::Duration::from_millis(16);
@@ -1415,13 +1301,6 @@ fn slow_paint() -> std::time::Duration {
     return SLOW_PAINT_FOR_TEST.with(std::cell::Cell::get);
     #[cfg(not(test))]
     SLOW_PAINT
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RowPass {
-    Whole,
-    Background,
-    Text,
 }
 
 /// Resolves a snapshot colour against the terminal's current defaults.
@@ -1545,7 +1424,6 @@ pub(crate) fn decorations(
 /// The grid of one pane, painted without a layout pass.
 pub(crate) struct GridPaint {
     rows: crate::grid::PositionedRows,
-    pass: RowPass,
     cursor: Option<CursorSnapshot>,
     cursor_color: Option<Rgb>,
     default_fg: Rgb,
@@ -1556,19 +1434,16 @@ pub(crate) struct GridPaint {
     stroke_height: Pixels,
     font_family: SharedString,
     font_size: Pixels,
-    shapes: Rc<RefCell<ShapeCache>>,
     row_paints: Option<Rc<RefCell<RowPaints>>>,
     placements: GridPlacements,
 }
 
-/// Everything one row pass needs to paint itself.
+/// Everything one grid needs to paint itself.
 ///
-/// A struct rather than eleven positional arguments: five of them are colours
-/// and three are lengths, so at a call site the positional form is unreadable
-/// and a transposition would be invisible.
+/// A struct rather than ten positional arguments: colours and lengths at a
+/// call site would be unreadable and a transposition invisible.
 pub(crate) struct GridPaintSpec {
     pub rows: crate::grid::PositionedRows,
-    pub pass: RowPass,
     pub cursor: Option<CursorSnapshot>,
     pub cursor_color: Option<Rgb>,
     pub default_fg: Rgb,
@@ -1582,7 +1457,6 @@ pub(crate) struct GridPaintSpec {
     pub stroke_height: Pixels,
     pub font_family: SharedString,
     pub font_size: Pixels,
-    pub shapes: Rc<RefCell<ShapeCache>>,
     /// Where rows painted in earlier frames are kept, so a frame paints cell
     /// by cell only the rows that changed. `None` paints every row afresh.
     pub row_paints: Option<Rc<RefCell<RowPaints>>>,
@@ -1596,54 +1470,28 @@ impl GridPaint {
         snapshot: Option<&RenderSnapshot>,
         rows: crate::grid::PositionedRows,
         metrics: &crate::surface::render::GridMetrics,
-        split: bool,
-        shapes: &Rc<RefCell<ShapeCache>>,
         row_paints: &Rc<RefCell<RowPaints>>,
-    ) -> (Self, Option<Self>) {
+    ) -> Self {
         let cursor = snapshot
             .map(|snapshot| snapshot.cursor)
             .filter(|cursor| metrics.blink_on || !cursor.blinking);
         let cursor_color = snapshot.and_then(|snapshot| snapshot.cursor_color);
         let palette = snapshot.map(|snapshot| Arc::clone(&snapshot.palette));
-        Self::prepare_spec(
-            GridPaintSpec {
-                rows,
-                pass: RowPass::Whole,
-                cursor,
-                cursor_color,
-                default_fg: metrics.defaults.0,
-                default_bg: metrics.defaults.1,
-                palette,
-                cell_width: metrics.cells.width(),
-                cell_height: metrics.cells.height(),
-                stroke_height: metrics.cells.natural_height(),
-                font_family: metrics.cells.family(),
-                font_size: metrics.cells.font_size(),
-                shapes: Rc::clone(shapes),
-                row_paints: Some(Rc::clone(row_paints)),
-                focused: metrics.focused,
-            },
-            split,
-        )
-    }
-
-    pub(crate) fn prepare_spec(mut spec: GridPaintSpec, split: bool) -> (Self, Option<Self>) {
-        if split {
-            let background = Self::new(GridPaintSpec {
-                rows: spec.rows.clone(),
-                pass: RowPass::Background,
-                palette: spec.palette.clone(),
-                font_family: spec.font_family.clone(),
-                shapes: Rc::clone(&spec.shapes),
-                row_paints: None,
-                ..spec
-            });
-            spec.pass = RowPass::Text;
-            spec.row_paints = None;
-            (background, Some(Self::new(spec)))
-        } else {
-            (Self::new(spec), None)
-        }
+        Self::new(GridPaintSpec {
+            rows,
+            cursor,
+            cursor_color,
+            default_fg: metrics.defaults.0,
+            default_bg: metrics.defaults.1,
+            palette,
+            cell_width: metrics.cells.width(),
+            cell_height: metrics.cells.height(),
+            stroke_height: metrics.cells.natural_height(),
+            font_family: metrics.cells.family(),
+            font_size: metrics.cells.font_size(),
+            row_paints: Some(Rc::clone(row_paints)),
+            focused: metrics.focused,
+        })
     }
 
     fn resolve_row<'a>(
@@ -1671,10 +1519,8 @@ impl GridPaint {
             for drawn in resolved.clone() {
                 std::hint::black_box(drawn);
             }
-            if self.pass != RowPass::Background {
-                for drawn in resolved {
-                    std::hint::black_box(drawn);
-                }
+            for drawn in resolved {
+                std::hint::black_box(drawn);
             }
         }
     }
@@ -1696,35 +1542,6 @@ impl GridPaint {
         let _ = cx;
     }
 
-    /// Walks every glyph live painting would hand to the text system, through
-    /// the same shape cache, and returns how many there were and how many the
-    /// cache had to shape. Nothing is actually shaped: GPUI shapes only
-    /// through a window, so a default line stands in for each shape.
-    pub(crate) fn benchmark_shaping(&self, scale: f32) -> (usize, usize) {
-        if self.pass == RowPass::Background {
-            return (0, 0);
-        }
-        let mut shapes = self.shapes.borrow_mut();
-        shapes.begin_frame(self.shape_context(scale), self.rows.len());
-        let (mut glyphs, mut shaped) = (0, 0);
-        for (row, cells) in self.rows.iter().enumerate() {
-            for (column, (cell, drawn)) in
-                cells.iter().zip(self.resolve_row(row, cells)).enumerate()
-            {
-                if glyph_kind(cell) != GlyphKind::Text {
-                    continue;
-                }
-                glyphs += 1;
-                let line = shapes.shaped(row, cells, column, drawn.foreground, || {
-                    shaped += 1;
-                    ShapedLine::default()
-                });
-                std::hint::black_box(line);
-            }
-        }
-        (glyphs, shaped)
-    }
-
     pub(crate) fn new(spec: GridPaintSpec) -> Self {
         // A pane without Pane Focus shows where its cursor is without
         // competing with the one being typed into: a block becomes its
@@ -1742,7 +1559,6 @@ impl GridPaint {
         });
         Self {
             rows: spec.rows,
-            pass: spec.pass,
             cursor,
             cursor_color: spec.cursor_color,
             default_fg: spec.default_fg,
@@ -1753,7 +1569,6 @@ impl GridPaint {
             stroke_height: spec.stroke_height,
             font_family: spec.font_family,
             font_size: spec.font_size,
-            shapes: spec.shapes,
             row_paints: spec.row_paints,
             placements: GridPlacements::default(),
         }
@@ -1766,16 +1581,8 @@ impl GridPaint {
         self
     }
 
-    /// What the shapes this element paints depend on, at `scale`.
-    fn shape_context(&self, scale: f32) -> ShapeContext {
-        ShapeContext {
-            family: self.font_family.clone(),
-            font_size: self.font_size,
-            scale,
-            default_fg: self.default_fg,
-            default_bg: self.default_bg,
-            palette: self.palette.clone(),
-        }
+    pub(crate) fn rows(&self) -> &crate::grid::PositionedRows {
+        &self.rows
     }
 }
 
@@ -1830,14 +1637,6 @@ impl GridPaint {
         // Selection and a block cursor both invert. The cursor wins where they
         // overlap so it stays findable inside a selected run.
         let inverted = is_block || cell.selected;
-        // "Painted" means the cell asked for a colour of its own, whether
-        // directly or by being inverted. A cell showing the terminal's default
-        // background has asked for nothing, and is where an image behind the
-        // text is meant to show through.
-        let painted = inverted
-            || here.is_some()
-            || !matches!(cell.style.background, SnapshotColor::Default)
-            || cell.style.inverse;
 
         // A configured or program-set cursor colour paints the cursor; without
         // one it is drawn in the cell's own foreground, which is legible
@@ -1846,23 +1645,13 @@ impl GridPaint {
             .cursor_color
             .map_or(foreground, |color| rgb(pack(color)));
 
-        // The colour the cell's ground is, whether or not this pass paints it.
+        // The colour the cell's ground is.
         let ground = match (is_block, inverted) {
             (true, _) => cursor_paint,
             (false, true) => foreground,
             (false, false) => background,
         };
-        let fill = match self.pass {
-            // The text half of a split draws no ground at all: the background
-            // half already did, and an image may be sitting between them.
-            RowPass::Text => None,
-            // In a split pass a cell whose background is the terminal's default
-            // is left unpainted, so an image behind it shows through. A cell
-            // with a background of its own still covers the image, which is
-            // what an explicit background means.
-            RowPass::Background if !painted => None,
-            RowPass::Whole | RowPass::Background => Some(ground),
-        };
+        let fill = Some(ground);
 
         let foreground = if cell.style.invisible {
             // Hidden text keeps the ground it is shown on, a selection
@@ -2052,7 +1841,7 @@ impl Element for GridPaint {
             .map(|started| started.elapsed())
             .filter(|elapsed| *elapsed >= slow_paint());
         if let Some(elapsed) = slow {
-            tracing::debug!(target: "sprite_app::perf", pass = ?self.pass, rows = self.rows.len(), elapsed_ms = elapsed.as_millis() as u64, "slow paint");
+            tracing::debug!(target: "sprite_app::perf", pass = "whole", rows = self.rows.len(), elapsed_ms = elapsed.as_millis() as u64, "slow paint");
         }
     }
 }

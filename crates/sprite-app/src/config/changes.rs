@@ -9,6 +9,7 @@ pub enum LiveChange {
     Highlights,
     Cursor,
     TextureBudget,
+    Profile,
 }
 impl LiveChange {
     fn name(self) -> &'static str {
@@ -20,6 +21,7 @@ impl LiveChange {
             Self::Highlights => "highlights",
             Self::Cursor => "cursor",
             Self::TextureBudget => "graphics.texture_bytes",
+            Self::Profile => "profile (VRAM/atlas limits apply on restart)",
         }
     }
 }
@@ -105,6 +107,7 @@ impl Settings {
                 self.graphics.texture_bytes != next.graphics.texture_bytes,
                 LiveChange::TextureBudget,
             ),
+            (self.profile != next.profile, LiveChange::Profile),
         ] {
             if changed {
                 diff.live.push(effect);
