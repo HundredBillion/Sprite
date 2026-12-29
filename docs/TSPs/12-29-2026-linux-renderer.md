@@ -4467,10 +4467,10 @@ wait $lint && wait $scripts && [ $tests -eq 0 ] && cargo fmt --all --check && ec
 
 `SPRITE_PANE` must be unset, as in the font step.
 
-Expected: `PASS`. Three `sprite-app` tests can fail when the computer is busy, for example with lint running beside them. If only they fail, run the suite again by itself and report both results:
+Expected: `PASS`. Three `sprite-app` tests can fail at random. If only they fail, run the suite again by itself and report both results:
 
 - `only_the_displayed_url_opens_once_for_each_intentional_click` runs out of its 20 seconds. Under load it failed in 3 of 7 runs here and in 1 of 7 on `feat/192-linux-fonts`, so it is older than this step.
-- `a_closed_peer_stops_further_sends` and `a_failed_write_leaves_later_batches_unconsumed` in `surface::channel::tests` failed in two runs and one run. They were not seen failing on `feat/192-linux-fonts`, but this step does not change `sprite-app`.
+- `a_closed_peer_stops_further_sends` and `a_failed_write_leaves_later_batches_unconsumed` in `surface::channel::tests` fail when another test starts a program at the wrong moment, because that program briefly holds a copy of their socket. This was found and fixed in the [keyboard step](12-29-2026-linux-keyboard.md).
 
 - [x] **Step 4: Run the renderer tests on the software driver**
 
