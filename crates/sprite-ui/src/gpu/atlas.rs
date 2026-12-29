@@ -244,6 +244,11 @@ where
         })
     }
 
+    /// Returns every cached tile with its key.
+    pub fn tiles(&self) -> impl Iterator<Item = (K, AtlasTile)> + '_ {
+        self.entries.iter().map(|(key, entry)| (*key, entry.tile))
+    }
+
     /// Drains pending tile pixel uploads for GPU staging submission.
     pub fn take_pending_uploads(&mut self) -> Vec<PendingAtlasUpload> {
         std::mem::take(&mut self.pending_uploads)
