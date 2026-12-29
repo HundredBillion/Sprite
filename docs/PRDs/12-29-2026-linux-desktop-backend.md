@@ -28,7 +28,11 @@ Out of scope:
 - **Windows (#193).** The renderer should not prevent later reuse there, but
   nothing is built or tested for Windows here.
 - **macOS changes.** AppKit, Metal and CoreText stay as they are.
-- Accessibility, and new user-facing features.
+- **Primary selection (middle-click paste).** v0.9.1 does not have it, so
+  leaving it out loses nothing. It can be its own issue.
+- **A title bar drawn by Sprite.** GNOME users would need it, and it should be
+  settled before Sprite is promoted to Linux users in general.
+- Accessibility, and other new user-facing features.
 
 ## Decisions
 
@@ -55,12 +59,23 @@ fallback). Only the needed parts move. GPUI itself does not return.
 The adapted code is Apache-2.0 only; Sprite is `MIT OR Apache-2.0` (ADR 0007).
 Files containing adapted code keep Apache-2.0, name Zed Industries and say they
 were changed. The `sprite-ui` package license and `THIRD-PARTY-NOTICES.md` must
-state this. New dependencies must have permissive licenses.
+state this. New dependencies must have permissive licenses, use exact version
+pins and be recorded in `DEPENDENCIES.md`, as that file requires.
 
 ## Design
 
 Everything sits behind the existing interfaces, so `sprite-app` should need
-little change.
+little change. Two interfaces must grow, because neither can express something
+Linux needs:
+
+- **Application name.** `WindowOptions::app_id` exists and `sprite-app` sets it
+  to `sprite`, but `App::open_window` drops it: `WindowParams` has no such
+  field. Without it, compositor rules that match the class `sprite` stop
+  working. `WindowParams` gains `app_id`; macOS ignores it.
+- **Lost GPU.** `GpuBackend` has no way to report that the device was lost, or
+  that atlas tiles and textures it held are gone. It gains one, and `Window`
+  responds by clearing its glyph and texture caches and drawing everything
+  again. Metal never reports a loss.
 
 | Unit | Location in `sprite-ui/src` | Implements | Depends on |
 | --- | --- | --- | --- |
@@ -143,8 +158,10 @@ A configured family that is missing still produces today's notice.
 
 - Open, resize, maximize, fullscreen, activate and close windows. Closing asks
   `on_should_close` first.
-- Use server decorations where offered. Where they are not, the window must
-  still be movable, resizable and closable.
+- Set the Wayland application name from `app_id`.
+- Request server decorations. Where the compositor does not offer them, as on
+  GNOME, Sprite draws no title bar or resize edges, matching v0.9.1. Compositor
+  shortcuts still move, resize and close the window.
 - Support fractional scaling and moving between displays with different scales.
 - Draw only when something changed. Pause frame callbacks when idle and wake on
   input, terminal output or resize.
@@ -155,8 +172,7 @@ At the end of this step Sprite opens and can be typed in.
 
 ### Step 5: desktop features
 
-- Clipboard and primary selection, including images and file lists where
-  Sprite already accepts them.
+- Clipboard, including images and file lists where Sprite already accepts them.
 - File drop through `ExternalPaths`, `open_url` through `xdg-open`, and cursor
   styles.
 - `text-input-v3`: committed text reaches `replace_text_in_range` once; ordinary
@@ -189,7 +205,9 @@ to the image:
   draws `ShapedLine::paint` and `RenderImage::from_rgba` through `Window`.
 - **Keyboard:** `xkbcommon` to `normalize_keystroke` to `workspace_action` and
   `gpui_key_event`, as #192 requires.
-- **Window:** idle pause and resume, continuing v0.9.1's
+- **GPU loss:** a simulated loss redraws the same pixels from fresh caches.
+- **Window:** the application name reaches the window, and idle pause and
+  resume work, continuing v0.9.1's
   `tests/wayland_frame_delivery.rs`.
 - **Input methods:** one commit produces one insertion.
 - `cargo test --workspace` and
@@ -198,8 +216,7 @@ to the image:
 
 A missing GPU fails the renderer tests; it does not skip them.
 
-By hand on the owner's laptop: typing, `fcitx5`, clipboard, primary selection,
-file drop, links, Kitty graphics, SVG and Markdown images, sleep and wake, and
+By hand on the owner's laptop: typing, `fcitx5`, clipboard, file drop, links, Kitty graphics, SVG and Markdown images, sleep and wake, and
 scales of 1, 1.25, 1.5 and 2. Text is compared side by side with v0.9.1.
 
 ## Delivery
@@ -207,8 +224,11 @@ scales of 1, 1.25, 1.5 and 2. Text is compared side by side with v0.9.1.
 Each step has its own TSP, branch and pull request. The laptop stays on v0.9.1
 until step 5 passes; new builds run beside it.
 
-No Linux package of v0.10 or later should be offered until step 5 passes.
-`packaging/PKGBUILD` currently builds v0.10.1, which opens no window on Linux.
+No Linux package of v0.10 or later is offered until step 5 passes. The README,
+technical reference and packaging guide send Linux users to v0.9.1 until then.
+`packaging/PKGBUILD` still follows each release and does not refuse to build.
+Step 5 removes those notes, and keeps one mention of the current package file
+name in the README because `scripts/prepare_release.py` requires it.
 
 ## Risks
 
