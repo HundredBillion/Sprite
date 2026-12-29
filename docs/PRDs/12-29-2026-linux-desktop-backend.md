@@ -122,14 +122,18 @@ about a quarter of the screen. See
 - Adapt the v0.9.1 text system to `TextBackend` and a current `cosmic-text`.
 - Return glyph bounds, bearings and advances in the convention
   `CoreTextBackend` uses. Replace v0.9.1's approximate typographic bounds.
-- Emit emoji as RGBA. v0.9.1's swap to BGRA is not carried over.
+- Emit emoji as premultiplied RGBA. `swash` returns straight alpha, and v0.9.1's
+  swap to BGRA is not carried over.
 - Support `add_fonts`, so `reference_fonts::install` works.
 - Font discovery must not make startup slower than v0.9.1.
 
 Font choice on Linux, first match wins:
 
 1. The configured `font.family`, if installed.
-2. The family Fontconfig returns for `monospace`, if it is monospaced.
+2. The family `fc-match` returns for `monospace`, if its `i` and `W` are equally
+   wide. JetBrainsMono Nerd Font does not mark itself monospaced, so its own flag
+   cannot be used. `fontdb` reads Fontconfig's files but gives a different answer
+   (FreeMono instead of JetBrainsMono Nerd Font on the owner's laptop).
 3. The existing `MONOSPACE_PREFERENCES` list.
 4. Bundled Adwaita Sans, with a visible warning. It is proportional, so columns
    will look uneven; this keeps Sprite usable on a system with no monospaced

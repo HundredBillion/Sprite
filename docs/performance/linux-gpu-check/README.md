@@ -20,6 +20,10 @@ are checked again on the complete application.
 
 ## Reading the numbers
 
+- Both test programs were built with Arch's Rust 1.100.1, not the 1.98.1 Sprite
+  pins: `rustup run` found the system `cargo` first. They used the same compiler,
+  so the comparison is fair. Lints and tests were repeated on 1.98.1 and pass;
+  the measurements were not.
 - Another window shared the workspace, so every test window was 1882x1136
   pixels, about a quarter of the 3840x2400 screen. All programs had the same
   size, so the comparison is fair, but a full-screen window was not measured.

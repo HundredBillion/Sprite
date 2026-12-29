@@ -20,7 +20,7 @@ PRD: [Run Sprite on Linux with `sprite-ui`](../PRDs/12-29-2026-linux-desktop-bac
 - If a limit is missed, the owner sees the numbers before the plan moves to `blade`.
 - The program is outside the Cargo workspace and is never merged. Do not change `crates/`, or replace the installed `/usr/bin/sprite`.
 - Stop only processes this work started. The owner's Sprite windows must stay open.
-- Run Cargo as `rustup run 1.98.1 cargo`. Plain `cargo` on this laptop is Arch's and ignores `rust-toolchain.toml`.
+- Put the pinned toolchain first: `export PATH=$HOME/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin:$PATH`, and check that `rustc -V` prints 1.98.1. On this laptop plain `cargo`, and `rustup run 1.98.1 cargo`, are Arch's newer Rust. The recorded run was built that way by mistake.
 
 `winit` is used only because both programs need the same simple window. It says nothing about Sprite, which adapts v0.9.1's Wayland code.
 
@@ -130,7 +130,7 @@ mod tests {
 
 - [ ] **Step 3: Run them and see them fail**
 
-Run: `rustup run 1.98.1 cargo test --features use-wgpu`
+Run: `cargo test --features use-wgpu`
 
 Expected: FAIL, unresolved imports `super::ATLAS`, `super::fill` and the rest.
 
@@ -934,11 +934,11 @@ fn main() {
 ```sh
 check() {
   export CARGO_TARGET_DIR="target-$1"
-  rustup run 1.98.1 cargo clippy --features "use-$1" -- -D warnings &&
-    rustup run 1.98.1 cargo test --features "use-$1"
+  cargo clippy --features "use-$1" -- -D warnings &&
+    cargo test --features "use-$1"
 }
 (check wgpu) & a=$!; (check blade) & b=$!
-wait $a && wait $b && rustup run 1.98.1 cargo fmt --check && echo PASS
+wait $a && wait $b && cargo fmt --check && echo PASS
 ```
 
 Expected: `2 passed` twice, no warnings, then `PASS`.
@@ -946,7 +946,7 @@ Expected: `2 passed` twice, no warnings, then `PASS`.
 - [ ] **Step 10: Build the release programs**
 
 ```sh
-build() { CARGO_TARGET_DIR="target-$1" rustup run 1.98.1 cargo build --release --features "use-$1"; }
+build() { CARGO_TARGET_DIR="target-$1" cargo build --release --features "use-$1"; }
 (build wgpu) & a=$!; (build blade) & b=$!
 wait $a && wait $b && ls -l target-wgpu/release/linux-gpu-check target-blade/release/linux-gpu-check
 ```
