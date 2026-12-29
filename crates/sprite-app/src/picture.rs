@@ -63,7 +63,6 @@ impl Picture {
     }
 
     /// Generational GPU texture handle for [`sprite_ui::TexturePlacement`].
-    #[allow(dead_code)]
     pub(crate) fn texture_id(&self) -> TextureId {
         self.image.texture_id().unwrap_or(TextureId::INVALID)
     }

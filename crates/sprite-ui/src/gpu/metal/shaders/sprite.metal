@@ -1,12 +1,5 @@
 #include "common.metal"
 
-struct MetalSpriteUniforms {
-    float viewport_width;
-    float viewport_height;
-    uint count;
-    uint _pad;
-};
-
 struct MetalSpriteInstance {
     float bounds[4];
     float clip[4];
@@ -70,7 +63,7 @@ vertex SpriteVertexOut sprite_vertex(
     uint vertex_id [[vertex_id]],
     uint instance_id [[instance_id]],
     constant MetalSpriteInstance *sprites [[buffer(0)]],
-    constant MetalSpriteUniforms &uniforms [[buffer(1)]]
+    constant MetalFrameUniforms &uniforms [[buffer(1)]]
 ) {
     SpriteVertexOut out;
     out.uv = float2(0.0f);
@@ -81,7 +74,7 @@ vertex SpriteVertexOut sprite_vertex(
     out.clip_distance[2] = -1.0f;
     out.clip_distance[3] = -1.0f;
 
-    if (instance_id >= uniforms.count || vertex_id >= 6u) {
+    if (vertex_id >= 6u) {
         out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
         return out;
     }
@@ -116,10 +109,9 @@ vertex SpriteVertexOut sprite_vertex(
 fragment float4 sprite_fragment(
     SpriteFragmentIn in [[stage_in]],
     constant MetalSpriteInstance *sprites [[buffer(0)]],
-    constant MetalSpriteUniforms &uniforms [[buffer(1)]],
     texture2d<float> sprite_tex [[texture(0)]]
 ) {
-    if (in.valid == 0u || in.sprite_id >= uniforms.count) {
+    if (in.valid == 0u) {
         return float4(0.0f);
     }
 

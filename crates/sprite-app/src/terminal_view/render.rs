@@ -9,166 +9,23 @@ use super::input::{
 use super::surfaces::{Body, SurfaceLayers};
 use super::*;
 
-use std::sync::Arc;
-
 use sprite_ui::prelude::*;
 
 use sprite_term::{
     CellPosition, KeyAction, MouseAction, SnapshotBundle, TerminalCommand, WheelEvent,
 };
 use sprite_ui::{
-    Context, DispatchPhase, ElementInputHandler, ExternalPaths, ImageSource, InteractiveElement,
-    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, img,
-    px, rgb,
+    Context, DispatchPhase, ElementInputHandler, ExternalPaths, InteractiveElement, KeyDownEvent,
+    KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, px, rgb,
 };
 
 use crate::grid::{PositionedCell, prepare_rows};
-use crate::grid_paint::{GridPaint, pack};
+use crate::grid_paint::{FixedGridPlacement, GridPaint, GridPlacements, PlaceholderGridTile, pack};
 use crate::input::gpui_key_event;
 use crate::tokens::TokenRegistry;
 
 const STATUS: u32 = 0xf0a0a0;
-
-/// One placement's element: the image, cropped to its source rectangle and
-/// scaled to the size the terminal computed.
-///
-/// GPUI draws a whole texture, so a source rectangle is expressed the way a
-/// browser would: an outer box the size of the visible result, clipping an
-/// inner image that is scaled up and shifted so the wanted region lands inside
-/// it.
-fn placement_element(
-    placement: &sprite_term::Placement,
-    texture: Arc<sprite_ui::RenderImage>,
-    image_width: u32,
-    image_height: u32,
-    cell_width: Pixels,
-    cell_height: Pixels,
-    display_scale: f32,
-) -> Option<sprite_ui::Div> {
-    if placement.source.width == 0 || placement.source.height == 0 {
-        return None;
-    }
-
-    // Placement geometry is physical; GPUI layout and cell metrics are logical.
-    let width = placement.pixel_width as f32 / display_scale;
-    let height = placement.pixel_height as f32 / display_scale;
-    let scale_x = width / placement.source.width as f32;
-    let scale_y = height / placement.source.height as f32;
-
-    let left = placement.viewport_column as f32 * f32::from(cell_width)
-        + placement.x_offset as f32 / display_scale;
-    let top = placement.viewport_row as f32 * f32::from(cell_height)
-        + placement.y_offset as f32 / display_scale;
-
-    Some(
-        div()
-            .debug_selector(|| "review-fixed-image".into())
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .h(px(height))
-            // Clips the image to its source rectangle, and clips the whole
-            // placement at the pane's edge rather than stretching it.
-            .overflow_hidden()
-            .child(
-                img(ImageSource::Render(texture))
-                    .debug_selector(|| "review-fixed-image-content".into())
-                    .absolute()
-                    .left(px(-(placement.source.x as f32) * scale_x))
-                    .top(px(-(placement.source.y as f32) * scale_y))
-                    .w(px(image_width as f32 * scale_x))
-                    .h(px(image_height as f32 * scale_y)),
-            ),
-    )
-}
-
-/// One placeholder tile as render finds it: the image, the cell it fills and
-/// which part of the picture shows there. Where that lands in the window is
-/// decided when it is painted, against the grid's corner in that frame.
-pub(super) struct PlaceholderTile {
-    texture: Arc<sprite_ui::RenderImage>,
-    placement: sprite_term::Placement,
-    column: u16,
-    row: usize,
-    image_column: u32,
-    image_row: u32,
-    fit: super::placeholder::ImageFit,
-}
-
-impl PlaceholderTile {
-    /// The tile's bounds, which clip the picture, and the picture's own, in
-    /// window coordinates, for a grid whose corner is at `grid_origin`.
-    fn bounds(
-        &self,
-        grid_origin: sprite_ui::Point<Pixels>,
-        cell_width: Pixels,
-        cell_height: Pixels,
-        scale: f32,
-    ) -> (sprite_ui::Bounds<Pixels>, sprite_ui::Bounds<Pixels>) {
-        let cell = super::placeholder::ImageCell {
-            placement: &self.placement,
-            column: self.column,
-            row: self.row,
-            image_column: self.image_column,
-            image_row: self.image_row,
-        };
-        let tile = super::placeholder::tile_geometry(
-            &cell,
-            &self.fit,
-            grid_origin,
-            cell_width,
-            cell_height,
-            scale,
-        );
-        let corner = grid_origin + sprite_ui::point(tile.left, tile.top);
-        (
-            sprite_ui::Bounds::new(corner, sprite_ui::size(tile.width, tile.height)),
-            sprite_ui::Bounds::new(
-                corner + sprite_ui::point(tile.image_left, tile.image_top),
-                sprite_ui::size(px(self.fit.width), px(self.fit.height)),
-            ),
-        )
-    }
-}
-
-/// Paints placeholder tiles against the grid's corner as this frame laid it
-/// out, the way `GridPaint` snaps the cells beside them. The element covers
-/// the grid box from its corner, so its bounds' origin is that corner, at
-/// whatever scale this frame is drawn. Whole device pixels throughout: a tile
-/// can neither leave a seam against its neighbour nor sit half a pixel off
-/// its cell.
-fn placeholder_tiles(
-    tiles: Vec<PlaceholderTile>,
-    cell_width: Pixels,
-    cell_height: Pixels,
-    #[cfg(test)] painted: TileLog,
-) -> impl IntoElement {
-    canvas(
-        |_bounds, _window, _cx| {},
-        move |bounds, (), window, _cx| {
-            let scale = window.scale_factor();
-            for tile in &tiles {
-                let (clip, picture) = tile.bounds(bounds.origin, cell_width, cell_height, scale);
-                #[cfg(test)]
-                painted.borrow_mut().push((tile.column, tile.row, clip));
-                window.with_content_mask(Some(sprite_ui::ContentMask { bounds: clip }), |window| {
-                    window.paint_image(
-                        picture,
-                        sprite_ui::Corners::default(),
-                        &tile.texture,
-                        false,
-                    );
-                });
-            }
-        },
-    )
-    .absolute()
-    .left(px(0.0))
-    .top(px(0.0))
-    .size_full()
-}
 
 impl TerminalView {
     /// One beat of the window's clock.
@@ -227,57 +84,48 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// The images to draw, grouped by the band they belong to, and the
-    /// placeholder tiles, which sit below the text after that band's fixed
-    /// placements.
-    ///
-    /// Virtual placements draw only where a matching Unicode placeholder cell
-    /// appears; fixed placements retain their own viewport coordinates. A
-    /// tile is described in cells here and placed in the window when it is
-    /// painted, because only layout knows where the grid's corner is.
-    pub(super) fn image_layers(
+    /// Collects live fixed Kitty placements and virtual placeholder tiles as
+    /// [`GridPlacements`] backed by generational [`sprite_ui::TextureId`]s so
+    /// [`GridPaint`] submits them alongside the [`sprite_ui::RetainedGrid`] in
+    /// a single `window.paint_retained_grid` call.
+    pub(super) fn grid_placements(
         &self,
         rows: &[std::sync::Arc<Vec<PositionedCell>>],
         cell_width: Pixels,
         cell_height: Pixels,
-        display_scale: f32,
-    ) -> ([Vec<sprite_ui::Div>; 3], Vec<PlaceholderTile>) {
-        let mut layers = [Vec::new(), Vec::new(), Vec::new()];
-        let mut tiles = Vec::new();
+    ) -> GridPlacements {
+        let mut placements = GridPlacements {
+            #[cfg(test)]
+            painted_tiles: Some(std::rc::Rc::clone(&self.painted_tiles)),
+            ..GridPlacements::default()
+        };
         let Some(frame) = self.bundle.as_ref().and_then(|b| b.graphics.as_ref()) else {
-            return (layers, tiles);
+            return placements;
         };
 
         for placement in &frame.placements {
-            if placement.is_virtual || !placement.visible {
+            if placement.is_virtual
+                || !placement.visible
+                || placement.source.width == 0
+                || placement.source.height == 0
+            {
                 continue;
             }
             let Some(image) = frame.image(placement.image) else {
                 continue;
             };
-            let Some(texture) = self.textures.get(image.id, image.generation) else {
+            let Some(texture) = self.textures.texture_id(image.id, image.generation) else {
                 // No texture means the image was refused — too large, or its
                 // pixels disagreed with its size. The rest of the pane still
                 // draws.
                 continue;
             };
-            let Some(element) = placement_element(
-                placement,
+            placements.fixed.push(FixedGridPlacement {
                 texture,
-                image.width,
-                image.height,
-                cell_width,
-                cell_height,
-                display_scale,
-            ) else {
-                continue;
-            };
-            let band = match placement.layer {
-                sprite_term::Layer::BelowBackground => 0,
-                sprite_term::Layer::BelowText => 1,
-                sprite_term::Layer::AboveText => 2,
-            };
-            layers[band].push(element);
+                placement: *placement,
+                image_width: image.width,
+                image_height: image.height,
+            });
         }
         for cell in super::placeholder::image_cells(rows, &frame.placements) {
             let placement = cell.placement;
@@ -287,7 +135,7 @@ impl TerminalView {
             let Some(image) = frame.image(placement.image) else {
                 continue;
             };
-            let Some(texture) = self.textures.get(image.id, image.generation) else {
+            let Some(texture) = self.textures.texture_id(image.id, image.generation) else {
                 continue;
             };
             let Some(fit) = super::placeholder::fit_image(
@@ -298,17 +146,19 @@ impl TerminalView {
             ) else {
                 continue;
             };
-            tiles.push(PlaceholderTile {
+            placements.tiles.push(PlaceholderGridTile {
                 texture,
-                placement: *placement,
                 column: cell.column,
                 row: cell.row,
                 image_column: cell.image_column,
                 image_row: cell.image_row,
-                fit,
+                fit_left: fit.left,
+                fit_top: fit.top,
+                fit_width: fit.width,
+                fit_height: fit.height,
             });
         }
-        (layers, tiles)
+        placements
     }
 
     /// Builds textures for the images this generation shows, and lets go of the
@@ -406,36 +256,18 @@ impl Render for TerminalView {
             )
         });
 
-        // Images first, because whether any belong below the text decides how
-        // the rows themselves are drawn.
-        let ([below_background, below_text, above_text], tiles) =
-            self.image_layers(&rows, cell_width, cell_height, window.scale_factor());
-        // The split costs an extra pass over the cells, so it is taken only
-        // when something actually needs to sit between them. The Kitty default
-        // is above the text, so the common case never pays for it.
-        let split = !below_background.is_empty() || !below_text.is_empty() || !tiles.is_empty();
         #[cfg(test)]
         self.painted_tiles.borrow_mut().clear();
-        #[cfg(test)]
-        let tiles = (!tiles.is_empty()).then(|| {
-            placeholder_tiles(
-                tiles,
-                cell_width,
-                cell_height,
-                std::rc::Rc::clone(&self.painted_tiles),
-            )
-        });
-        #[cfg(not(test))]
-        let tiles = (!tiles.is_empty()).then(|| placeholder_tiles(tiles, cell_width, cell_height));
-
-        let (background_grid, text_grid) = GridPaint::prepare(
+        let placements = self.grid_placements(&rows, cell_width, cell_height);
+        let (grid, _) = GridPaint::prepare(
             snapshot,
             rows,
             &metrics,
-            split,
+            false,
             &self.shape_cache,
             &self.row_paints,
         );
+        let grid = grid.with_placements(placements);
 
         // With nothing hosted, the frame must cost what it cost before
         // Surfaces existed: no registry clone, no layer construction.
@@ -474,12 +306,7 @@ impl Render for TerminalView {
                 None => element.size_full(),
             })
             .overflow_hidden()
-            .children(below_background)
-            .child(background_grid)
-            .children(below_text)
-            .children(tiles)
-            .children(text_grid)
-            .children(above_text)
+            .child(grid)
             // Composition is drawn at the cursor and nowhere else. It is
             // view state: the terminal has not been told anything about
             // it.

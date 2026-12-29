@@ -1,12 +1,5 @@
 #include "common.metal"
 
-struct MetalQuadUniforms {
-    float viewport_width;
-    float viewport_height;
-    uint count;
-    uint _pad;
-};
-
 struct MetalQuadInstance {
     float bounds[4];
     float clip[4];
@@ -108,7 +101,7 @@ vertex QuadVertexOut quad_vertex(
     uint vertex_id [[vertex_id]],
     uint instance_id [[instance_id]],
     constant MetalQuadInstance *quads [[buffer(0)]],
-    constant MetalQuadUniforms &uniforms [[buffer(1)]]
+    constant MetalFrameUniforms &uniforms [[buffer(1)]]
 ) {
     QuadVertexOut out;
     out.quad_id = instance_id;
@@ -122,7 +115,7 @@ vertex QuadVertexOut quad_vertex(
     out.clip_distance[2] = -1.0f;
     out.clip_distance[3] = -1.0f;
 
-    if (instance_id >= uniforms.count || vertex_id >= 6u) {
+    if (vertex_id >= 6u) {
         out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
         return out;
     }
@@ -162,10 +155,9 @@ vertex QuadVertexOut quad_vertex(
 
 fragment float4 quad_fragment(
     QuadFragmentIn in [[stage_in]],
-    constant MetalQuadInstance *quads [[buffer(0)]],
-    constant MetalQuadUniforms &uniforms [[buffer(1)]]
+    constant MetalQuadInstance *quads [[buffer(0)]]
 ) {
-    if (in.valid == 0u || in.quad_id >= uniforms.count) {
+    if (in.valid == 0u) {
         return float4(0.0f);
     }
 
@@ -308,7 +300,7 @@ vertex UnderlineVertexOut underline_vertex(
     uint vertex_id [[vertex_id]],
     uint instance_id [[instance_id]],
     constant MetalUnderlineInstance *underlines [[buffer(0)]],
-    constant MetalQuadUniforms &uniforms [[buffer(1)]]
+    constant MetalFrameUniforms &uniforms [[buffer(1)]]
 ) {
     UnderlineVertexOut out;
     out.underline_id = instance_id;
@@ -319,7 +311,7 @@ vertex UnderlineVertexOut underline_vertex(
     out.clip_distance[2] = -1.0f;
     out.clip_distance[3] = -1.0f;
 
-    if (instance_id >= uniforms.count || vertex_id >= 6u) {
+    if (vertex_id >= 6u) {
         out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
         return out;
     }
@@ -349,10 +341,9 @@ vertex UnderlineVertexOut underline_vertex(
 
 fragment float4 underline_fragment(
     UnderlineFragmentIn in [[stage_in]],
-    constant MetalUnderlineInstance *underlines [[buffer(0)]],
-    constant MetalQuadUniforms &uniforms [[buffer(1)]]
+    constant MetalUnderlineInstance *underlines [[buffer(0)]]
 ) {
-    if (in.valid == 0u || in.underline_id >= uniforms.count) {
+    if (in.valid == 0u) {
         return float4(0.0f);
     }
 
@@ -410,7 +401,7 @@ vertex ShadowVertexOut shadow_vertex(
     uint vertex_id [[vertex_id]],
     uint instance_id [[instance_id]],
     constant MetalShadowInstance *shadows [[buffer(0)]],
-    constant MetalQuadUniforms &uniforms [[buffer(1)]]
+    constant MetalFrameUniforms &uniforms [[buffer(1)]]
 ) {
     ShadowVertexOut out;
     out.shadow_id = instance_id;
@@ -421,7 +412,7 @@ vertex ShadowVertexOut shadow_vertex(
     out.clip_distance[2] = -1.0f;
     out.clip_distance[3] = -1.0f;
 
-    if (instance_id >= uniforms.count || vertex_id >= 6u) {
+    if (vertex_id >= 6u) {
         out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);
         return out;
     }
@@ -456,10 +447,9 @@ vertex ShadowVertexOut shadow_vertex(
 
 fragment float4 shadow_fragment(
     ShadowFragmentIn in [[stage_in]],
-    constant MetalShadowInstance *shadows [[buffer(0)]],
-    constant MetalQuadUniforms &uniforms [[buffer(1)]]
+    constant MetalShadowInstance *shadows [[buffer(0)]]
 ) {
-    if (in.valid == 0u || in.shadow_id >= uniforms.count) {
+    if (in.valid == 0u) {
         return float4(0.0f);
     }
 
