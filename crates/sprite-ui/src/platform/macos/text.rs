@@ -746,6 +746,8 @@ impl TextBackend for CoreTextBackend {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::platform::record_layout_line_call();
         autoreleasepool(|_| {
             if text.is_empty() || runs.is_empty() {
                 return LineLayout {

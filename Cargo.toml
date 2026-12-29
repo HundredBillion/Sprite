@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/sprite-app",
+    "crates/sprite-ctl",
     "crates/sprite-pane",
     "crates/sprite-term",
     "crates/sprite-ui",
@@ -9,7 +10,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.10.1"
+version = "0.10.2"
 edition = "2024"
 rust-version = "1.98.1"
 license = "MIT OR Apache-2.0"
@@ -232,4 +233,49 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.fancy-regex]
+opt-level = "s"
+
+[profile.release.package.image]
+opt-level = "s"
+
+[profile.release.package.png]
+opt-level = "s"
+
+[profile.release.package.gif]
+opt-level = "s"
+
+[profile.release.package.image-webp]
+opt-level = "s"
+
+[profile.release.package.zune-jpeg]
+opt-level = "s"
+
+[profile.release.package.zune-core]
+opt-level = "s"
+
+[profile.release.package.color_quant]
+opt-level = "s"
+
+[profile.release.package.weezl]
+opt-level = "s"
+
+[profile.release.package.moxcms]
+opt-level = "s"
+
+[profile.release.package.pxfm]
+opt-level = "s"
+
+[profile.release.package.flate2]
+opt-level = "s"
+
+[profile.release.package.miniz_oxide]
+opt-level = "s"
+
+[profile.release.package.fdeflate]
+opt-level = "s"
+
+[profile.release.package.fontdb]
+opt-level = "s"
+
+[profile.release.package.rustybuzz]
 opt-level = "s"

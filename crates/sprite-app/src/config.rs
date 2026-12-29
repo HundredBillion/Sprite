@@ -21,9 +21,28 @@ mod validated;
 pub use changes::*;
 pub use validated::*;
 
+/// Runtime resource-budget preset.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Profile {
+    #[default]
+    Default,
+    Compact,
+}
+
+impl Profile {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "default" => Some(Self::Default),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+}
+
 /// Everything Sprite reads from a configuration file today.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
+    pub profile: Profile,
     pub graphics: Graphics,
     pub font: Font,
     pub surface_font: Option<Font>,
@@ -294,6 +313,38 @@ impl Default for Graphics {
 }
 
 impl Settings {
+    pub const COMPACT_SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
+    pub const COMPACT_STORAGE_BYTES: u64 = 16 * 1024 * 1024;
+    pub const COMPACT_TEXTURE_BYTES: usize = 16 * 1024 * 1024;
+    pub const COMPACT_ATLAS_PAGE_SIZE: u32 = 512;
+    pub const COMPACT_VRAM_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+
+    pub fn is_compact(&self) -> bool {
+        matches!(self.profile, Profile::Compact)
+    }
+
+    pub fn apply_low_memory(&mut self) {
+        self.profile = Profile::Compact;
+        self.scrollback.bytes = ScrollbackBytes::new(
+            self.scrollback
+                .bytes
+                .get()
+                .min(Self::COMPACT_SCROLLBACK_BYTES),
+        );
+        self.graphics.storage_bytes = StorageBytes::new(
+            self.graphics
+                .storage_bytes
+                .get()
+                .min(Self::COMPACT_STORAGE_BYTES),
+        );
+        self.graphics.texture_bytes = TextureBytes::new(
+            self.graphics
+                .texture_bytes
+                .get()
+                .min(Self::COMPACT_TEXTURE_BYTES),
+        );
+    }
+
     pub fn effective_surface_font(&self) -> &Font {
         self.surface_font.as_ref().unwrap_or(&self.font)
     }
@@ -313,6 +364,11 @@ impl Settings {
     #[expect(clippy::expect_used, reason = "a table of strings always serialises")]
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
+
+        match self.profile {
+            Profile::Default => {}
+            Profile::Compact => out.push_str("profile = \"compact\"\n\n"),
+        }
 
         out.push_str("[font]\n");
         match &self.font.family {
@@ -1477,6 +1533,81 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn desktop_defaults_are_preserved_when_compact_profile_is_inactive() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.profile, Profile::Default);
+        assert!(!defaults.is_compact());
+        assert_eq!(defaults.scrollback.bytes, 10 * 1024 * 1024);
+        assert_eq!(defaults.graphics.storage_bytes, 64 * 1024 * 1024);
+        assert_eq!(defaults.graphics.texture_bytes, 128 * 1024 * 1024);
+    }
+
+    #[test]
+    fn compact_profile_seeds_budgets_allows_overrides_and_round_trips() {
+        let (compact, errors) = Settings::parse_candidate("profile = \"compact\"\n").unwrap();
+        assert!(errors.0.is_empty(), "{errors:?}");
+        assert_eq!(compact.profile, Profile::Compact);
+        assert!(compact.is_compact());
+        assert_eq!(compact.scrollback.bytes, 2 * 1024 * 1024);
+        assert_eq!(compact.graphics.storage_bytes, 16 * 1024 * 1024);
+        assert_eq!(compact.graphics.texture_bytes, 16 * 1024 * 1024);
+
+        let toml = compact.to_toml();
+        assert!(toml.starts_with("profile = \"compact\"\n"));
+        let (round_tripped, rt_errors) = Settings::parse_candidate(&toml).unwrap();
+        assert!(rt_errors.0.is_empty(), "{rt_errors:?}");
+        assert_eq!(round_tripped, compact);
+
+        // Explicit [scrollback] / [graphics] sections override compact defaults.
+        let (overridden, override_errors) = Settings::parse_candidate(
+            "profile = \"compact\"\n[scrollback]\nbytes = 4194304\n[graphics]\ntexture_bytes = 33554432\n",
+        )
+        .unwrap();
+        assert!(override_errors.0.is_empty(), "{override_errors:?}");
+        assert_eq!(overridden.profile, Profile::Compact);
+        assert_eq!(overridden.scrollback.bytes, 4 * 1024 * 1024);
+        assert_eq!(overridden.graphics.storage_bytes, 16 * 1024 * 1024);
+        assert_eq!(overridden.graphics.texture_bytes, 32 * 1024 * 1024);
+        assert_eq!(
+            Settings::parse_candidate(&overridden.to_toml()).unwrap().0,
+            overridden
+        );
+    }
+
+    #[test]
+    fn unknown_profile_falls_back_to_default_and_reports_complaint() {
+        let (settings, errors) = Settings::parse_candidate("profile = \"ultra\"\n").unwrap();
+        assert_eq!(settings.profile, Profile::Default);
+        assert_eq!(settings.scrollback.bytes, 10 * 1024 * 1024);
+        assert_eq!(settings.graphics.storage_bytes, 64 * 1024 * 1024);
+        assert_eq!(settings.graphics.texture_bytes, 128 * 1024 * 1024);
+        assert!(
+            errors.0.iter().any(|msg| msg.contains("profile")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn apply_low_memory_sets_compact_and_clamps_larger_budgets_without_raising_smaller_ones() {
+        let mut settings = Settings::default();
+        settings.apply_low_memory();
+        assert_eq!(settings.profile, Profile::Compact);
+        assert_eq!(settings.scrollback.bytes, 2 * 1024 * 1024);
+        assert_eq!(settings.graphics.storage_bytes, 16 * 1024 * 1024);
+        assert_eq!(settings.graphics.texture_bytes, 16 * 1024 * 1024);
+
+        let mut smaller = Settings::default();
+        smaller.scrollback.bytes = ScrollbackBytes::new(512 * 1024);
+        smaller.graphics.storage_bytes = StorageBytes::new(4 * 1024 * 1024);
+        smaller.graphics.texture_bytes = TextureBytes::new(8 * 1024 * 1024);
+        smaller.apply_low_memory();
+        assert_eq!(smaller.profile, Profile::Compact);
+        assert_eq!(smaller.scrollback.bytes, 512 * 1024);
+        assert_eq!(smaller.graphics.storage_bytes, 4 * 1024 * 1024);
+        assert_eq!(smaller.graphics.texture_bytes, 8 * 1024 * 1024);
     }
 }
 

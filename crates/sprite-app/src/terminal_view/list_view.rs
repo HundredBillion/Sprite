@@ -22,6 +22,7 @@ use crate::surface::channel::{
 use crate::surface::description::{GuideVisibility, ListBorderSide, ListConfig};
 use crate::surface::list::{ListModel, ListOp, ListRow, RowKind, RowLayout, ScrollAnchor};
 #[cfg(test)]
+#[cfg(feature = "svg-surfaces")]
 use crate::surface::svg_decode::render_svg;
 use crate::surface::svg_decode::{SvgDecodes, SvgState};
 use crate::terminal_view::TerminalView;
@@ -1610,11 +1611,14 @@ fn header_element(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "svg-surfaces")]
     use crate::surface::svg_decode::RefusalKind;
+    #[cfg(feature = "svg-surfaces")]
     use sprite_ui::AppContext as _;
 
     /// Stands in for the list view: a finished decode tells this entity to
     /// draw again.
+    #[cfg(feature = "svg-surfaces")]
     struct Owner;
 
     fn uniform(rows: usize, row_height: f32) -> RowLayout {
@@ -1623,6 +1627,7 @@ mod tests {
 
     /// Asks for `ids` as a frame does, lets every decode finish, then takes
     /// up what they came to, as the next frame does.
+    #[cfg(feature = "svg-surfaces")]
     fn settle(
         cx: &mut sprite_ui::TestAppContext,
         owner: &sprite_ui::Entity<Owner>,
@@ -1638,6 +1643,7 @@ mod tests {
         sync_image_cache(cache, decodes, assets, wanted());
     }
 
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn a_list_icon_is_decoded_off_the_ui_thread_and_its_list_told_when_it_is_ready(
         cx: &mut sprite_ui::TestAppContext,
@@ -1807,6 +1813,7 @@ mod tests {
         let restored = layout_restored(&uniform(1000, 24.0), index, intra, 440.0);
         assert_eq!(scroll_anchor(1000, 24.0, 440.0, -restored), (100, 3.0, 19));
     }
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn visible_list_assets_bound_retained_pixels_and_reset(cx: &mut sprite_ui::TestAppContext) {
         let owner = cx.new(|_| Owner);
@@ -1856,6 +1863,7 @@ mod tests {
         settle(cx, &owner, &mut cache, &decodes, &assets, &["4"]);
         assert_eq!(cache["4"].as_ref().unwrap().pixels().len(), 4 * 1024 * 1024);
     }
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn accepted_duplicate_assets_reuse_cache_and_image_arcs(cx: &mut sprite_ui::TestAppContext) {
         let owner = cx.new(|_| Owner);
@@ -1879,6 +1887,7 @@ mod tests {
         assert!(Arc::ptr_eq(cache["first"].as_ref().unwrap(), &old_image));
         assert_eq!(cache.len(), 2);
     }
+    #[cfg(feature = "svg-surfaces")]
     #[sprite_ui::test]
     fn invalid_visible_svg_is_cached_as_an_empty_slot(cx: &mut sprite_ui::TestAppContext) {
         let owner = cx.new(|_| Owner);
@@ -1900,6 +1909,7 @@ mod tests {
             "an unparsable asset is decoded once"
         );
     }
+    #[cfg(feature = "svg-surfaces")]
     #[test]
     fn svg_cache_keeps_blue_red_and_alpha_channels_in_renderer_order() {
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1'><rect width='1' height='1' fill='#0000ff'/><rect x='1' width='1' height='1' fill='#ff0000' fill-opacity='0.5'/></svg>";

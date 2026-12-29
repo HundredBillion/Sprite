@@ -141,6 +141,30 @@ pub(crate) fn terminal_view(
     })
 }
 
+/// Waits until the pane's screen shows `text`.
+pub(crate) fn wait_for_text(
+    view: &sprite_ui::Entity<crate::terminal_view::TerminalView>,
+    text: &str,
+    cx: &mut sprite_ui::VisualTestContext,
+) {
+    let deadline = std::time::Instant::now() + crate::test_blocking_wait::watchdog();
+    loop {
+        cx.run_until_parked();
+        let shown = view.read_with(cx, |view, _| {
+            view.bundle_for_test()
+                .is_some_and(|bundle| bundle.pane.rows.iter().any(|row| row.text.contains(text)))
+        });
+        if shown {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the pane never showed {text:?}"
+        );
+        crate::test_blocking_wait::pause(std::time::Duration::from_millis(1));
+    }
+}
+
 /// Everything `sprite_app::perf` logs at debug level while `run` runs on this
 /// thread, as the formatted lines the log file would hold.
 pub(crate) fn capture_perf<T>(run: impl FnOnce() -> T) -> (T, String) {

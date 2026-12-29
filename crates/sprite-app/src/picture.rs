@@ -20,6 +20,14 @@ use sprite_ui::{
 
 static DEFAULT_VRAM_BUDGET: OnceLock<VramBudget> = OnceLock::new();
 
+pub(crate) fn init_vram_budget(limit_bytes: usize) {
+    // Only the first startup call sets the process-wide pool ceiling; later
+    // calls (such as `config reload`) cannot shrink an already-created pool.
+    let _initialized = DEFAULT_VRAM_BUDGET
+        .set(VramBudget::new(limit_bytes))
+        .is_ok();
+}
+
 pub(crate) fn default_vram_budget() -> &'static VramBudget {
     DEFAULT_VRAM_BUDGET.get_or_init(|| VramBudget::new(DEFAULT_VRAM_BUDGET_BYTES))
 }
@@ -32,6 +40,10 @@ pub(crate) struct Picture {
 }
 
 impl Picture {
+    #[cfg_attr(
+        not(any(feature = "svg-surfaces", feature = "native-markdown")),
+        allow(dead_code)
+    )]
     pub(crate) fn new(pixels: image::RgbaImage) -> Option<Arc<Self>> {
         let width = pixels.width();
         let height = pixels.height();
@@ -287,6 +299,22 @@ mod tests {
         assert!(
             offenders.is_empty(),
             "{offenders:?} make a RenderImage whose GPU copy nothing releases; use Picture::new"
+        );
+    }
+
+    #[test]
+    fn default_vram_budget_is_512_mib_and_explicit_lock_can_cap_it() {
+        assert_eq!(DEFAULT_VRAM_BUDGET_BYTES, 512 * 1024 * 1024);
+        assert_eq!(
+            default_vram_budget().limit_bytes(),
+            DEFAULT_VRAM_BUDGET_BYTES
+        );
+        let lock = OnceLock::new();
+        assert!(lock.set(VramBudget::new(64 * 1024 * 1024)).is_ok());
+        assert_eq!(
+            lock.get_or_init(|| VramBudget::new(DEFAULT_VRAM_BUDGET_BYTES))
+                .limit_bytes(),
+            64 * 1024 * 1024
         );
     }
 
