@@ -1,4 +1,5 @@
 //! Client socket timeout constants and helpers.
+#![cfg_attr(not(unix), allow(dead_code))]
 
 use std::time::Duration;
 

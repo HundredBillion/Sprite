@@ -1,11 +1,16 @@
 //! `sprite-ctl surface` and `sprite-ctl token`: the Surface Channel client.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::io::{self, BufRead, BufReader};
+use std::io::{Read, Write};
+#[cfg(unix)]
 use std::net::Shutdown;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -17,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{SurfaceOpenArgs, TokenRegisterArgs};
 use crate::panes::PANE_VARIABLE;
+#[cfg(unix)]
 use crate::timeouts::bound_client;
 
 pub const SOCKET_VARIABLE: &str = "SPRITE_SURFACE_SOCKET";
@@ -147,6 +153,7 @@ fn open_exchange(socket: &str, errors: &mut dyn Write) -> Result<UnixStream, Exi
     Ok(stream)
 }
 
+#[cfg(unix)]
 fn first_line(reader: &mut impl BufRead, errors: &mut dyn Write) -> Result<Value, Exit> {
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
@@ -210,6 +217,21 @@ impl<Fd: AsFd> Read for CancellableInput<Fd> {
             }
         }
     }
+}
+
+#[cfg(not(unix))]
+pub fn run_surface_open(
+    _args: &SurfaceOpenArgs,
+    _input: impl Read,
+    _out: impl Write + Send + 'static,
+    errors: &mut dyn Write,
+) -> Exit {
+    writeln!(
+        errors,
+        "sprite-ctl: surface channel is only available on Unix; use `sprite` on Windows"
+    )
+    .ok();
+    Exit::Unreachable
 }
 
 #[cfg(unix)]
@@ -387,6 +409,20 @@ pub fn build_token_message(args: &TokenRegisterArgs) -> Value {
     })
 }
 
+#[cfg(not(unix))]
+pub fn run_surface_focus(
+    _target: Option<u64>,
+    _out: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> Exit {
+    writeln!(
+        errors,
+        "sprite-ctl: surface channel is only available on Unix; use `sprite` on Windows"
+    )
+    .ok();
+    Exit::Unreachable
+}
+
 #[cfg(unix)]
 pub fn run_surface_focus(target: Option<u64>, out: &mut dyn Write, errors: &mut dyn Write) -> Exit {
     let credentials = match credentials(errors) {
@@ -395,6 +431,20 @@ pub fn run_surface_focus(target: Option<u64>, out: &mut dyn Write, errors: &mut 
     };
     let message = build_focus_message(&credentials.pane, target);
     one_exchange(&credentials, &message, "focused", out, errors)
+}
+
+#[cfg(not(unix))]
+pub fn run_token_register(
+    _args: &TokenRegisterArgs,
+    _out: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> Exit {
+    writeln!(
+        errors,
+        "sprite-ctl: surface channel is only available on Unix; use `sprite` on Windows"
+    )
+    .ok();
+    Exit::Unreachable
 }
 
 #[cfg(unix)]

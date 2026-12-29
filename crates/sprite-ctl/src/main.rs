@@ -1,8 +1,5 @@
 //! Standalone `sprite-ctl` command-line client for Sprite.
 
-#[cfg(not(unix))]
-compile_error!("sprite-ctl requires Unix");
-
 mod cli;
 mod local_socket;
 mod panes;

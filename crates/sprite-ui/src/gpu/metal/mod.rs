@@ -3096,6 +3096,8 @@ impl MetalGpu {
             None
         };
 
+        let allow_persistent_aux =
+            !matches!(g.cells, QueuedGridCells::Transient(_)) && grid_valid && cell_count > 0;
         let cell_buf_opt =
             if uni_buf_opt.is_some() && grid_valid && cell_count > 0 && !g.row_slots.is_empty() {
                 let cell_buf = match &g.cells {
@@ -3136,12 +3138,15 @@ impl MetalGpu {
                         .map(|rec| (rec.buffer.clone(), 0_usize)),
                 };
                 if let Some((cb, co)) = cell_buf {
-                    let persistent_slots = self
-                        .grid_buffers
-                        .get(&g.grid_id)
-                        .and_then(|rec| rec.row_slots_buf.as_ref())
-                        .filter(|aux| aux.len == g.row_slots.len())
-                        .map(|aux| (aux.buffer.clone(), 0_usize));
+                    let persistent_slots = if allow_persistent_aux {
+                        self.grid_buffers
+                            .get(&g.grid_id)
+                            .and_then(|rec| rec.row_slots_buf.as_ref())
+                            .filter(|aux| aux.len == g.row_slots.len())
+                            .map(|aux| (aux.buffer.clone(), 0_usize))
+                    } else {
+                        None
+                    };
                     let (sb, so) = match persistent_slots {
                         Some(pair) => pair,
                         None => {
@@ -3225,12 +3230,15 @@ impl MetalGpu {
                 self.last_frame_draw_calls = self.last_frame_draw_calls.saturating_add(1);
 
                 if !g.overflow_glyphs.is_empty() {
-                    let persistent_ov = self
-                        .grid_buffers
-                        .get(&g.grid_id)
-                        .and_then(|rec| rec.overflow_buf.as_ref())
-                        .filter(|aux| aux.len == g.overflow_glyphs.len())
-                        .map(|aux| (aux.buffer.clone(), 0_usize));
+                    let persistent_ov = if allow_persistent_aux {
+                        self.grid_buffers
+                            .get(&g.grid_id)
+                            .and_then(|rec| rec.overflow_buf.as_ref())
+                            .filter(|aux| aux.len == g.overflow_glyphs.len())
+                            .map(|aux| (aux.buffer.clone(), 0_usize))
+                    } else {
+                        None
+                    };
                     let (ov_buf, ov_off) = match persistent_ov {
                         Some(pair) => pair,
                         None => {
@@ -3267,7 +3275,8 @@ impl MetalGpu {
             }
 
             if !valid_decorations.is_empty() {
-                let persistent_deco = if matches!(valid_decorations, std::borrow::Cow::Borrowed(_))
+                let persistent_deco = if allow_persistent_aux
+                    && matches!(valid_decorations, std::borrow::Cow::Borrowed(_))
                 {
                     self.grid_buffers
                         .get(&g.grid_id)

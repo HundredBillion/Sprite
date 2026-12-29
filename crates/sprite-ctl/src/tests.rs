@@ -1,6 +1,9 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,11 +14,11 @@ use crate::cli::{
     ConfigPrintArgs, Invocation, Rgb, SurfaceOpenArgs, SurfacePosition, SurfaceSide,
     TokenRegisterArgs, parse_arguments, parse_hex,
 };
+#[cfg(unix)]
 use crate::local_socket::{SocketKey, next_line};
-use crate::panes::{
-    Operation, PROTOCOL, Request, Side, ask, exchange, failure, response, run_config_print,
-    socket_path, window_of,
-};
+use crate::panes::{Operation, Side, run_config_print, socket_path, window_of};
+#[cfg(unix)]
+use crate::panes::{PROTOCOL, Request, ask, exchange, failure, response};
 use crate::surface::{
     VERSION, build_focus_message, build_open_message, build_token_message, versioned,
 };
@@ -317,6 +320,7 @@ fn socket_paths_and_window_ids_match_protocol() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn panes_unix_socket_round_trip_matches_wire_protocol() -> TestResult {
     let scratch = ScratchDir::new("panes")?;
@@ -359,6 +363,7 @@ fn panes_unix_socket_round_trip_matches_wire_protocol() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn panes_exchange_handles_mismatched_id_and_oversized_request() -> TestResult {
     let scratch = ScratchDir::new("mismatch")?;
@@ -432,6 +437,7 @@ fn surface_wire_messages_frame_open_focus_and_token() {
     assert_eq!(versioned(json!({"type": "close"}))["version"], VERSION);
 }
 
+#[cfg(unix)]
 #[test]
 fn next_line_reads_stream_lines_and_eof_via_poll() -> TestResult {
     let (ours, mut peer) = UnixStream::pair()?;
@@ -498,6 +504,7 @@ fn config_print_explicit_file_succeeds_or_exits_four_on_missing() -> TestResult 
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn socket_key_generates_64_lowercase_hex_chars() -> TestResult {
     let key = SocketKey::generate()?.to_hex();

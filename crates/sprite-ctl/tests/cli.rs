@@ -1,4 +1,5 @@
 //! End-to-end CLI tests for the standalone `sprite-ctl` binary.
+#![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;

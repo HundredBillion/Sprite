@@ -18,6 +18,7 @@ use nix::errno::Errno;
 #[cfg(unix)]
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
+#[cfg(unix)]
 const KEY_BYTES: usize = 32;
 
 /// How often a reader waiting for a quiet peer looks again.
@@ -25,13 +26,14 @@ const KEY_BYTES: usize = 32;
 pub const READ_RECHECK: Duration = Duration::from_secs(1);
 
 /// A random per-request identifier, wiped when dropped.
+#[cfg(unix)]
 pub struct SocketKey {
     bytes: [u8; KEY_BYTES],
 }
 
+#[cfg(unix)]
 impl SocketKey {
     /// Generates a random key from `/dev/urandom`.
-    #[cfg(unix)]
     pub fn generate() -> std::io::Result<Self> {
         let mut bytes = [0_u8; KEY_BYTES];
         let mut source = File::open("/dev/urandom")?;
@@ -50,6 +52,7 @@ impl SocketKey {
     }
 }
 
+#[cfg(unix)]
 impl Drop for SocketKey {
     fn drop(&mut self) {
         self.bytes.fill(0);
@@ -57,8 +60,18 @@ impl Drop for SocketKey {
     }
 }
 
+#[cfg(unix)]
 fn nibble(value: u8) -> char {
     char::from_digit(u32::from(value), 16).unwrap_or('0')
+}
+
+/// Local socket transport is Unix-only in `sprite-ctl`.
+#[cfg(not(unix))]
+pub fn runtime_directory() -> std::io::Result<std::path::PathBuf> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "local socket transport is only available on Unix; use `sprite` on Windows",
+    ))
 }
 
 /// The per-user runtime directory window sockets live in.

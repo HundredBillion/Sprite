@@ -423,6 +423,7 @@ pub struct Window {
 
 impl Window {
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn new(
         handle: AnyWindowHandle,
         platform_window: Box<dyn PlatformWindow>,

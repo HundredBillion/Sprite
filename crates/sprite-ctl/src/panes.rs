@@ -1,18 +1,25 @@
 //! `sprite-ctl panes …` and `sprite-ctl config …`: the Pane Control client.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{BufReader, Read, Write};
+use std::io::Write;
+#[cfg(unix)]
+use std::io::{BufReader, Read};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cli::{ConfigPrintArgs, UsageError};
-use crate::local_socket::{SocketKey, next_line, runtime_directory};
+use crate::local_socket::runtime_directory;
+#[cfg(unix)]
+use crate::local_socket::{SocketKey, next_line};
+#[cfg(unix)]
 use crate::timeouts::CLIENT_TIMEOUT;
 
 pub const PROTOCOL: &str = "sprite-pane-control/2";
@@ -386,6 +393,21 @@ fn execute(args: &Args) -> Result<Value, String> {
     ask(&directory, &window, args.operation.clone()).map_err(|error| error.to_string())
 }
 
+#[cfg(not(unix))]
+fn run_watch(
+    _window: Option<&str>,
+    _panes: Option<&[String]>,
+    _out: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> u8 {
+    writeln!(
+        errors,
+        "sprite-ctl: local socket transport is only available on Unix; use `sprite` on Windows"
+    )
+    .ok();
+    4
+}
+
 #[cfg(unix)]
 fn run_watch(
     window: Option<&str>,
@@ -476,6 +498,11 @@ fn window_of_address(address: &str) -> Result<&str, String> {
         .ok_or_else(|| format!("{address} is not a pane address"))
 }
 
+#[cfg(not(unix))]
+fn choose_window(_directory: &Path, _asked: Option<&str>) -> Result<String, String> {
+    Err("local socket transport is only available on Unix; use `sprite` on Windows".into())
+}
+
 #[cfg(unix)]
 fn choose_window(directory: &Path, asked: Option<&str>) -> Result<String, String> {
     if let Some(window) = asked {
@@ -545,6 +572,17 @@ fn named(error: ExchangeError, window: &str) -> ExchangeError {
         | ExchangeError::Invalid(_)
         | ExchangeError::OutcomeUnknown(_)) => other,
     }
+}
+
+#[cfg(not(unix))]
+pub fn ask(
+    _directory: &Path,
+    _window: &str,
+    _operation: Operation,
+) -> Result<Value, ExchangeError> {
+    Err(ExchangeError::NotSent(
+        "local socket transport is only available on Unix; use `sprite` on Windows".into(),
+    ))
 }
 
 #[cfg(unix)]
@@ -708,6 +746,11 @@ pub fn run_config_print(args: &ConfigPrintArgs, out: &mut dyn Write, errors: &mu
     0
 }
 
+#[cfg(not(unix))]
+fn no_window_running() -> bool {
+    true
+}
+
 #[cfg(unix)]
 fn no_window_running() -> bool {
     std::env::var(PANE_VARIABLE).is_err()
@@ -722,8 +765,24 @@ fn configuration_path() -> Option<PathBuf> {
     if let Some(base) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(base).join("sprite/config.toml"));
     }
-    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
-    Some(PathBuf::from(home).join(".config/sprite/config.toml"))
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(base) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+            return Some(PathBuf::from(base).join("sprite").join("config.toml"));
+        }
+        let home = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())?;
+        return Some(
+            PathBuf::from(home)
+                .join(".config")
+                .join("sprite")
+                .join("config.toml"),
+        );
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+        Some(PathBuf::from(home).join(".config/sprite/config.toml"))
+    }
 }
 
 fn print_discovered(out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
