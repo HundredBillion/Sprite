@@ -447,8 +447,17 @@ fn image_workspace(
         let emit = "\\033_Ga=T,U=1,f=32,s=1,v=1,i=1,c=2,r=1,q=2;/////w==\\033\\\\\\033[38;2;0;0;1m\\364\\216\\273\\256\\314\\205\\314\\205\\364\\216\\273\\256\\314\\205\\314\\215\\033[39m";
         crate::test_event_pressure::child_command(&["--emit", emit, "--sleep", "30"])
     };
+    // The console host built into Windows drops the image, so the test puts
+    // it in the terminal itself once the child has answered a line.
     #[cfg(windows)]
-    let command = crate::test_event_pressure::child_command(&["--sleep", "30"]);
+    let command = crate::test_event_pressure::child_command(&[
+        "--noecho",
+        "--wait-line",
+        "--emit",
+        "READY",
+        "--sleep",
+        "30",
+    ]);
     cx.add_window_view(|window, cx| {
         let settings = crate::config::Settings::default();
         super::Workspace::new(Some(command), settings, None, window, cx)
@@ -489,27 +498,22 @@ fn placeholder_tiles_land_on_this_frames_cells_after_a_scale_change(
     });
     let unfocused = panes.into_iter().find(|pane| *pane != focused).unwrap();
     let view = terminal_view(&workspace, unfocused, cx);
-    let executor = cx.executor();
-    executor.allow_parking();
+    // The console host erases every row when it starts and when it is resized,
+    // which would take the placeholders with it. The child's answer to a line
+    // sent after both comes behind them.
     #[cfg(windows)]
     {
-        // Wait for ConPTY to settle after `simulate_resize(1000, 700)` before
-        // injecting VT output so ConPTY's delayed initial/resize screen clear
-        // cannot arrive later and erase the injected placeholder row.
-        executor.block_test(crate::test_blocking_wait::condition(
-            &view,
-            cx,
-            |view, _| {
-                view.bundle_for_test()
-                    .is_some_and(|bundle| bundle.render.rows.len() >= 40)
-            },
-        ));
-        view.update(cx, |view, _| {
-            view.inject_test_vt_output(
-                b"\x1b_Ga=T,U=1,f=32,s=1,v=1,i=1,c=2,r=1,q=2;/////w==\x1b\\\x1b[38;2;0;0;1m\xf4\x8e\xbb\xae\xcc\x85\xcc\x85\xf4\x8e\xbb\xae\xcc\x85\xcc\x8d\x1b[39m",
-            );
-        });
+        view.update(cx, |view, _| view.send_line_for_test());
+        wait_for_text(&view, "READY", cx);
     }
+    #[cfg(windows)]
+    view.update(cx, |view, _| {
+        view.inject_test_vt_output(
+            b"\x1b[2J\x1b[H\x1b_Ga=T,U=1,f=32,s=1,v=1,i=1,c=2,r=1,q=2;/////w==\x1b\\\x1b[38;2;0;0;1m\xf4\x8e\xbb\xae\xcc\x85\xcc\x85\xf4\x8e\xbb\xae\xcc\x85\xcc\x8d\x1b[39m",
+        );
+    });
+    let executor = cx.executor();
+    executor.allow_parking();
     executor.block_test(crate::test_blocking_wait::condition(
         &view,
         cx,

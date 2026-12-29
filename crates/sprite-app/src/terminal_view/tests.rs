@@ -25,17 +25,26 @@ fn wait_for_bundle(
 
 /// Waits for the view itself to reach a state. The worker's answers
 /// land through the event task, not as a snapshot, so `wait_for_bundle` cannot
-/// see them.
+/// see them. Polled rather than waited for by condition: an answer that
+/// changes nothing on screen does not notify, and a condition would only look
+/// again at its deadline.
 fn wait_for_view(
     view: &sprite_ui::Entity<TerminalView>,
     cx: &mut sprite_ui::VisualTestContext,
     predicate: impl Fn(&TerminalView) -> bool,
 ) {
-    let executor = cx.executor();
-    executor.allow_parking();
-    executor.block_test(crate::test_blocking_wait::condition(view, cx, |view, _| {
-        predicate(view)
-    }));
+    let deadline = std::time::Instant::now() + crate::test_blocking_wait::watchdog();
+    loop {
+        cx.run_until_parked();
+        if view.read_with(cx, |view, _| predicate(view)) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the view did not reach the state in time"
+        );
+        crate::test_blocking_wait::pause(std::time::Duration::from_millis(1));
+    }
 }
 
 fn redraw(cx: &mut sprite_ui::VisualTestContext) {
@@ -1228,11 +1237,7 @@ fn buttonless_reporting_preserves_hyperlink_hover_and_owns_plain_clicks(
             sprite_ui::MouseButton::Left,
             sprite_ui::Modifiers::default(),
         );
-        executor.block_test(crate::test_blocking_wait::condition(
-            &view,
-            cx,
-            |view, _| view.pending_link_click.is_none(),
-        ));
+        wait_for_view(&view, cx, |view| view.pending_link_click.is_none());
         assert!(
             cx.opened_url().is_none(),
             "the program owns ordinary reported clicks"
@@ -1327,12 +1332,13 @@ fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut sprite_ui:
         wait_for_bundle(&view, cx, |bundle| {
             sized.is_none_or(|size| bundle.render.size == size)
         });
-        let (on_link, plain, beside) = view.read_with(cx, |view, _| {
+        let (on_link, along_link, plain, beside) = view.read_with(cx, |view, _| {
             let origin = view.content_origin.unwrap_or(view.origin);
             let width = view.metrics.width();
             let height = view.metrics.height();
             (
                 sprite_ui::point(origin.x + width * 0.5, origin.y + height * 0.5),
+                sprite_ui::point(origin.x + width * 1.5, origin.y + height * 0.5),
                 sprite_ui::point(origin.x + width * 30.5, origin.y + height * 10.5),
                 sprite_ui::point(origin.x + width * 31.5, origin.y + height * 10.5),
             )
@@ -1349,7 +1355,9 @@ fn hover_link_requests_and_repaints_follow_only_real_changes(cx: &mut sprite_ui:
         let generation = view.read_with(cx, |view, _| view.bundle.as_ref().unwrap().generation);
 
         // Output on other rows: the snapshots arrive, the link under the
-        // pointer is not asked about again, and it stays drawn.
+        // pointer is not asked about again, and it stays drawn. The pointer
+        // has moved along the link since its first cell was asked about.
+        cx.simulate_mouse_move(along_link, None, sprite_ui::Modifiers::default());
         view.update(cx, |view, _| {
             view.send(TerminalCommand::Input(b"GO\n".to_vec()))
         });
