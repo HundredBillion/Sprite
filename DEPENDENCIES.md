@@ -450,6 +450,36 @@ These are not runtime Rust dependencies.
   `zig build --fetch` does not, and the Cargo build script then attempts a
   network fetch during an otherwise offline `cargo check`.
 
+### Microsoft ConPTY `1.25.261109001` (Windows installs only)
+
+**Capability.** The pseudoconsole host (`conpty.dll`, `OpenConsole.exe`) that
+`portable-pty` loads from beside `sprite.exe` in preference to the one built
+into Windows.
+
+**Why the built-in one is insufficient.** It is slow to deliver typed text to an
+idle terminal, and it drops Kitty graphics. `sprite-term-bench` on Windows
+Server 2025 (10.0.26100), two runs of 40 samples each:
+
+| `input_to_snapshot_idle` | Built in | This package |
+|---|---:|---:|
+| median | 22.3 and 23.4 ms | 17.3 and 15.3 ms |
+| p95 | 32.4 and 34.5 ms | 19.8 and 16.3 ms |
+
+The reports are in `docs/performance/windows-conpty`. What remains is mostly
+OpenConsole's own pacing.
+
+**License and source.** MIT, Microsoft Corporation, built from
+<https://github.com/microsoft/terminal>. The prebuilt, Microsoft-signed files
+come from the `Microsoft.Windows.Console.ConPTY` package on nuget.org and are
+not committed here.
+
+**Pin and updates.** `packaging/windows/fetch-conpty.ps1` pins the version and
+the package's SHA-256,
+`3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09`, and checks
+both signatures. To update, compare the new package with the hash nuget.org
+publishes, change both values, run `packaging/windows/test-conpty.ps1`, and
+measure again. Sprite still runs without the files.
+
 ## Duplicate versions
 
 `cargo tree --locked --offline --duplicates` prints the current duplicated

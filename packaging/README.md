@@ -18,6 +18,8 @@ from the pinned Ghostty checkout before installation.
 | `macos/update.sh` | Build, generate terminfo, bundle, install to `/Applications`, link the command. |
 | `windows/sprite.rc`, `windows/sprite.ico`, `windows/make-icon.sh` | Embed the application icon into `sprite.exe` (`gpui` owns `RT_MANIFEST`). |
 | `windows/sprite-shim.rs` | `std`-only console shim (`sprite.com`) forwarding CLI calls to `sprite.exe`. |
+| `windows/fetch-conpty.ps1` | Download, verify and extract Microsoft's ConPTY (`conpty.dll`, `OpenConsole.exe`). |
+| `windows/test-conpty.ps1` | Check that a binary uses the ConPTY beside it, and works without it. |
 | `windows/update.ps1` | Build release binary and `sprite.com`, install to `%LOCALAPPDATA%\Programs\Sprite`, update user `Path` and Start Menu. |
 
 ## What ends up where
@@ -108,11 +110,20 @@ writes a Start Menu shortcut:
 ~~~
 %LOCALAPPDATA%\Programs\Sprite\sprite.exe
 %LOCALAPPDATA%\Programs\Sprite\sprite.com
+%LOCALAPPDATA%\Programs\Sprite\conpty.dll
+%LOCALAPPDATA%\Programs\Sprite\OpenConsole.exe
 %LOCALAPPDATA%\Programs\Sprite\LICENSE-MIT
 %LOCALAPPDATA%\Programs\Sprite\LICENSE-APACHE
 %LOCALAPPDATA%\Programs\Sprite\THIRD-PARTY-NOTICES.md
 %APPDATA%\Microsoft\Windows\Start Menu\Programs\Sprite.lnk
 ~~~
+
+`conpty.dll` and `OpenConsole.exe` are Microsoft's current ConPTY, which
+`portable-pty` prefers over the one built into Windows when it is beside the
+executable. It shows typed text sooner and passes Kitty graphics through, which
+the built-in one drops. `fetch-conpty.ps1` pins the NuGet package by version and
+SHA-256, checks both files' signatures, and caches the package in
+`target\conpty`. If the two files are missing, Sprite uses the built-in one.
 
 Release builds of `sprite.exe` use `windows_subsystem = "windows"`, so Start
 Menu and Explorer launches do not flash a console window. Because Windows

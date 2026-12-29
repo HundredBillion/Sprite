@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "sample_count": 40,
+  "metrics": {
+    "spawn_to_ready": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 7.227200,
+      "p95": 63.391300,
+      "max": 183.228200,
+      "budget": 69.730430
+    },
+    "input_to_snapshot_idle": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 17.274500,
+      "p95": 19.757000,
+      "max": 21.496200,
+      "budget": 21.732700
+    },
+    "input_to_snapshot_under_load": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 0.791600,
+      "p95": 1.093700,
+      "max": 2.537200,
+      "budget": 1.203070
+    },
+    "output_10mib_to_final_snapshot": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 27.569100,
+      "p95": 2038.695700,
+      "max": 2042.872600,
+      "budget": 2242.565270
+    },
+    "capture_100x100_grid": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 0.085100,
+      "p95": 0.158400,
+      "max": 0.280900,
+      "budget": 0.174240
+    },
+    "capture_with_full_scrollback": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 0.506400,
+      "p95": 0.764700,
+      "max": 1.078500,
+      "budget": 0.841170
+    },
+    "scroll_round_trip": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 0.378000,
+      "p95": 0.545600,
+      "max": 0.760800,
+      "budget": 0.600160
+    },
+    "select_full_screen": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 0.235100,
+      "p95": 0.306200,
+      "max": 0.704000,
+      "budget": 0.336820
+    },
+    "allocations_per_capture": {
+      "unit": "Rust allocations",
+      "samples": 40,
+      "median": 4.000000,
+      "p95": 4.000000,
+      "max": 4.000000,
+      "budget": 4.400000
+    },
+    "rust_bytes_per_capture": {
+      "unit": "requested Rust bytes",
+      "samples": 40,
+      "median": 3456.000000,
+      "p95": 3456.000000,
+      "max": 3456.000000,
+      "budget": 3801.600000
+    },
+    "isolated_projector_capture": {
+      "unit": "ms",
+      "samples": 40,
+      "median": 0.007400,
+      "p95": 0.009000,
+      "max": 0.012600,
+      "budget": 0.009900
+    }
+  }
+}
