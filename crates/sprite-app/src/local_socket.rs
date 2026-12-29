@@ -410,6 +410,7 @@ mod windows_ipc {
         pub(crate) fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
             let pipe_name = resolve_pipe_target(path.as_ref())?;
             let wide = wide_null(OsStr::new(&pipe_name));
+            let deadline = Instant::now() + Duration::from_millis(u64::from(CONNECT_WAIT_MS));
             loop {
                 // SAFETY: `wide` is NUL-terminated UTF-16 naming a Win32 Named Pipe.
                 match unsafe {
@@ -431,13 +432,22 @@ mod windows_ipc {
                     Err(_) => {
                         let error = io::Error::last_os_error();
                         if error.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) {
-                            // SAFETY: waits briefly for a free pipe instance.
-                            if unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), CONNECT_WAIT_MS) }
-                                .as_bool()
+                            let Some(remaining) = deadline.checked_duration_since(Instant::now())
+                            else {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "named pipe busy",
+                                ));
+                            };
+                            let slice_ms = remaining.as_millis().clamp(1, 50) as u32;
+                            // SAFETY: waits briefly for a free pipe instance; short slices ensure
+                            // we also re-probe via `CreateFileW` if the server pre-created a fresh
+                            // instance with `CreateNamedPipeW` before calling `ConnectNamedPipe`.
+                            if !unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), slice_ms) }.as_bool()
                             {
-                                continue;
+                                std::thread::sleep(Duration::from_millis(1));
                             }
-                            return Err(io::Error::new(io::ErrorKind::TimedOut, "named pipe busy"));
+                            continue;
                         }
                         if error.kind() == io::ErrorKind::NotFound {
                             return Err(io::Error::new(io::ErrorKind::ConnectionRefused, error));
