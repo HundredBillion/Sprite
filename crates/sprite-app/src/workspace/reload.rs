@@ -661,6 +661,14 @@ mod tests {
 
     #[sprite_ui::test]
     fn low_memory_survives_config_reload(cx: &mut sprite_ui::TestAppContext) {
+        struct SkipFontsGuard;
+        impl Drop for SkipFontsGuard {
+            fn drop(&mut self) {
+                crate::surface::svg_decode::set_skip_system_fonts(false);
+            }
+        }
+        let _skip_fonts_guard = SkipFontsGuard;
+
         let (workspace, cx) = test_workspace(cx);
         let path = std::env::temp_dir().join(format!(
             "sprite-low-memory-reload-{}.toml",

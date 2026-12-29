@@ -657,6 +657,10 @@ impl RetainedGrid {
 
     /// Updates logical `row` with `token` and `row_cells`, marking that row dirty.
     ///
+    /// Preserves `overflow_by_slot` for the row's physical slot so callers that push overflow
+    /// clusters before committing cell instances keep them; callers rewriting a row should call
+    /// [`Self::clear_overflow_row`] first.
+    ///
     /// Out-of-bounds `row` values or zero-sized grids are safely ignored without setting dirty bits.
     pub fn set_row(&mut self, row: usize, token: u64, row_cells: &[GridCellInstance]) {
         if row >= self.rows || self.cols == 0 {

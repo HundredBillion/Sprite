@@ -444,8 +444,11 @@ mod windows_ipc {
                             // we also re-probe via `CreateFileW` if the server pre-created a fresh
                             // instance with `CreateNamedPipeW` before calling `ConnectNamedPipe`.
                             if !unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), slice_ms) }.as_bool()
+                                && let Ok(idle) = create_event(true)
                             {
-                                std::thread::sleep(Duration::from_millis(1));
+                                // SAFETY: `idle` is a private manual-reset event that stays unsignaled.
+                                let _waited =
+                                    unsafe { WaitForSingleObject(HANDLE(idle.as_raw_handle()), 1) };
                             }
                             continue;
                         }
