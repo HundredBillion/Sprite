@@ -483,6 +483,37 @@ fn a_grid_draws_images_backgrounds_glyphs_and_lines_in_order() {
 }
 
 #[test]
+fn glyphs_stay_sharp_in_cells_that_start_between_pixels() {
+    let mut canvas = Canvas::new();
+    tile(&mut canvas.0, MONO, 0, 0, &[255]);
+    let blank = tile(&mut canvas.0, MONO, 0, 8, &[0]);
+    tile(&mut canvas.0, MONO, 0, 16, &[255]);
+    let blank = GridCellInstance {
+        glyph_rect: [blank.bounds.origin.x.0 as u16, 0, 8, 8],
+        ..cell(NONE)
+    };
+    let pixels = canvas.draw(|gpu| {
+        gpu.draw_retained_grid_surface(
+            everywhere(),
+            everywhere(),
+            size(ScaledPixels(8.4), ScaledPixels(8.4)),
+            &[0],
+            &[blank; 5],
+            &[],
+            &[],
+            &[],
+        );
+    });
+    for x in 0..42 {
+        assert_eq!(
+            pixels.at(x, 4),
+            NONE,
+            "a neighbor in the atlas shows at {x}"
+        );
+    }
+}
+
+#[test]
 fn grid_lines_have_the_shape_of_their_kind() {
     let line = |kind: u32| GridDecorationInstance {
         bounds: [0.0, kind as f32 * 8.0, 64.0, 8.0],

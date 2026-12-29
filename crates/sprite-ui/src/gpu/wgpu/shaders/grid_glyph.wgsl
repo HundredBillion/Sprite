@@ -32,7 +32,9 @@ fn place(
     let origin = cell_origin(row, col);
     let unit = unit_corner(corner);
     let columns = max((flags >> 8u) & 3u, 1u);
-    out.position = to_clip_space(origin + unpack_i16(glyph_offset) + unit * size);
+    // Between pixels, a glyph would be blurred and show its neighbors in the atlas.
+    let start = floor(origin + 0.5) + unpack_i16(glyph_offset);
+    out.position = to_clip_space(start + unit * size);
     out.color = unpack4x8unorm(foreground);
     out.span = vec2<f32>(origin.x, origin.x + f32(columns) * grid.cell.x);
     out.flags = flags;
