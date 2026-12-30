@@ -67,14 +67,14 @@ PRD: [Run Sprite on Linux with `sprite-ui`](../PRDs/12-29-2026-linux-desktop-bac
 
 A terminal column is 8.4 pixels wide at scale 1, so most letters start between two pixels. They are blurred, and thin slivers of other letters show beside them, because letters touch in the atlas. Only a real window showed this. Interface text is already rounded.
 
-- [ ] **Step 1: Prepare the worktree**
+- [x] **Step 1: Prepare the worktree**
 
 ```sh
 cd /home/hundredbillion/Projects/Sprite/.worktrees/linux-window
 git submodule update --init
 ```
 
-- [ ] **Step 2: Write the failing test**
+- [x] **Step 2: Write the failing test**
 
 ```diff
 diff --git a/crates/sprite-ui/src/gpu/wgpu/tests.rs b/crates/sprite-ui/src/gpu/wgpu/tests.rs
@@ -121,13 +121,13 @@ index c0265cf..ff29c13 100644
      let line = |kind: u32| GridDecorationInstance {
 ```
 
-- [ ] **Step 3: Run it and see it fail**
+- [x] **Step 3: Run it and see it fail**
 
 Run: `cargo test -p sprite-ui --lib gpu::wgpu::tests::glyphs_stay_sharp`
 
 Expected: FAIL, `a neighbor in the atlas shows at 8`.
 
-- [ ] **Step 4: Round the start of each letter**
+- [x] **Step 4: Round the start of each letter**
 
 ```diff
 diff --git a/crates/sprite-ui/src/gpu/wgpu/shaders/grid_glyph.wgsl b/crates/sprite-ui/src/gpu/wgpu/shaders/grid_glyph.wgsl
@@ -147,13 +147,13 @@ index 4217ee5..46ae6bd 100644
      out.flags = flags;
 ```
 
-- [ ] **Step 5: Run the renderer tests**
+- [x] **Step 5: Run the renderer tests**
 
 Run: `cargo test -p sprite-ui --lib gpu::wgpu`
 
 Expected: 22 passed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```sh
 git add crates/sprite-ui
@@ -174,7 +174,7 @@ git commit -m "fix(sprite-ui): draw terminal glyphs on whole pixels on Linux (#1
   - `WgpuGpu::new_for_window(window, viewport, scale_factor, atlas_page_size: Option<u32>, vram_budget_bytes: Option<usize>)`
   - `Keyboard::finish(&mut self) -> Option<KeyOutput>`
 
-- [ ] **Step 1: Make the changes and add the tests**
+- [x] **Step 1: Make the changes and add the tests**
 
 ```diff
 diff --git a/crates/sprite-ui/src/app.rs b/crates/sprite-ui/src/app.rs
@@ -509,7 +509,7 @@ index e43c9d2..b9a8b0d 100644
                  .scene
 ```
 
-- [ ] **Step 2: Test and lint**
+- [x] **Step 2: Test and lint**
 
 ```sh
 cargo test -p sprite-ui --lib -- surface_pixels finishing gpu::wgpu
@@ -518,7 +518,7 @@ CARGO_TARGET_DIR=target/lint cargo clippy -p sprite-ui --all-targets -- -D warni
 
 Expected: the tests pass and there are no warnings.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```sh
 git add crates/sprite-ui
@@ -537,7 +537,7 @@ git commit -m "feat(sprite-ui): prepare window parameters for Linux (#192)"
 
 The tests run a real `Application` against a compositor on another thread. Their windows have no GPU, so they need neither a display nor a driver.
 
-- [ ] **Step 1: Add the dependencies and the module**
+- [x] **Step 1: Add the dependencies and the module**
 
 ```diff
 diff --git a/Cargo.toml b/Cargo.toml
@@ -594,7 +594,7 @@ index 2f361b6..c395081 100644
 
 The first build without `--locked` adds 13 packages to `Cargo.lock`. It must change nothing else there.
 
-- [ ] **Step 2: Write the compositor for the tests**
+- [x] **Step 2: Write the compositor for the tests**
 
 Create `crates/sprite-ui/src/platform/linux/wayland/tests/compositor.rs`:
 
@@ -1040,7 +1040,7 @@ fn keymap() -> (std::fs::File, u32) {
 }
 ```
 
-- [ ] **Step 3: Write the tests**
+- [x] **Step 3: Write the tests**
 
 Create `crates/sprite-ui/src/platform/linux/wayland/tests.rs`:
 
@@ -1368,13 +1368,13 @@ fn copying_works_within_sprite() {
 }
 ```
 
-- [ ] **Step 4: Run them and see them fail**
+- [x] **Step 4: Run them and see them fail**
 
 Run: `cargo test -p sprite-ui --lib wayland`
 
 Expected: FAIL to compile, no `wayland` module.
 
-- [ ] **Step 5: Let the loop run only the waiting tasks**
+- [x] **Step 5: Let the loop run only the waiting tasks**
 
 ```diff
 diff --git a/crates/sprite-ui/src/executor.rs b/crates/sprite-ui/src/executor.rs
@@ -1401,7 +1401,7 @@ index 80b833c..2bbf604 100644
          struct ResignalOnUnwind<'a> {
 ```
 
-- [ ] **Step 6: Write the platform and its event loop**
+- [x] **Step 6: Write the platform and its event loop**
 
 Create `crates/sprite-ui/src/platform/linux/wayland/mod.rs`:
 
@@ -1646,7 +1646,7 @@ impl Platform for WaylandPlatform {
 }
 ```
 
-- [ ] **Step 7: Write the connection**
+- [x] **Step 7: Write the connection**
 
 Create `crates/sprite-ui/src/platform/linux/wayland/client.rs`:
 
@@ -2694,7 +2694,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 8: Write the window**
+- [x] **Step 8: Write the window**
 
 Create `crates/sprite-ui/src/platform/linux/wayland/window.rs`:
 
@@ -3405,7 +3405,7 @@ impl PlatformWindow for WaylandWindow {
 }
 ```
 
-- [ ] **Step 9: Test and lint**
+- [x] **Step 9: Test and lint**
 
 ```sh
 cargo test -p sprite-ui --lib linux::
@@ -3414,7 +3414,7 @@ CARGO_TARGET_DIR=target/lint cargo clippy -p sprite-ui --all-targets -- -D warni
 
 Expected: 39 passed, no warnings.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```sh
 git add Cargo.toml Cargo.lock crates/sprite-ui
@@ -3430,7 +3430,7 @@ git commit -m "feat(sprite-ui): open windows on Wayland (#192)"
 - Consumes: `WaylandPlatform::connect`, `PlatformError::NoDisplay`.
 - Produces: `Application::new() -> platform::Result<Application>`.
 
-- [ ] **Step 1: Choose the platform, and report what is missing**
+- [x] **Step 1: Choose the platform, and report what is missing**
 
 ```diff
 diff --git a/crates/sprite-app/src/main.rs b/crates/sprite-app/src/main.rs
@@ -3585,7 +3585,7 @@ index 968a754..c5fb29e 100644
  At the end of this step Sprite opens and can be typed in.
 ```
 
-- [ ] **Step 2: Start it without a display**
+- [x] **Step 2: Start it without a display**
 
 ```sh
 cargo build -p sprite-app --bin sprite
@@ -3597,7 +3597,7 @@ done
 
 Expected: `sprite: Sprite needs a Wayland session (…)`, then `sprite: Sprite needs Wayland, and X11 is not supported yet (…)`, each with `exit 1`.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```sh
 git add crates docs
@@ -3608,11 +3608,11 @@ git commit -m "feat: open Sprite in a Wayland window (#192)"
 
 **Files:** none.
 
-- [ ] **Step 1: Build it optimized**
+- [x] **Step 1: Build it optimized**
 
 Run: `cargo build --release -p sprite-app --bin sprite` (about 5 minutes). An unoptimized build shows only about 1,000 lines of output a second, which looks like a freeze.
 
-- [ ] **Step 2: Run it in `sway` without a screen**
+- [x] **Step 2: Run it in `sway` without a screen**
 
 Save as `/tmp/sprite-window-check.sh` and run it with `bash` from the worktree. It uses its own runtime folder, so nothing appears on the desktop. `renderD129` is the integrated GPU; check with `cat /sys/class/drm/renderD129/device/vendor`, which prints `0x8086`.
 
@@ -3634,7 +3634,7 @@ sleep 1.5; before=$(ticks); sleep 5; echo "idle ticks: $(($(ticks) - before))"
 
 wtype 'seq 1 3000000'; wtype -k Return; swaymsg -q '[app_id=sprite] floating enable'
 for width in 300 420 380 500 350 460; do swaymsg -q "[app_id=sprite] resize set $width 300"; sleep 0.1; done
-sleep 1; wtype 'echo after'; wtype -k Return; sleep 0.5; grim "$work/3.png"
+sleep 4; wtype 'echo after'; wtype -k Return; sleep 0.5; grim "$work/3.png"
 
 swaymsg -q '[app_id=sprite] kill'; sleep 0.4; swaymsg -q '[app_id=sprite] kill'
 wait $sprite; echo "closed: $?"
@@ -3645,7 +3645,7 @@ Expected: `idle ticks: 0` or 1, `closed: 0`, and three screenshots: sharp text a
 
 `wtype` attaches a keyboard and removes it again, so the script keeps one attached; otherwise the first key of each call is lost.
 
-- [ ] **Step 3: Take away the GPU and the compositor**
+- [x] **Step 3: Take away the GPU and the compositor**
 
 Run `sprite` in the same session with `VK_DRIVER_FILES=/nonexistent.json`. Expected: `the window needs a Vulkan driver`, exit 1.
 
@@ -3656,7 +3656,7 @@ Then start `sleep 987 &` in Sprite and stop `sway`. Expected: Sprite says the co
 **Files:**
 - Modify: `DEPENDENCIES.md`, `packaging/third-party-notices.py`, `THIRD-PARTY-NOTICES.md`
 
-- [ ] **Step 1: Record the dependencies and the adapted files**
+- [x] **Step 1: Record the dependencies and the adapted files**
 
 ```diff
 diff --git a/DEPENDENCIES.md b/DEPENDENCIES.md
@@ -3739,13 +3739,13 @@ index 2b5c650..0a4cf01 100644
      )
 ```
 
-- [ ] **Step 2: Regenerate the notices**
+- [x] **Step 2: Regenerate the notices**
 
 Run: `python3 packaging/third-party-notices.py > THIRD-PARTY-NOTICES.md`, then read `git diff THIRD-PARTY-NOTICES.md`.
 
 Expected: 13 packages added, and three Sprite crates move from 0.10.1 to 0.10.2.
 
-- [ ] **Step 3: Run every check**
+- [x] **Step 3: Run every check**
 
 ```sh
 (CARGO_TARGET_DIR=target/lint cargo clippy --workspace --all-targets --locked -- -D warnings) & lint=$!
@@ -3758,7 +3758,7 @@ wait $lint && wait $scripts && cargo fmt --all --check &&
 
 Expected: `PASS`, with 1,536 tests.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```sh
 git add DEPENDENCIES.md THIRD-PARTY-NOTICES.md packaging
