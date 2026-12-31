@@ -24,6 +24,10 @@ fn faint(color: u32) -> Hsla {
     color
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper, which clippy does not recognize behind this `cfg`"
+)]
 fn draw(gpu: &mut dyn GpuBackend) {
     let clip = area(3.0, 2.0, 314.0, 315.0);
     let tile = |gpu: &mut dyn GpuBackend, kind, x, channels: usize| {
