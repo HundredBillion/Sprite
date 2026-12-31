@@ -10,6 +10,7 @@
 )]
 
 mod client;
+mod clipboard;
 mod window;
 
 #[cfg(test)]
@@ -47,8 +48,6 @@ pub struct WaylandPlatform {
     /// Readable when a task waits for the main thread.
     wake: Arc<OwnedFd>,
     on_quit: RefCell<Option<Box<dyn FnMut()>>>,
-    /// Copies within Sprite only.
-    clipboard: RefCell<Option<ClipboardItem>>,
 }
 
 impl WaylandPlatform {
@@ -87,7 +86,6 @@ impl WaylandPlatform {
             client,
             wake,
             on_quit: RefCell::new(None),
-            clipboard: RefCell::new(None),
         })
     }
 
@@ -97,7 +95,6 @@ impl WaylandPlatform {
         self.queue
             .borrow_mut()
             .dispatch_pending(&mut self.client.clone())?;
-        self.client.repeat_key(Instant::now());
         if self.client.is_quitting() {
             return Ok(());
         }
@@ -142,6 +139,9 @@ impl WaylandPlatform {
                 Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error.into()),
             }
+        } else {
+            // Only now is it certain that the key was not released meanwhile.
+            self.client.repeat_key(Instant::now());
         }
         Ok(())
     }
@@ -227,11 +227,11 @@ impl Platform for WaylandPlatform {
     fn set_cursor_style(&self, _style: CursorStyle) {}
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
-        *self.clipboard.borrow_mut() = Some(item);
+        self.client.copy(item);
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        self.clipboard.borrow().clone()
+        self.client.paste()
     }
 
     fn on_keyboard_layout_change(&self, _callback: Box<dyn FnMut()>) {}

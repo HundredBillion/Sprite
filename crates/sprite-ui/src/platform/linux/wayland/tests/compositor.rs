@@ -5,8 +5,8 @@
     reason = "events that belong together are sent under one lock"
 )]
 
-use std::io::Write as _;
-use std::os::fd::AsFd as _;
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,6 +25,10 @@ use wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
 use wayland_server::backend::ClientData;
 use wayland_server::protocol::wl_callback::WlCallback;
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
+use wayland_server::protocol::wl_data_device::{self, WlDataDevice};
+use wayland_server::protocol::wl_data_device_manager::{self, WlDataDeviceManager};
+use wayland_server::protocol::wl_data_offer::{self, WlDataOffer};
+use wayland_server::protocol::wl_data_source::{self, WlDataSource};
 use wayland_server::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_server::protocol::wl_output::{self, WlOutput};
 use wayland_server::protocol::wl_pointer::{self, WlPointer};
@@ -39,6 +43,8 @@ use xkbcommon::xkb;
 // Key positions, named after what a US keyboard types there.
 pub const E: u32 = 18;
 pub const A: u32 = 30;
+pub const C: u32 = 46;
+pub const V: u32 = 47;
 pub const APOSTROPHE: u32 = 40;
 
 const LEFT_BUTTON: u32 = 0x110;
@@ -78,6 +84,16 @@ pub struct WindowState {
     pub buffer_scale: Option<i32>,
     /// How many frames the application asked for.
     pub frames: usize,
+    /// The forms in which the application offers what it copied.
+    pub copied_types: Vec<String>,
+}
+
+/// What another program offers.
+#[derive(Clone, Default)]
+pub struct Offered {
+    pub types: Vec<&'static str>,
+    /// `None` if the program never answers.
+    pub data: Option<String>,
 }
 
 #[derive(Default)]
@@ -90,6 +106,11 @@ struct State {
     output: Option<WlOutput>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
+    data_device: Option<WlDataDevice>,
+    data_source: Option<WlDataSource>,
+    offered: Offered,
+    /// Pipes that the silent program keeps open.
+    unanswered: Vec<OwnedFd>,
     /// Frames asked for since the last commit, and those that are due.
     asked: Vec<WlCallback>,
     due: Vec<WlCallback>,
@@ -119,6 +140,7 @@ impl Compositor {
         handle.create_global::<State, WlSeat, ()>(5, ());
         handle.create_global::<State, WlOutput, ()>(4, ());
         handle.create_global::<State, WpViewporter, ()>(1, ());
+        handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
         if offers.fractional_scale {
             handle.create_global::<State, WpFractionalScaleManagerV1, ()>(1, ());
         }
@@ -214,10 +236,37 @@ impl Compositor {
     }
 
     pub fn type_key(&self, key: u32) {
+        self.key(key, wl_keyboard::KeyState::Pressed);
+        self.key(key, wl_keyboard::KeyState::Released);
+    }
+
+    pub fn key(&self, key: u32, state: wl_keyboard::KeyState) {
         let server = self.server();
         let keyboard = server.state.keyboard.as_ref().expect("keyboard");
-        keyboard.key(1, 0, key, wl_keyboard::KeyState::Pressed);
-        keyboard.key(1, 0, key, wl_keyboard::KeyState::Released);
+        keyboard.key(1, 0, key, state);
+    }
+
+    /// Copies something in another program.
+    pub fn offer(&self, offered: Offered) {
+        let mut server = self.server();
+        let offer = server.introduce(offered);
+        let device = server.state.data_device.as_ref().expect("device");
+        device.selection(Some(&offer));
+    }
+
+    /// Asks the application for what it copied.
+    pub fn read_copied(&self) -> String {
+        let (mut reader, writer) = std::io::pipe().expect("pipe");
+        {
+            let mut server = self.server();
+            let source = server.state.data_source.as_ref().expect("copied");
+            source.send("UTF8_STRING".to_owned(), writer.as_fd());
+            server.display.flush_clients().expect("flush");
+        }
+        drop(writer);
+        let mut text = String::new();
+        reader.read_to_string(&mut text).expect("text");
+        text
     }
 
     pub fn click(&self, x: f64, y: f64) {
@@ -255,6 +304,21 @@ impl Drop for Compositor {
 }
 
 impl Server {
+    /// Tells the application about data from another program.
+    fn introduce(&mut self, offered: Offered) -> WlDataOffer {
+        let device = self.state.data_device.as_ref().expect("device");
+        let client = device.client().expect("client");
+        let offer = client
+            .create_resource::<WlDataOffer, _, State>(&self.display.handle(), 3, ())
+            .expect("offer");
+        device.data_offer(&offer);
+        for name in &offered.types {
+            offer.offer((*name).to_owned());
+        }
+        self.state.offered = offered;
+        offer
+    }
+
     fn turn(&mut self) {
         self.display
             .dispatch_clients(&mut self.state)
@@ -308,6 +372,7 @@ global!(WlCompositor);
 global!(XdgWmBase);
 global!(WpViewporter);
 global!(WpFractionalScaleManagerV1);
+global!(WlDataDeviceManager);
 
 impl GlobalDispatch<WlSeat, ()> for State {
     fn bind(
@@ -405,6 +470,42 @@ requests!(WpViewporter, |_state, request, init| {
 requests!(WpViewport, |state, request, _init| {
     if let wp_viewport::Request::SetDestination { width, height } = request {
         state.window.shown_size = (width, height);
+    }
+});
+
+requests!(WlDataDeviceManager, |state, request, init| match request {
+    wl_data_device_manager::Request::CreateDataSource { id } => {
+        init.init(id, ());
+        state.window.copied_types.clear();
+    }
+    wl_data_device_manager::Request::GetDataDevice { id, .. } => {
+        state.data_device = Some(init.init(id, ()));
+    }
+    _ => {}
+});
+
+requests!(WlDataSource, |state, request, _init| {
+    if let wl_data_source::Request::Offer { mime_type } = request {
+        state.window.copied_types.push(mime_type);
+    }
+});
+
+requests!(WlDataDevice, |state, request, _init| {
+    if let wl_data_device::Request::SetSelection { source, .. } = request
+        && let Some(earlier) = std::mem::replace(&mut state.data_source, source)
+    {
+        earlier.cancelled();
+    }
+});
+
+requests!(WlDataOffer, |state, request, _init| {
+    if let wl_data_offer::Request::Receive { fd, .. } = request {
+        match &state.offered.data {
+            Some(data) => std::fs::File::from(fd)
+                .write_all(data.as_bytes())
+                .expect("send"),
+            None => state.unanswered.push(fd),
+        }
     }
 });
 

@@ -44,6 +44,7 @@ use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
+use super::clipboard::Clipboard;
 use super::window::{WaylandWindow, WindowInner};
 use crate::geometry::{Bounds, Pixels, Point, Size, point, px, size};
 use crate::input::{
@@ -52,7 +53,7 @@ use crate::input::{
 };
 use crate::platform::linux::Keyboard;
 use crate::platform::{
-    AnyWindowHandle, DisplayId, PlatformDisplay, PlatformError, Result, WindowParams,
+    AnyWindowHandle, ClipboardItem, DisplayId, PlatformDisplay, PlatformError, Result, WindowParams,
 };
 
 /// How far one notch of a mouse wheel scrolls.
@@ -232,6 +233,7 @@ struct Shared {
     windows: RefCell<HashMap<ObjectId, Rc<WindowInner>>>,
     outputs: RefCell<HashMap<ObjectId, Output>>,
     seat: RefCell<Seat>,
+    clipboard: RefCell<Clipboard>,
     /// Tests have no compositor that can show frames.
     #[cfg(test)]
     draws: Cell<bool>,
@@ -243,9 +245,11 @@ impl Client {
         globals: &GlobalList,
         queue: &QueueHandle<Self>,
     ) -> Result<Self> {
+        let bound = Rc::new(Globals::bind(globals, queue)?);
+        let clipboard = Clipboard::new(globals, &bound.seat, queue);
         let this = Self(Rc::new(Shared {
             connection: connection.clone(),
-            globals: Rc::new(Globals::bind(globals, queue)?),
+            globals: bound,
             quitting: Cell::new(false),
             windows: RefCell::default(),
             outputs: RefCell::default(),
@@ -259,6 +263,7 @@ impl Client {
                 just_entered: false,
                 serial: 0,
             }),
+            clipboard: RefCell::new(clipboard),
             #[cfg(test)]
             draws: Cell::new(true),
         }));
@@ -339,7 +344,7 @@ impl Client {
         }
     }
 
-    fn window(&self, surface: &ObjectId) -> Option<Rc<WindowInner>> {
+    pub fn window(&self, surface: &ObjectId) -> Option<Rc<WindowInner>> {
         self.0.windows.borrow().get(surface).cloned()
     }
 
@@ -358,6 +363,21 @@ impl Client {
 
     pub fn capslock(&self) -> Capslock {
         self.0.seat.borrow().capslock
+    }
+
+    pub fn clipboard(&self) -> &RefCell<Clipboard> {
+        &self.0.clipboard
+    }
+
+    pub fn copy(&self, item: ClipboardItem) {
+        let serial = self.0.seat.borrow().serial;
+        let mut clipboard = self.0.clipboard.borrow_mut();
+        clipboard.write(item, serial, &self.0.globals.queue);
+    }
+
+    /// Waits for the program that has the text, but not for long.
+    pub fn paste(&self) -> Option<ClipboardItem> {
+        self.0.clipboard.borrow().read(&self.0.connection)
     }
 
     /// Asks the compositor to bring a window to the front. It may only mark
