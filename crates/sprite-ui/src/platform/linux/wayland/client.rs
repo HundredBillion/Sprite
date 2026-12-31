@@ -45,6 +45,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 use super::clipboard::Clipboard;
+use super::links;
 use super::window::{WaylandWindow, WindowInner};
 use crate::geometry::{Bounds, Pixels, Point, Size, point, px, size};
 use crate::input::{
@@ -203,6 +204,13 @@ struct Pointer {
     pressed: Option<MouseButton>,
     clicks: Clicks,
     scroll: Scroll,
+}
+
+/// What a token from the compositor is for.
+enum Token {
+    /// Bringing this window to the front.
+    Activate(WlSurface),
+    OpenUrl(String),
 }
 
 struct Seat {
@@ -380,6 +388,26 @@ impl Client {
         self.0.clipboard.borrow().read(&self.0.connection)
     }
 
+    /// Opens a link, after asking for a token that lets the browser come to
+    /// the front.
+    pub fn open_url(&self, url: &str) {
+        let globals = &self.0.globals;
+        let seat = self.0.seat.borrow();
+        let Some((activation, window)) = globals.activation.as_ref().zip(
+            seat.keyboard_window
+                .as_ref()
+                .or(seat.pointer.window.as_ref()),
+        ) else {
+            links::open(url, None);
+            return;
+        };
+        let purpose = Token::OpenUrl(url.to_owned());
+        let token = activation.get_activation_token(&globals.queue, purpose);
+        token.set_serial(seat.serial, &globals.seat);
+        token.set_surface(window.surface());
+        token.commit();
+    }
+
     /// Asks the compositor to bring a window to the front. It may only mark
     /// the window as wanting attention, for which it needs the `app_id`.
     pub fn activate(&self, surface: &WlSurface, app_id: Option<&str>) {
@@ -387,7 +415,8 @@ impl Client {
         let Some(activation) = &globals.activation else {
             return;
         };
-        let token = activation.get_activation_token(&globals.queue, surface.clone());
+        let token =
+            activation.get_activation_token(&globals.queue, Token::Activate(surface.clone()));
         if let Some(app_id) = app_id {
             token.set_app_id(app_id.to_owned());
         }
@@ -711,22 +740,28 @@ impl Dispatch<WpFractionalScaleV1, ObjectId> for Client {
     }
 }
 
-impl Dispatch<XdgActivationTokenV1, WlSurface> for Client {
+impl Dispatch<XdgActivationTokenV1, Token> for Client {
     fn event(
         this: &mut Self,
         token: &XdgActivationTokenV1,
         event: xdg_activation_token_v1::Event,
-        surface: &WlSurface,
+        purpose: &Token,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_activation_token_v1::Event::Done { token: granted } = event {
-            token.destroy();
-            if let Some(activation) = &this.0.globals.activation
-                && this.window(&surface.id()).is_some()
-            {
-                activation.activate(granted, surface);
+        let xdg_activation_token_v1::Event::Done { token: granted } = event else {
+            return;
+        };
+        token.destroy();
+        match purpose {
+            Token::Activate(surface) => {
+                if let Some(activation) = &this.0.globals.activation
+                    && this.window(&surface.id()).is_some()
+                {
+                    activation.activate(granted, surface);
+                }
             }
+            Token::OpenUrl(url) => links::open(url, Some(&granted)),
         }
     }
 }

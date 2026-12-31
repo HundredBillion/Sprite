@@ -19,6 +19,10 @@ use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_man
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_v1::WpFractionalScaleV1;
 use wayland_protocols::wp::viewporter::server::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::server::wp_viewporter::{self, WpViewporter};
+use wayland_protocols::xdg::activation::v1::server::xdg_activation_token_v1::{
+    self, XdgActivationTokenV1,
+};
+use wayland_protocols::xdg::activation::v1::server::xdg_activation_v1::{self, XdgActivationV1};
 use wayland_protocols::xdg::shell::server::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
@@ -42,6 +46,7 @@ use xkbcommon::xkb;
 
 // Key positions, named after what a US keyboard types there.
 pub const E: u32 = 18;
+pub const O: u32 = 24;
 pub const A: u32 = 30;
 pub const C: u32 = 46;
 pub const V: u32 = 47;
@@ -143,6 +148,7 @@ impl Compositor {
         handle.create_global::<State, WlOutput, ()>(4, ());
         handle.create_global::<State, WpViewporter, ()>(1, ());
         handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
+        handle.create_global::<State, XdgActivationV1, ()>(1, ());
         if offers.fractional_scale {
             handle.create_global::<State, WpFractionalScaleManagerV1, ()>(1, ());
         }
@@ -388,6 +394,7 @@ global!(XdgWmBase);
 global!(WpViewporter);
 global!(WpFractionalScaleManagerV1);
 global!(WlDataDeviceManager);
+global!(XdgActivationV1);
 
 impl GlobalDispatch<WlSeat, ()> for State {
     fn bind(
@@ -523,6 +530,28 @@ requests!(WlDataOffer, |state, request, _init| match request {
     wl_data_offer::Request::Finish => state.window.drop_finished = true,
     _ => {}
 });
+
+requests!(XdgActivationV1, |_state, request, init| {
+    if let xdg_activation_v1::Request::GetActivationToken { id } = request {
+        init.init(id, ());
+    }
+});
+
+impl Dispatch<XdgActivationTokenV1, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        token: &XdgActivationTokenV1,
+        request: xdg_activation_token_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if matches!(request, xdg_activation_token_v1::Request::Commit) {
+            token.done("a token".to_owned());
+        }
+    }
+}
 
 requests!(WpFractionalScaleManagerV1, |state, request, init| {
     if let wp_fractional_scale_manager_v1::Request::GetFractionalScale { id, .. } = request {

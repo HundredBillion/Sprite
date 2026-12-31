@@ -13,7 +13,7 @@ use wayland_client::Connection;
 use wayland_server::protocol::wl_keyboard::KeyState;
 
 use self::compositor::{Compositor, Offered, Offers};
-use super::WaylandPlatform;
+use super::{WaylandPlatform, links};
 use crate::app::{App, AppContext as _, Application, Context};
 use crate::element::{InteractiveElement as _, IntoElement, ParentElement as _};
 use crate::focus::FocusHandle;
@@ -100,6 +100,7 @@ impl EntityInputHandler for Editor {
         self.marked = None;
         self.note(format!("text {text}"));
         match text {
+            "o" => cx.open_url("https://example.com/"),
             "c" => cx.write_to_clipboard(ClipboardItem::new_string("copied".to_owned())),
             "v" => {
                 let pasted = cx.read_from_clipboard().and_then(|item| item.text());
@@ -410,4 +411,20 @@ fn dropped_files_reach_the_window_and_other_things_do_not() {
         compositor.close();
     });
     assert_eq!(log.len(), 2, "{log:?}");
+}
+
+#[test]
+fn a_link_opens_with_a_token_for_the_browser() {
+    run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.type_key(compositor::O);
+        let expected = (
+            "https://example.com/".to_owned(),
+            Some("a token".to_owned()),
+        );
+        compositor::wait_until("the link", || {
+            links::OPENED.lock().expect("links").contains(&expected)
+        });
+        compositor.close();
+    });
 }

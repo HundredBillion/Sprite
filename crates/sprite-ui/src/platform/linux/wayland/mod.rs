@@ -11,6 +11,7 @@
 
 mod client;
 mod clipboard;
+mod links;
 mod window;
 
 #[cfg(test)]
@@ -212,7 +213,9 @@ impl Platform for WaylandPlatform {
         Ok(Box::new(self.client.open_window(handle, &params)?))
     }
 
-    fn open_url(&self, _url: &str) {}
+    fn open_url(&self, url: &str) {
+        self.client.open_url(url);
+    }
 
     fn on_open_urls(&self, _callback: Box<dyn FnMut(Vec<String>)>) {}
 
