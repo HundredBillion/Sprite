@@ -465,8 +465,9 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 
 ## Code adapted from GPUI
 
-`text.rs`, `keyboard.rs`, `wayland/client.rs` and `wayland/window.rs` in
-`crates/sprite-ui/src/platform/linux/` are adapted from GPUI 0.2.2,
+`text.rs`, `keyboard.rs`, and `client.rs`, `clipboard.rs`, `text_input.rs`
+and `window.rs` in `wayland/`, all in
+`crates/sprite-ui/src/platform/linux/`, are adapted from GPUI 0.2.2,
 copyright Zed Industries, Inc., https://github.com/zed-industries/zed,
 under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 
