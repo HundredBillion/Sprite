@@ -13,6 +13,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_device_v1::{
+    self, WpCursorShapeDeviceV1,
+};
+use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::{
+    self, WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
 };
@@ -89,6 +95,8 @@ pub struct WindowState {
     pub buffer_scale: Option<i32>,
     /// How many frames the application asked for.
     pub frames: usize,
+    /// The shape of the pointer, as its number in the protocol.
+    pub pointer_shape: Option<u32>,
     /// The forms in which the application offers what it copied.
     pub copied_types: Vec<String>,
     /// Whether the application finished taking dropped files.
@@ -148,6 +156,7 @@ impl Compositor {
         handle.create_global::<State, WlOutput, ()>(4, ());
         handle.create_global::<State, WpViewporter, ()>(1, ());
         handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
+        handle.create_global::<State, WpCursorShapeManagerV1, ()>(1, ());
         handle.create_global::<State, XdgActivationV1, ()>(1, ());
         if offers.fractional_scale {
             handle.create_global::<State, WpFractionalScaleManagerV1, ()>(1, ());
@@ -290,6 +299,16 @@ impl Compositor {
         device.drop();
     }
 
+    pub fn move_pointer(&self, x: f64, y: f64) {
+        wait_until("a pointer", || self.server().state.pointer.is_some());
+        let server = self.server();
+        let surface = server.state.surface.as_ref().expect("window");
+        let pointer = server.state.pointer.as_ref().expect("pointer");
+        pointer.enter(1, surface, x, y);
+        pointer.motion(0, x, y);
+        pointer.frame();
+    }
+
     pub fn click(&self, x: f64, y: f64) {
         wait_until("a pointer", || self.server().state.pointer.is_some());
         let server = self.server();
@@ -394,6 +413,7 @@ global!(XdgWmBase);
 global!(WpViewporter);
 global!(WpFractionalScaleManagerV1);
 global!(WlDataDeviceManager);
+global!(WpCursorShapeManagerV1);
 global!(XdgActivationV1);
 
 impl GlobalDispatch<WlSeat, ()> for State {
@@ -529,6 +549,22 @@ requests!(WlDataOffer, |state, request, _init| match request {
     },
     wl_data_offer::Request::Finish => state.window.drop_finished = true,
     _ => {}
+});
+
+requests!(WpCursorShapeManagerV1, |_state, request, init| {
+    if let wp_cursor_shape_manager_v1::Request::GetPointer {
+        cursor_shape_device,
+        ..
+    } = request
+    {
+        init.init(cursor_shape_device, ());
+    }
+});
+
+requests!(WpCursorShapeDeviceV1, |state, request, _init| {
+    if let wp_cursor_shape_device_v1::Request::SetShape { shape, .. } = request {
+        state.window.pointer_shape = Some(shape.into());
+    }
 });
 
 requests!(XdgActivationV1, |_state, request, init| {

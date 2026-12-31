@@ -53,7 +53,9 @@ impl Render for Editor {
         let files = cx.listener(|editor, paths: &ExternalPaths, _, _| {
             editor.note(format!("files {:?}", paths.paths()));
         });
-        div().size_full().on_drop(files).child(
+        // The pointer is a hand over a strip at the left.
+        let strip = div().absolute().w(px(100.0)).h_full().cursor_pointer();
+        div().size_full().on_drop(files).child(strip).child(
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, cx| {
@@ -425,6 +427,24 @@ fn a_link_opens_with_a_token_for_the_browser() {
         compositor::wait_until("the link", || {
             links::OPENED.lock().expect("links").contains(&expected)
         });
+        compositor.close();
+    });
+}
+
+#[test]
+fn the_pointer_changes_over_links_and_back() {
+    use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+    let is = |shape: Shape| {
+        move |window: &compositor::WindowState| window.pointer_shape == Some(shape.into())
+    };
+    run(Offers::default(), move |compositor, log| {
+        ready(compositor, log);
+        compositor.move_pointer(300.0, 50.0);
+        compositor.wait("an arrow", is(Shape::Default));
+        compositor.move_pointer(50.0, 50.0);
+        compositor.wait("a hand", is(Shape::Pointer));
+        compositor.move_pointer(300.0, 50.0);
+        compositor.wait("an arrow again", is(Shape::Default));
         compositor.close();
     });
 }

@@ -25,7 +25,7 @@ use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
-    self, WpCursorShapeDeviceV1,
+    Shape, WpCursorShapeDeviceV1,
 };
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
@@ -54,7 +54,8 @@ use crate::input::{
 };
 use crate::platform::linux::Keyboard;
 use crate::platform::{
-    AnyWindowHandle, ClipboardItem, DisplayId, PlatformDisplay, PlatformError, Result, WindowParams,
+    AnyWindowHandle, ClipboardItem, CursorStyle, DisplayId, PlatformDisplay, PlatformError, Result,
+    WindowParams,
 };
 
 /// How far one notch of a mouse wheel scrolls.
@@ -199,11 +200,55 @@ impl Scroll {
 struct Pointer {
     device: Option<WlPointer>,
     cursor: Option<WpCursorShapeDeviceV1>,
+    style: CursorStyle,
+    /// When the pointer entered the window, which allows changing its shape.
+    entered: u32,
     window: Option<Rc<WindowInner>>,
     position: Point<Pixels>,
     pressed: Option<MouseButton>,
     clicks: Clicks,
     scroll: Scroll,
+}
+
+impl Pointer {
+    /// Tells the compositor which shape the pointer has.
+    fn show_style(&self) {
+        if let Some(shape) = shape(self.style) {
+            if let Some(cursor) = &self.cursor {
+                cursor.set_shape(self.entered, shape);
+            }
+        } else if let Some(device) = &self.device {
+            device.set_cursor(self.entered, None, 0, 0);
+        }
+    }
+}
+
+/// The compositor's name for a style, or nothing for a hidden pointer.
+const fn shape(style: CursorStyle) -> Option<Shape> {
+    Some(match style {
+        CursorStyle::Arrow => Shape::Default,
+        CursorStyle::IBeam => Shape::Text,
+        CursorStyle::Crosshair => Shape::Crosshair,
+        CursorStyle::ClosedHand => Shape::Grabbing,
+        CursorStyle::OpenHand => Shape::Grab,
+        CursorStyle::PointingHand => Shape::Pointer,
+        CursorStyle::ResizeLeft => Shape::WResize,
+        CursorStyle::ResizeRight => Shape::EResize,
+        CursorStyle::ResizeLeftRight => Shape::EwResize,
+        CursorStyle::ResizeUp => Shape::NResize,
+        CursorStyle::ResizeDown => Shape::SResize,
+        CursorStyle::ResizeUpDown => Shape::NsResize,
+        CursorStyle::ResizeUpLeftDownRight => Shape::NwseResize,
+        CursorStyle::ResizeUpRightDownLeft => Shape::NeswResize,
+        CursorStyle::ResizeColumn => Shape::ColResize,
+        CursorStyle::ResizeRow => Shape::RowResize,
+        CursorStyle::IBeamCursorForVerticalLayout => Shape::VerticalText,
+        CursorStyle::OperationNotAllowed => Shape::NotAllowed,
+        CursorStyle::DragLink => Shape::Alias,
+        CursorStyle::DragCopy => Shape::Copy,
+        CursorStyle::ContextualMenu => Shape::ContextMenu,
+        CursorStyle::None => return None,
+    })
 }
 
 /// What a token from the compositor is for.
@@ -386,6 +431,18 @@ impl Client {
     /// Waits for the program that has the text, but not for long.
     pub fn paste(&self) -> Option<ClipboardItem> {
         self.0.clipboard.borrow().read(&self.0.connection)
+    }
+
+    /// Changes the pointer while it is over the window.
+    pub fn set_cursor_style(&self, surface: &ObjectId, style: CursorStyle) {
+        let mut seat = self.0.seat.borrow_mut();
+        let pointer = &mut seat.pointer;
+        let is_over = |window: &Rc<WindowInner>| window.surface().id() == *surface;
+        if pointer.style == style || !pointer.window.as_ref().is_some_and(is_over) {
+            return;
+        }
+        pointer.style = style;
+        pointer.show_style();
     }
 
     /// Opens a link, after asking for a token that lets the browser come to
@@ -932,9 +989,9 @@ impl Dispatch<WlPointer, ()> for Client {
                     pointer.pressed = None;
                     pointer.window.clone_from(&window);
                     // The pointer keeps its last shape until someone sets one.
-                    if let Some(cursor) = &pointer.cursor {
-                        cursor.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
-                    }
+                    pointer.entered = serial;
+                    pointer.style = CursorStyle::default();
+                    pointer.show_style();
                 }
                 if let Some(window) = window {
                     window.set_hovered(true);

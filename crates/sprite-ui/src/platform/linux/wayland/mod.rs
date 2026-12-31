@@ -227,6 +227,7 @@ impl Platform for WaylandPlatform {
 
     fn on_should_terminate(&self, _callback: Box<dyn FnMut(TerminateReply)>) {}
 
+    /// Each window asks for its own, with every frame.
     fn set_cursor_style(&self, _style: CursorStyle) {}
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
