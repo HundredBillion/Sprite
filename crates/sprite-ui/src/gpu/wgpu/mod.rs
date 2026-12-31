@@ -99,6 +99,8 @@ struct InstanceBuffer {
 
 struct Atlas {
     kind: AtlasTextureKind,
+    /// The width and height of a page.
+    side: u32,
     texture: wgpu::Texture,
     /// Pages in use. The texture always has at least one.
     pages: u32,
@@ -392,9 +394,10 @@ fn write_texture_rows(
 
 impl Atlas {
     /// Starts with one pixel, because many sessions never show an emoji.
-    fn new(device: &wgpu::Device, kind: AtlasTextureKind) -> Self {
+    fn new(device: &wgpu::Device, kind: AtlasTextureKind, side: u32) -> Self {
         Self {
             kind,
+            side: side.clamp(16, device.limits().max_texture_dimension_2d),
             texture: new_texture(device, "empty atlas", Self::format(kind), 1, 1, 1),
             pages: 0,
         }
@@ -415,13 +418,13 @@ impl Atlas {
     }
 
     fn page_limit(&self) -> u32 {
-        let side = DEFAULT_ATLAS_PAGE_SIZE as usize;
+        let side = self.side as usize;
         (ATLAS_BYTE_CAP / (side * side * Self::channels(self.kind))) as u32
     }
 
     /// Makes room for `pages` pages, keeping the glyphs already there.
     fn grow(&mut self, device: &Device, pages: u32) {
-        let side = DEFAULT_ATLAS_PAGE_SIZE;
+        let side = self.side;
         let format = Self::format(self.kind);
         let grown = new_texture(&device.device, "atlas", format, side, side, pages);
         if self.pages > 0 {
@@ -453,7 +456,12 @@ impl Atlas {
 }
 
 impl Gpu {
-    fn new(device: Device, format: wgpu::TextureFormat, completed_frame: u64) -> Self {
+    fn new(
+        device: Device,
+        format: wgpu::TextureFormat,
+        completed_frame: u64,
+        atlas_page_size: u32,
+    ) -> Self {
         let raw = &device.device;
         let layouts = Layouts::new(raw);
         let sampler = raw.create_sampler(&wgpu::SamplerDescriptor {
@@ -463,8 +471,8 @@ impl Gpu {
         });
         let frame_uniforms = new_buffer(raw, "frame", 0, wgpu::BufferUsages::UNIFORM);
         let instances = || InstanceBuffer::new(raw, &layouts.instances, &frame_uniforms);
-        let mono_atlas = Atlas::new(raw, AtlasTextureKind::Monochrome);
-        let color_atlas = Atlas::new(raw, AtlasTextureKind::Polychrome);
+        let mono_atlas = Atlas::new(raw, AtlasTextureKind::Monochrome, atlas_page_size);
+        let color_atlas = Atlas::new(raw, AtlasTextureKind::Polychrome, atlas_page_size);
         Self {
             pipelines: Pipelines::new(raw, &layouts, format),
             quads: instances(),
@@ -780,14 +788,24 @@ impl WgpuGpu {
         let (device, _) = Device::open(&instance, None)?;
         let limit = device.max_texture_dimension;
         let target = device::image_target(&device, width.clamp(1, limit), height.clamp(1, limit));
-        Ok(Self::with_target(instance, device, target, scale_factor))
+        Ok(Self::with_target(
+            instance,
+            device,
+            target,
+            scale_factor,
+            DEFAULT_ATLAS_PAGE_SIZE,
+            VramBudget::default(),
+        ))
     }
 
-    /// Draws into `window`.
+    /// Draws into `window`. `atlas_page_size` must match the window's glyph
+    /// atlases, whose positions this draws from.
     pub fn new_for_window(
         window: Arc<dyn wgpu::DisplayAndWindowHandle>,
         viewport: Size<DevicePixels>,
         scale_factor: f32,
+        atlas_page_size: Option<u32>,
+        vram_budget_bytes: Option<usize>,
     ) -> Result<Self, GpuError> {
         let instance = device::new_instance();
         let surface = device::create_surface(&instance, &window)?;
@@ -800,7 +818,14 @@ impl WgpuGpu {
             surface,
             config,
         };
-        Ok(Self::with_target(instance, device, target, scale_factor))
+        Ok(Self::with_target(
+            instance,
+            device,
+            target,
+            scale_factor,
+            atlas_page_size.unwrap_or(DEFAULT_ATLAS_PAGE_SIZE),
+            vram_budget_bytes.map_or_else(VramBudget::default, VramBudget::new),
+        ))
     }
 
     fn with_target(
@@ -808,15 +833,17 @@ impl WgpuGpu {
         device: Device,
         target: Target,
         scale_factor: f32,
+        atlas_page_size: u32,
+        vram_budget: VramBudget,
     ) -> Self {
         Self {
-            gpu: Gpu::new(device, target.format(), 0),
+            gpu: Gpu::new(device, target.format(), 0, atlas_page_size),
             instance,
             target,
             scene: Scene::default(),
             scale_factor,
             frame_index: 0,
-            vram_budget: VramBudget::default(),
+            vram_budget,
             stats: FrameStats::default(),
         }
     }
@@ -1317,7 +1344,7 @@ impl GpuBackend for WgpuGpu {
         ) else {
             return Err(GpuError::OutOfBoundsRegion);
         };
-        let max = DEFAULT_ATLAS_PAGE_SIZE;
+        let max = self.gpu.mono_atlas.side;
         if width == 0 || height == 0 || width > max || height > max {
             return Err(GpuError::InvalidDimensions { width, height, max });
         }
@@ -1403,7 +1430,12 @@ impl GpuBackend for WgpuGpu {
         }
         self.release_textures();
         // Frames of the lost GPU will never use anything again.
-        self.gpu = Gpu::new(device, self.target.format(), self.frame_index);
+        self.gpu = Gpu::new(
+            device,
+            self.target.format(),
+            self.frame_index,
+            self.gpu.mono_atlas.side,
+        );
         true
     }
 }

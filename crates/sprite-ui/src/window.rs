@@ -2371,7 +2371,7 @@ impl Window {
 
     /// Submits the last rendered scene to `gpu`.
     pub fn present(&self, gpu: &mut dyn GpuBackend) {
-        let viewport_dev = self.viewport_size.to_device_pixels(self.scale_factor);
+        let viewport_dev = self.viewport_size.to_surface_pixels(self.scale_factor);
         self.rendered_frame
             .scene
             .submit_to_gpu(gpu, viewport_dev, self.scale_factor);
@@ -2379,7 +2379,7 @@ impl Window {
 
     /// Submits the last rendered scene to the platform window's GPU backend, if present.
     pub fn present_to_platform(&mut self) {
-        let viewport_dev = self.viewport_size.to_device_pixels(self.scale_factor);
+        let viewport_dev = self.viewport_size.to_surface_pixels(self.scale_factor);
         let completed = if let Some(gpu) = self.platform_window.gpu_backend_mut() {
             self.rendered_frame
                 .scene

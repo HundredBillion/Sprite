@@ -1513,6 +1513,20 @@ impl Size<Pixels> {
         }
     }
 
+    /// The pixels a window of this size has at `scale`, rounded as Wayland
+    /// compositors do. One pixel more or less would blur the whole window.
+    pub fn to_surface_pixels(self, scale: f32) -> Size<DevicePixels> {
+        let side = |side: Pixels| {
+            // Through the 120ths that Wayland sends, because 1.6 is not exact.
+            let scale = (f64::from(scale) * 120.0).round();
+            DevicePixels((f64::from(side.0) * scale / 120.0).round() as i32)
+        };
+        Size {
+            width: side(self.width),
+            height: side(self.height),
+        }
+    }
+
     /// Converts to [`Size<DevicePixels>`] via ceiling at `scale`.
     pub fn to_device_pixels(self, scale: f32) -> Size<DevicePixels> {
         Size {
@@ -3344,6 +3358,18 @@ pub fn outline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_pixels_round_as_compositors_do() {
+        let pixels = |width, scale| {
+            let size = size(px(width), px(0.0)).to_surface_pixels(scale);
+            size.width.0
+        };
+        assert_eq!(pixels(960.0, 1.6), 1536);
+        assert_eq!(pixels(1001.0, 1.25), 1251);
+        assert_eq!(pixels(1002.0, 1.25), 1253);
+        assert_eq!(pixels(1003.0, 2.0), 2006);
+    }
 
     #[test]
     fn shared_string_semantics() {

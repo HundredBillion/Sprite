@@ -33,6 +33,8 @@ pub mod macos;
 /// Errors produced by [`Platform`], [`PlatformWindow`], and [`TextBackend`] operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlatformError {
+    /// No display server to open windows on.
+    NoDisplay(String),
     /// Window creation failed.
     WindowCreationFailed(String),
     /// Operation is unsupported on this platform or headless backend.
@@ -50,6 +52,7 @@ pub enum PlatformError {
 impl Display for PlatformError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoDisplay(msg) => f.write_str(msg),
             Self::WindowCreationFailed(msg) => write!(f, "window creation failed: {msg}"),
             Self::Unsupported(msg) => write!(f, "unsupported platform operation: {msg}"),
             Self::FontLoadFailed(msg) => write!(f, "font load failed: {msg}"),
@@ -616,6 +619,8 @@ impl Default for WindowOptions {
 /// Resolved parameters passed to [`Platform::open_window`].
 #[derive(Clone, Debug)]
 pub struct WindowParams {
+    /// Application name that compositor rules match (Linux).
+    pub app_id: Option<String>,
     /// Initial content bounds.
     pub bounds: Bounds<Pixels>,
     /// Titlebar options.

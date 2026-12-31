@@ -7,7 +7,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::cell::Cell;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 mod reference_fonts;
 
@@ -26,8 +28,7 @@ fn main() -> ExitCode {
             let started = std::time::Instant::now();
             let logging = sprite_app::diagnostics::init();
             tracing::info!(target: "sprite_app::startup", "window starting");
-            open_window(args, started, logging);
-            ExitCode::SUCCESS
+            open_window(args, started, logging)
         }
         Ok(Invocation::PaneControl(args)) => ExitCode::from(sprite_app::control::client::run(
             &args,
@@ -86,7 +87,7 @@ fn open_window(
     args: WindowArgs,
     started: std::time::Instant,
     mut logging: Option<sprite_app::diagnostics::Guard>,
-) {
+) -> ExitCode {
     let startup = std::time::Instant::now();
     // Read before the window exists, so a session never starts under one set of
     // settings and is then told about another.
@@ -116,7 +117,13 @@ fn open_window(
     };
     tracing::debug!(target: "sprite_app::startup", elapsed_ms = startup.elapsed().as_millis() as u64, "configuration read");
 
-    Application::new().run(move |cx: &mut App| {
+    let application = match Application::new() {
+        Ok(application) => application,
+        Err(error) => return cannot_start(&error),
+    };
+    let outcome = Rc::new(Cell::new(ExitCode::SUCCESS));
+    let result = Rc::clone(&outcome);
+    application.run(move |cx: &mut App| {
         tracing::debug!(target: "sprite_app::startup", elapsed_ms = startup.elapsed().as_millis() as u64, "platform ready");
         // On macOS the process ends inside the quit, so `run` never returns:
         // this is the last moment to say so and to write what is queued.
@@ -163,8 +170,15 @@ fn open_window(
                     window.focus(&view.focus_handle(cx));
                     view
                 },
-            )
-            .expect("open the Sprite window");
+            );
+        let window = match window {
+            Ok(window) => window,
+            Err(error) => {
+                result.set(cannot_start(&error));
+                cx.quit();
+                return;
+            }
+        };
         tracing::debug!(target: "sprite_app::startup", elapsed_ms = startup.elapsed().as_millis() as u64, "window opened");
 
         window
@@ -180,4 +194,12 @@ fn open_window(
         cx.activate(true);
         tracing::debug!(target: "sprite_app::startup", elapsed_ms = startup.elapsed().as_millis() as u64, "window activated");
     });
+    outcome.get()
+}
+
+/// Says why Sprite has no window.
+fn cannot_start(error: &dyn std::fmt::Display) -> ExitCode {
+    tracing::error!(target: "sprite_app::startup", %error, "no window");
+    eprintln!("sprite: {error}");
+    ExitCode::FAILURE
 }

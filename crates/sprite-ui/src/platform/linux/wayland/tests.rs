@@ -1,0 +1,321 @@
+//! Runs an application against a small compositor on another thread. Its
+//! windows draw nothing, so these tests need neither a display nor a GPU.
+
+mod compositor;
+
+use std::ops::Range;
+use std::os::unix::net::UnixStream;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use wayland_client::Connection;
+
+use self::compositor::{Compositor, Offers};
+use super::WaylandPlatform;
+use crate::app::{App, AppContext as _, Application, Context};
+use crate::element::{IntoElement, ParentElement as _};
+use crate::focus::FocusHandle;
+use crate::geometry::{Bounds, Pixels, Point, px, size};
+use crate::input::{EntityInputHandler, UTF16Selection};
+use crate::platform::linux::Keyboard;
+use crate::platform::{ClipboardItem, Platform as _, TitlebarOptions, WindowBounds, WindowOptions};
+use crate::view::Render;
+use crate::window::Window;
+use crate::{Styled as _, canvas, div};
+
+/// What happened in the window, for the test to read from its own thread.
+type Log = Arc<Mutex<Vec<String>>>;
+
+struct Editor {
+    focus: FocusHandle,
+    log: Log,
+    marked: Option<Range<usize>>,
+    seen: Option<(f32, f32, f32)>,
+}
+
+impl Editor {
+    fn note(&self, line: String) {
+        self.log.lock().expect("log").push(line);
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let now = (viewport.width.0, viewport.height.0, window.scale_factor());
+        if self.seen.replace(now) != Some(now) {
+            self.note(format!("size {}x{} at {}", now.0, now.1, now.2));
+        }
+        let editor = cx.entity();
+        let focus = self.focus.clone();
+        div().size_full().child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, cx| {
+                    let handler = crate::input::ElementInputHandler::new(bounds, editor);
+                    window.handle_input(&focus, handler, cx);
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
+impl EntityInputHandler for Editor {
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        None
+    }
+
+    fn marked_text_range(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.clone()
+    }
+
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = None;
+        self.note(format!("text {text}"));
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = Some(0..text.encode_utf16().count());
+        self.note(format!("marked {text}"));
+        cx.notify();
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.marked = None;
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+/// Opens one window in an application, runs `script` beside it, and returns
+/// what the window noted once the application has ended.
+fn run(offers: Offers, script: impl FnOnce(&Compositor, &Log) + Send + 'static) -> Vec<String> {
+    let (ours, theirs) = UnixStream::pair().expect("socket");
+    let compositor = Compositor::start(theirs, offers);
+    let connection = Connection::from_socket(ours).expect("connection");
+    let platform = WaylandPlatform::with_connection(connection).expect("platform");
+    platform.client.draw_nothing();
+    platform.client.use_keyboard(Keyboard::for_test(
+        "us(intl)",
+        "<dead_acute> <dead_acute> : \"´\" acute\n<dead_acute> <e> : \"é\" eacute\n",
+    ));
+
+    let log = Log::default();
+    let for_script = Arc::clone(&log);
+    // If the script fails, dropping the compositor ends the application.
+    let script = std::thread::spawn(move || script(&compositor, &for_script));
+    let for_window = Arc::clone(&log);
+    Application::with_platform(Rc::new(platform)).run(move |cx| open(cx, for_window));
+    if let Err(panic) = script.join() {
+        std::panic::resume_unwind(panic);
+    }
+    log.lock().expect("log").clone()
+}
+
+fn open(cx: &mut App, log: Log) {
+    let options = WindowOptions {
+        app_id: Some("sprite-test".to_owned()),
+        titlebar: Some(TitlebarOptions {
+            title: Some("A title".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Point::default(),
+            size(px(640.0), px(480.0)),
+        ))),
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        cx.new(|_| Editor {
+            focus,
+            log,
+            marked: None,
+            seen: None,
+        })
+    })
+    .expect("window");
+}
+
+fn wait_for_line(log: &Log, line: &str) {
+    compositor::wait_until(&format!("{line:?} in {log:?}"), || {
+        log.lock().expect("log").iter().any(|have| have == line)
+    });
+}
+
+#[test]
+fn a_window_names_itself_and_ends_the_application_when_closed() {
+    let log = run(Offers::default(), |compositor, log| {
+        compositor.configure(0, 0);
+        wait_for_line(log, "size 640x480 at 1");
+        let window = compositor.window();
+        assert_eq!(window.app_id, "sprite-test");
+        assert_eq!(window.title, "A title");
+        compositor.close();
+    });
+    assert_eq!(log, ["size 640x480 at 1"]);
+}
+
+#[test]
+fn a_fractional_scale_leaves_the_window_its_size() {
+    run(Offers::default(), |compositor, log| {
+        compositor.configure(960, 600);
+        compositor.scale(1.6);
+        wait_for_line(log, "size 960x600 at 1.6");
+        assert_eq!(compositor.window().shown_size, (960, 600));
+        assert_eq!(compositor.window().buffer_scale, None);
+        compositor.close();
+    });
+}
+
+#[test]
+fn a_compositor_without_fractional_scales_sets_a_whole_one() {
+    let offers = Offers {
+        fractional_scale: false,
+    };
+    run(offers, |compositor, log| {
+        compositor.configure(960, 600);
+        compositor.enter_output(2);
+        wait_for_line(log, "size 960x600 at 2");
+        compositor.wait("the buffer scale", |window| window.buffer_scale == Some(2));
+        compositor.close();
+    });
+}
+
+#[test]
+fn leaving_full_screen_goes_back_to_the_earlier_size() {
+    run(Offers::default(), |compositor, log| {
+        compositor.configure(800, 500);
+        wait_for_line(log, "size 800x500 at 1");
+        compositor.fill_screen(1920, 1200);
+        wait_for_line(log, "size 1920x1200 at 1");
+        log.lock().expect("log").clear();
+        compositor.configure(0, 0);
+        wait_for_line(log, "size 800x500 at 1");
+        compositor.close();
+    });
+}
+
+#[test]
+fn frames_stop_when_nothing_changes_and_start_again() {
+    run(Offers::default(), |compositor, log| {
+        compositor.configure(0, 0);
+        wait_for_line(log, "size 640x480 at 1");
+        compositor.wait_for_rest();
+        let frames = compositor.window().frames;
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(compositor.window().frames, frames, "frames while idle");
+
+        compositor.focus_keyboard();
+        compositor.type_key(compositor::A);
+        wait_for_line(log, "text a");
+        compositor.wait("a new frame", |window| window.frames > frames);
+        compositor.wait_for_rest();
+        compositor.close();
+    });
+}
+
+#[test]
+fn keys_type_text_and_a_click_keeps_an_unfinished_accent() {
+    let log = run(Offers::default(), |compositor, log| {
+        compositor.configure(0, 0);
+        wait_for_line(log, "size 640x480 at 1");
+        compositor.focus_keyboard();
+        compositor.type_key(compositor::A);
+        compositor.type_key(compositor::APOSTROPHE);
+        compositor.type_key(compositor::E);
+        wait_for_line(log, "text é");
+        compositor.type_key(compositor::APOSTROPHE);
+        compositor.click(10.0, 10.0);
+        wait_for_line(log, "text ´");
+        compositor.close();
+    });
+    assert_eq!(
+        log,
+        [
+            "size 640x480 at 1",
+            "text a",
+            "marked ´",
+            "text é",
+            "marked ´",
+            "text ´",
+        ]
+    );
+}
+
+#[test]
+fn a_lost_connection_ends_the_application() {
+    run(Offers::default(), |compositor, log| {
+        compositor.configure(0, 0);
+        wait_for_line(log, "size 640x480 at 1");
+    });
+}
+
+#[test]
+fn a_failed_connection_says_what_sprite_needs() {
+    let error = wayland_client::ConnectError::NoCompositor;
+    let x11 = super::no_display(&error, true).to_string();
+    assert!(x11.contains("X11 is not supported yet"), "{x11}");
+    let none = super::no_display(&error, false).to_string();
+    assert!(none.contains("needs a Wayland session"), "{none}");
+}
+
+#[test]
+fn copying_works_within_sprite() {
+    let (ours, theirs) = UnixStream::pair().expect("socket");
+    let _compositor = Compositor::start(theirs, Offers::default());
+    let connection = Connection::from_socket(ours).expect("connection");
+    let platform = WaylandPlatform::with_connection(connection).expect("platform");
+    platform.write_to_clipboard(ClipboardItem::new_string("a".to_owned()));
+    let copied = platform.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("a"));
+}

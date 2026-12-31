@@ -465,12 +465,12 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 
 ## Code adapted from GPUI
 
-`text.rs` and `keyboard.rs` in `crates/sprite-ui/src/platform/linux/` are
-adapted from GPUI 0.2.2,
+`text.rs`, `keyboard.rs`, `wayland/client.rs` and `wayland/window.rs` in
+`crates/sprite-ui/src/platform/linux/` are adapted from GPUI 0.2.2,
 copyright Zed Industries, Inc., https://github.com/zed-industries/zed,
 under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 
-## Rust packages (338)
+## Rust packages (351)
 
 | Package | Version | Licence | Source |
 |---|---|---|---|
@@ -526,6 +526,7 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `derive_more` | 2.1.1 | MIT | https://github.com/JelteF/derive_more |
 | `derive_more-impl` | 2.1.1 | MIT | https://github.com/JelteF/derive_more |
 | `dispatch2` | 0.3.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| `dlib` | 0.5.3 | MIT | https://github.com/elinorbgr/dlib |
 | `document-features` | 0.2.12 | MIT OR Apache-2.0 | https://github.com/slint-ui/document-features |
 | `downcast-rs` | 1.2.1 | MIT/Apache-2.0 | https://github.com/marcianx/downcast-rs |
 | `dtoa` | 1.0.11 | MIT OR Apache-2.0 | https://github.com/dtolnay/dtoa |
@@ -533,6 +534,7 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `ego-tree` | 0.10.0 | ISC | https://github.com/rust-scraper/ego-tree |
 | `embed-resource` | 3.0.11 | MIT | https://github.com/nabijaczleweli/rust-embed-resource |
 | `equivalent` | 1.0.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent |
+| `errno` | 0.3.15 | MIT OR Apache-2.0 | https://github.com/lambda-fairy/rust-errno |
 | `etagere` | 0.2.15 | MIT/Apache-2.0 | https://github.com/nical/etagere |
 | `euclid` | 0.22.14 | MIT OR Apache-2.0 | https://github.com/servo/euclid |
 | `event-listener` | 5.4.2 | Apache-2.0 OR MIT | https://github.com/smol-rs/event-listener |
@@ -583,6 +585,7 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `libloading` | 0.8.9 | ISC | https://github.com/nagisa/rust_libloading/ |
 | `libm` | 0.2.16 | MIT | https://github.com/rust-lang/compiler-builtins |
 | `linebender_resource_handle` | 0.1.1 | Apache-2.0 OR MIT | https://github.com/linebender/raw_resource_handle |
+| `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/linux-raw-sys |
 | `litrs` | 1.1.0 | MIT OR Apache-2.0 | https://github.com/LukasKalbertodt/litrs |
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | `log` | 0.4.33 | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
@@ -621,6 +624,7 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `phf_shared` | 0.11.3 | MIT | https://github.com/rust-phf/rust-phf |
 | `pico-args` | 0.5.0 | MIT | https://github.com/RazrFalcon/pico-args |
 | `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
+| `pkg-config` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/pkg-config-rs |
 | `png` | 0.17.16 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | `png` | 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
@@ -634,6 +638,7 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `pulldown-cmark` | 0.13.0 | MIT | https://github.com/raphlinus/pulldown-cmark |
 | `pxfm` | 0.1.30 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/pxfm |
 | `quick-error` | 2.0.1 | MIT/Apache-2.0 | http://github.com/tailhook/quick-error |
+| `quick-xml` | 0.41.0 | MIT | https://github.com/tafia/quick-xml |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote |
 | `rand` | 0.8.7 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | `rand_core` | 0.6.4 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
@@ -652,10 +657,12 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `rustc-hash` | 1.1.0 | Apache-2.0/MIT | https://github.com/rust-lang-nursery/rustc-hash |
 | `rustc-hash` | 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
 | `rustc_version` | 0.4.1 | MIT OR Apache-2.0 | https://github.com/djc/rustc-version-rs |
+| `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | https://github.com/dtolnay/rustversion |
 | `rustybuzz` | 0.20.1 | MIT | https://github.com/harfbuzz/rustybuzz |
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 | https://github.com/dtolnay/ryu |
 | `same-file` | 1.0.6 | Unlicense/MIT | https://github.com/BurntSushi/same-file |
+| `scoped-tls` | 1.0.1 | MIT/Apache-2.0 | https://github.com/alexcrichton/scoped-tls |
 | `scopeguard` | 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard |
 | `scraper` | 0.24.0 | ISC | https://github.com/causal-agent/scraper |
 | `selectors` | 0.31.0 | MPL-2.0 | https://github.com/servo/stylo |
@@ -684,9 +691,9 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `smallvec` | 1.15.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-smallvec |
 | `smol_str` | 0.3.7 | MIT OR Apache-2.0 | https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str |
 | `spirv` | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | https://github.com/gfx-rs/rspirv |
-| `sprite-pane` | 0.10.1 | MIT OR Apache-2.0 |  |
-| `sprite-ui` | 0.10.1 | (MIT OR Apache-2.0) AND Apache-2.0 |  |
-| `sprite-ui-macros` | 0.10.1 | MIT OR Apache-2.0 |  |
+| `sprite-pane` | 0.10.2 | MIT OR Apache-2.0 |  |
+| `sprite-ui` | 0.10.2 | (MIT OR Apache-2.0) AND Apache-2.0 |  |
+| `sprite-ui-macros` | 0.10.2 | MIT OR Apache-2.0 |  |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/stable_deref_trait |
 | `static_assertions` | 1.1.0 | MIT OR Apache-2.0 | https://github.com/nvzqz/static-assertions-rs |
 | `strict-num` | 0.1.1 | MIT | https://github.com/RazrFalcon/strict-num |
@@ -748,6 +755,12 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `wasm-bindgen-macro` | 0.2.131 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro |
 | `wasm-bindgen-macro-support` | 0.2.131 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support |
 | `wasm-bindgen-shared` | 0.2.131 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared |
+| `wayland-backend` | 0.3.17 | MIT | https://github.com/smithay/wayland-rs |
+| `wayland-client` | 0.31.15 | MIT | https://github.com/smithay/wayland-rs |
+| `wayland-protocols` | 0.32.13 | MIT | https://github.com/smithay/wayland-rs |
+| `wayland-scanner` | 0.31.11 | MIT | https://github.com/smithay/wayland-rs |
+| `wayland-server` | 0.31.14 | MIT | https://github.com/smithay/wayland-rs |
+| `wayland-sys` | 0.31.11 | MIT | https://github.com/smithay/wayland-rs |
 | `web-sys` | 0.3.108 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys |
 | `web_atoms` | 0.1.3 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | `weezl` | 0.1.12 | MIT OR Apache-2.0 | https://github.com/image-rs/weezl |

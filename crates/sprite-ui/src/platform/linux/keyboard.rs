@@ -259,6 +259,15 @@ impl Keyboard {
         self.show_preedit(String::new())
     }
 
+    /// Ends an unfinished sequence and keeps what was typed, because a mouse
+    /// button was pressed.
+    pub fn finish(&mut self) -> Option<KeyOutput> {
+        if let Some(compose) = &mut self.compose {
+            compose.reset();
+        }
+        (!self.preedit.is_empty()).then(|| KeyOutput::Commit(std::mem::take(&mut self.preedit)))
+    }
+
     fn show_preedit(&mut self, text: String) -> Option<KeyOutput> {
         if self.preedit == text {
             return None;
@@ -449,6 +458,7 @@ mod tests {
     const LEFT_CONTROL: u32 = 29;
     const A: u32 = 30;
     const SEMICOLON: u32 = 39;
+    const APOSTROPHE: u32 = 40;
     const LEFT_SHIFT: u32 = 42;
     const C: u32 = 46;
     const COMMA: u32 = 51;
@@ -692,6 +702,16 @@ mod tests {
         assert_eq!(tap(&mut keyboard, E, 0), []);
         assert_eq!(tap(&mut keyboard, Q, 0), [commit("≠ no")]);
         assert_eq!(typed(&mut keyboard, Q, 0).0, "q");
+    }
+
+    #[test]
+    fn finishing_keeps_an_unfinished_accent() {
+        let mut keyboard = keyboard("us(intl)");
+        assert_eq!(keyboard.finish(), None);
+        assert_eq!(tap(&mut keyboard, APOSTROPHE, 0), [preedit("´")]);
+        assert_eq!(keyboard.finish(), Some(commit("´")));
+        assert_eq!(keyboard.finish(), None);
+        assert_eq!(typed(&mut keyboard, E, 0), ("e".into(), Some("e".into())));
     }
 
     #[test]

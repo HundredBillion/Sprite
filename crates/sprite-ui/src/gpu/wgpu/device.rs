@@ -154,7 +154,7 @@ pub(super) fn create_surface(
 ) -> Result<wgpu::Surface<'static>, GpuError> {
     instance
         .create_surface(Arc::clone(window))
-        .map_err(|error| GpuError::Backend(format!("cannot draw to the window: {error}")))
+        .map_err(|error| GpuError::Backend(format!("the window needs a Vulkan driver: {error}")))
 }
 
 /// Chooses how frames reach the window.

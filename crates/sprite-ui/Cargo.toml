@@ -43,7 +43,14 @@ objc2-quartz-core = { workspace = true }
 cosmic-text = { workspace = true }
 unicode-script = { workspace = true }
 wgpu = { workspace = true }
+rustix = { workspace = true }
+wayland-client = { workspace = true }
+wayland-protocols = { workspace = true }
 xkbcommon = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { workspace = true, features = ["server"] }
+wayland-server = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
