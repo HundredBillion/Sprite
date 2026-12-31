@@ -157,6 +157,21 @@ impl WindowInner {
         }
     }
 
+    /// Where the text cursor is: its left, top, width and height.
+    pub(super) fn cursor_area(&self) -> Option<[i32; 4]> {
+        let mut area = None;
+        self.with_input_handler(|handler| area = handler.bounds_for_range(0..0));
+        area.map(|area| {
+            let edges = [
+                area.origin.x,
+                area.origin.y,
+                area.size.width,
+                area.size.height,
+            ];
+            edges.map(|edge| edge.0.round() as i32)
+        })
+    }
+
     /// Asks the compositor to say when the next frame should be drawn. This
     /// takes effect with the next commit.
     fn request_frame(&self, state: &mut State) {

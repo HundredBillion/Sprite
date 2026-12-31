@@ -12,6 +12,7 @@
 mod client;
 mod clipboard;
 mod links;
+mod text_input;
 mod window;
 
 #[cfg(test)]

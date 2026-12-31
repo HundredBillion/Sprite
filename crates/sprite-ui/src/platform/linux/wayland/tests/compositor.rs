@@ -23,6 +23,10 @@ use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_man
     self, WpFractionalScaleManagerV1,
 };
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_v1::WpFractionalScaleV1;
+use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::{
+    self, ZwpTextInputManagerV3,
+};
+use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{self, ZwpTextInputV3};
 use wayland_protocols::wp::viewporter::server::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::server::wp_viewporter::{self, WpViewporter};
 use wayland_protocols::xdg::activation::v1::server::xdg_activation_token_v1::{
@@ -99,6 +103,10 @@ pub struct WindowState {
     pub pointer_shape: Option<u32>,
     /// The forms in which the application offers what it copied.
     pub copied_types: Vec<String>,
+    /// The text cursor's place that the input method was told last, and how
+    /// often input methods were turned on.
+    pub text_cursor: Option<(i32, i32, i32, i32)>,
+    pub text_enabled: usize,
     /// Whether the application finished taking dropped files.
     pub drop_finished: bool,
 }
@@ -123,6 +131,7 @@ struct State {
     pointer: Option<WlPointer>,
     data_device: Option<WlDataDevice>,
     data_source: Option<WlDataSource>,
+    text_input: Option<ZwpTextInputV3>,
     offered: Offered,
     /// Pipes that the silent program keeps open.
     unanswered: Vec<OwnedFd>,
@@ -158,6 +167,7 @@ impl Compositor {
         handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
         handle.create_global::<State, WpCursorShapeManagerV1, ()>(1, ());
         handle.create_global::<State, XdgActivationV1, ()>(1, ());
+        handle.create_global::<State, ZwpTextInputManagerV3, ()>(1, ());
         if offers.fractional_scale {
             handle.create_global::<State, WpFractionalScaleManagerV1, ()>(1, ());
         }
@@ -299,6 +309,33 @@ impl Compositor {
         device.drop();
     }
 
+    pub fn focus_text_input(&self) {
+        let server = self.server();
+        let surface = server.state.surface.as_ref().expect("window");
+        let input = server.state.text_input.as_ref().expect("text input");
+        input.enter(surface);
+    }
+
+    pub fn leave_text_input(&self) {
+        let server = self.server();
+        let surface = server.state.surface.as_ref().expect("window");
+        let input = server.state.text_input.as_ref().expect("text input");
+        input.leave(surface);
+    }
+
+    /// Sends what an input method makes of some keys.
+    pub fn compose(&self, finished: Option<&str>, unfinished: Option<&str>) {
+        let server = self.server();
+        let input = server.state.text_input.as_ref().expect("text input");
+        if let Some(text) = unfinished {
+            input.preedit_string(Some(text.to_owned()), 0, 0);
+        }
+        if let Some(text) = finished {
+            input.commit_string(Some(text.to_owned()));
+        }
+        input.done(1);
+    }
+
     pub fn move_pointer(&self, x: f64, y: f64) {
         wait_until("a pointer", || self.server().state.pointer.is_some());
         let server = self.server();
@@ -415,6 +452,7 @@ global!(WpFractionalScaleManagerV1);
 global!(WlDataDeviceManager);
 global!(WpCursorShapeManagerV1);
 global!(XdgActivationV1);
+global!(ZwpTextInputManagerV3);
 
 impl GlobalDispatch<WlSeat, ()> for State {
     fn bind(
@@ -588,6 +626,23 @@ impl Dispatch<XdgActivationTokenV1, ()> for State {
         }
     }
 }
+
+requests!(ZwpTextInputManagerV3, |state, request, init| {
+    if let zwp_text_input_manager_v3::Request::GetTextInput { id, .. } = request {
+        state.text_input = Some(init.init(id, ()));
+    }
+});
+
+requests!(ZwpTextInputV3, |state, request, _init| match request {
+    zwp_text_input_v3::Request::Enable => state.window.text_enabled += 1,
+    zwp_text_input_v3::Request::SetCursorRectangle {
+        x,
+        y,
+        width,
+        height,
+    } => state.window.text_cursor = Some((x, y, width, height)),
+    _ => {}
+});
 
 requests!(WpFractionalScaleManagerV1, |state, request, init| {
     if let wp_fractional_scale_manager_v1::Request::GetFractionalScale { id, .. } = request {

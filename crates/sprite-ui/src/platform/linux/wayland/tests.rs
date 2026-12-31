@@ -17,7 +17,7 @@ use super::{WaylandPlatform, links};
 use crate::app::{App, AppContext as _, Application, Context};
 use crate::element::{InteractiveElement as _, IntoElement, ParentElement as _};
 use crate::focus::FocusHandle;
-use crate::geometry::{Bounds, Pixels, Point, px, size};
+use crate::geometry::{Bounds, Pixels, Point, point, px, size};
 use crate::input::{EntityInputHandler, ExternalPaths, UTF16Selection};
 use crate::platform::linux::Keyboard;
 use crate::platform::{ClipboardItem, TitlebarOptions, WindowBounds, WindowOptions};
@@ -32,6 +32,8 @@ struct Editor {
     focus: FocusHandle,
     log: Log,
     marked: Option<Range<usize>>,
+    /// How many times text arrived. Each moves the cursor.
+    typed: usize,
     seen: Option<(f32, f32, f32)>,
 }
 
@@ -100,6 +102,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         self.marked = None;
+        self.typed += 1;
         self.note(format!("text {text}"));
         match text {
             "o" => cx.open_url("https://example.com/"),
@@ -137,7 +140,8 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        None
+        let left = px(self.typed as f32 * 10.0);
+        Some(Bounds::new(point(left, px(5.0)), size(px(10.0), px(20.0))))
     }
 
     fn character_index_for_point(
@@ -195,6 +199,7 @@ fn open(cx: &mut App, log: Log) {
             focus,
             log,
             marked: None,
+            typed: 0,
             seen: None,
         })
     })
@@ -447,4 +452,59 @@ fn the_pointer_changes_over_links_and_back() {
         compositor.wait("an arrow again", is(Shape::Default));
         compositor.close();
     });
+}
+
+#[test]
+fn an_input_method_types_each_text_once() {
+    let log = run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.focus_text_input();
+        compositor.wait("the cursor", |window| {
+            window.text_cursor == Some((0, 5, 10, 20))
+        });
+        compositor.compose(None, Some("ni"));
+        compositor.compose(None, Some("nih"));
+        // Finishing a word can start the next one.
+        compositor.compose(Some("你"), Some("h"));
+        compositor.compose(Some("好"), None);
+        // An ordinary key that the input method sends as text.
+        compositor.compose(Some("a"), None);
+        wait_for_line(log, "text a");
+        compositor.wait("the cursor to move", |window| {
+            window.text_cursor == Some((30, 5, 10, 20))
+        });
+        compositor.close();
+    });
+    assert_eq!(
+        log[1..],
+        [
+            "marked ni",
+            "marked nih",
+            "text 你",
+            "marked h",
+            "text 好",
+            "text a"
+        ]
+    );
+}
+
+#[test]
+fn unfinished_text_goes_away_with_a_click_or_the_keyboard() {
+    let log = run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.focus_text_input();
+        compositor.compose(None, Some("ni"));
+        wait_for_line(log, "marked ni");
+        compositor.click(300.0, 10.0);
+        compositor.wait("a fresh start", |window| window.text_enabled == 2);
+        compositor.compose(None, Some("hao"));
+        compositor.leave_text_input();
+        compositor.type_key(compositor::A);
+        wait_for_line(log, "text a");
+        compositor.close();
+    });
+    assert_eq!(
+        log[1..],
+        ["marked ni", "text ", "marked hao", "text ", "text a"]
+    );
 }

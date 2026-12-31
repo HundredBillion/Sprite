@@ -46,6 +46,7 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 use super::clipboard::Clipboard;
 use super::links;
+use super::text_input::TextInput;
 use super::window::{WaylandWindow, WindowInner};
 use crate::geometry::{Bounds, Pixels, Point, Size, point, px, size};
 use crate::input::{
@@ -287,6 +288,7 @@ struct Shared {
     outputs: RefCell<HashMap<ObjectId, Output>>,
     seat: RefCell<Seat>,
     clipboard: RefCell<Clipboard>,
+    text_input: RefCell<TextInput>,
     /// Tests have no compositor that can show frames.
     #[cfg(test)]
     draws: Cell<bool>,
@@ -300,6 +302,7 @@ impl Client {
     ) -> Result<Self> {
         let bound = Rc::new(Globals::bind(globals, queue)?);
         let clipboard = Clipboard::new(globals, &bound.seat, queue);
+        let text_input = TextInput::new(globals, &bound.seat, queue);
         let this = Self(Rc::new(Shared {
             connection: connection.clone(),
             globals: bound,
@@ -317,6 +320,7 @@ impl Client {
                 serial: 0,
             }),
             clipboard: RefCell::new(clipboard),
+            text_input: RefCell::new(text_input),
             #[cfg(test)]
             draws: Cell::new(true),
         }));
@@ -420,6 +424,10 @@ impl Client {
 
     pub fn clipboard(&self) -> &RefCell<Clipboard> {
         &self.0.clipboard
+    }
+
+    pub fn text_input(&self) -> &RefCell<TextInput> {
+        &self.0.text_input
     }
 
     pub fn copy(&self, item: ClipboardItem) {
@@ -588,6 +596,7 @@ impl Client {
         if let Some((window, unfinished)) = keyboard_window.zip(unfinished) {
             window.key(unfinished);
         }
+        self.stop_composing();
         let (window, event) = {
             let mut seat = self.0.seat.borrow_mut();
             let first_mouse = std::mem::take(&mut seat.just_entered);
@@ -714,6 +723,7 @@ impl Dispatch<WlCallback, ObjectId> for Client {
             && let Some(window) = this.window(surface)
         {
             window.frame();
+            this.follow_cursor(&window);
         }
     }
 }
