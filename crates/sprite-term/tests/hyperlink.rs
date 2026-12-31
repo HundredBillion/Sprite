@@ -376,3 +376,124 @@ fn a_url_the_terminal_wrapped_opens_whole_from_its_second_row() {
         );
     }
 }
+
+/// Explicit line breaks are different from a wrap recorded by the terminal.
+/// Right-align the first line against the real 80-column PTY edge.
+fn edge_link(first: &str, second: &str, expected: &str, joined: bool) {
+    let indent = 80 - first.len();
+    let output = format!("\\033[H{first:>80}\\r\\n{second}\\r\\nDONE\\r\\n");
+    let sprite_term::Spawned {
+        mut session,
+        events,
+        snapshots,
+    } = session(&output);
+    let events = EventPump::new(events);
+    let snapshots = SnapshotPump::new(snapshots);
+    events.expect_ready();
+    snapshots.wait_for("both URL rows", |frame| pane_text(frame).contains("DONE"));
+    for position in [
+        CellPosition {
+            row: 0,
+            column: indent as u16,
+        },
+        CellPosition { row: 1, column: 0 },
+    ] {
+        let TerminalEvent::Hyperlink { uri, span, .. } = ask_at(&mut session, &events, position)
+        else {
+            unreachable!()
+        };
+        let linked = position.row == 0 || joined;
+        assert_eq!(
+            uri.as_deref(),
+            linked.then_some(expected),
+            "{first} / {second} at {position:?}"
+        );
+        assert_eq!(
+            span.map(|s| s.rows),
+            linked.then_some(if joined { 2 } else { 1 })
+        );
+    }
+}
+
+#[test]
+fn hard_break_cannot_introduce_credentials_or_extend_a_complete_host() {
+    for next in [
+        "@example.net/path",
+        "src/main.rs",
+        ".example.net/x",
+        ":8443/path",
+        "m/path",
+    ] {
+        edge_link("https://example.org", next, "https://example.org", false);
+    }
+    edge_link("https://example.co", "m/path", "https://example.co", false);
+}
+
+#[test]
+fn incomplete_domain_suffix_can_finish_without_a_path() {
+    edge_link("https://example.c", "om", "https://example.com", true);
+    edge_link(
+        "https://example.c",
+        "om/path",
+        "https://example.com/path",
+        true,
+    );
+}
+
+#[test]
+fn ordinary_prose_does_not_extend_a_path() {
+    edge_link(
+        "https://example.org/x",
+        "next command",
+        "https://example.org/x",
+        false,
+    );
+}
+
+#[test]
+fn terminal_wrap_is_authoritative_even_after_a_complete_looking_host() {
+    // No CR/LF between ".co" and "m". The terminal supplies a wrap mark.
+    let sprite_term::Spawned {
+        mut session,
+        events,
+        snapshots,
+    } = session(&format!(
+        "\\033[H{:>80}m/path next\\r\\nDONE\\r\\n",
+        "https://example.co"
+    ));
+    let events = EventPump::new(events);
+    let snapshots = SnapshotPump::new(snapshots);
+    events.expect_ready();
+    snapshots.wait_for("wrapped URL", |frame| pane_text(frame).contains("DONE"));
+    for position in [
+        CellPosition { row: 0, column: 79 },
+        CellPosition { row: 1, column: 0 },
+    ] {
+        assert!(matches!(ask_at(&mut session,&events,position),
+            TerminalEvent::Hyperlink{uri:Some(uri),span:Some(span),..} if uri=="https://example.com/path" && span.rows==2));
+    }
+}
+
+#[test]
+fn adjacent_links_and_an_embedded_url_keep_their_own_click_targets() {
+    let sprite_term::Spawned {
+        mut session,
+        events,
+        snapshots,
+    } = session("\\033[Hhttp://a http://b https://c/?to=https://d HTTP://e\\r\\nDONE\\r\\n");
+    let events = EventPump::new(events);
+    let snapshots = SnapshotPump::new(snapshots);
+    events.expect_ready();
+    snapshots.wait_for("URLs", |frame| pane_text(frame).contains("DONE"));
+    for (column, expected) in [
+        (1, "http://a"),
+        (10, "http://b"),
+        (36, "https://c/?to=https://d"),
+        (44, "HTTP://e"),
+    ] {
+        assert_eq!(
+            ask_uri(&mut session, &events, column).as_deref(),
+            Some(expected)
+        );
+    }
+}

@@ -118,6 +118,14 @@ mod tests {
                 if mode == "drag" {
                     assert_eq!(frame.render.rows[20].cells[5].selected, i % 2 == 1);
                 }
+                if mode == "redraw" {
+                    let expected = if i % 2 == 0 {
+                        crate::SnapshotColor::Default
+                    } else {
+                        crate::SnapshotColor::Palette(4)
+                    };
+                    assert_eq!(frame.render.rows[99].cells[99].style.background, expected);
+                }
                 std::hint::black_box(frame);
             }
             samples.sort_unstable();
@@ -127,11 +135,20 @@ mod tests {
                 samples[10], samples[50], samples[90]
             );
         }
-        // Compare on one machine so runner speed does not set the threshold.
+        let [_, drag, redraw] = medians[..] else {
+            unreachable!()
+        };
         assert!(
-            medians[1] * 3 < medians[2],
+            drag * 12 < redraw,
             "selection regressed to full-grid work: {medians:?}"
         );
+        // The release gate runs on Apple silicon. Allow roughly double the
+        // measured times, independently, so slower redraws cannot mask a regression.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            assert!(drag <= 15_000, "selection took {drag} ns");
+            assert!(redraw <= 450_000, "full redraw took {redraw} ns");
+        }
     }
 
     #[test]

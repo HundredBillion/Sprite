@@ -8,6 +8,12 @@
 
 use std::sync::Arc;
 
+// The worker cadence test runs in its own process so other sessions cannot
+// contribute to its count of rows read through the content iterator.
+#[cfg(all(test, unix))]
+pub(crate) static CONTENT_ROWS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 use libghostty_vt::Terminal;
 use libghostty_vt::color::Rgb as RgbColor;
 use libghostty_vt::fmt::{Format, Formatter};
@@ -284,33 +290,48 @@ impl<'vt> Projector<'vt> {
         let mut pane_rows: Vec<PaneRow> = Vec::with_capacity(usize::from(size.rows()));
 
         {
-            previous_selection.resize(usize::from(size.rows()), None);
+            // Keep capacity across gestures, but no bounds to visit when idle.
+            if has_selection || !previous_selection.is_empty() {
+                previous_selection.resize(usize::from(size.rows()), None);
+            }
             let mut row_iteration = rows.update(&snapshot).map_err(vt("row_iterator"))?;
             let mut grapheme = String::new();
 
             while row_iteration.next().is_some() {
-                // Ghostty's render cache permits stale nonvisual metadata on clean rows.
-                let live_row = terminal
-                    .grid_ref(Point::Viewport(PointCoordinate {
-                        x: 0,
-                        y: render_rows.len() as u32,
-                    }))
-                    .map_err(vt("row_grid_ref"))?;
-                let raw_row = live_row.row().map_err(vt("raw_row"))?;
-                let wrapped = raw_row.is_wrapped().map_err(vt("row_is_wrapped"))?;
-                let prompt = match raw_row
-                    .semantic_prompt()
-                    .map_err(vt("row_semantic_prompt"))?
-                {
-                    libghostty_vt::screen::RowSemanticPrompt::None => PromptKind::None,
-                    libghostty_vt::screen::RowSemanticPrompt::Prompt => PromptKind::Prompt,
-                    libghostty_vt::screen::RowSemanticPrompt::Continuation => {
-                        PromptKind::Continuation
-                    }
-                };
+                let index = render_rows.len();
+                let old_row = reusable.and_then(|old| old.rows.get(index));
+                let old_pane = previous_pane.as_ref().and_then(|pane| pane.rows.get(index));
+                let (wrapped, prompt, dirty) =
+                    if selection_only && let (Some(row), Some(pane)) = (old_row, old_pane) {
+                        // The worker excludes output, scrolling and resizing in this batch.
+                        (row.wrapped, pane.prompt, false)
+                    } else {
+                        // Ghostty's render cache permits stale nonvisual metadata on clean rows.
+                        let live_row = terminal
+                            .grid_ref(Point::Viewport(PointCoordinate {
+                                x: 0,
+                                y: index as u32,
+                            }))
+                            .map_err(vt("row_grid_ref"))?;
+                        let raw_row = live_row.row().map_err(vt("raw_row"))?;
+                        let wrapped = raw_row.is_wrapped().map_err(vt("row_is_wrapped"))?;
+                        let prompt = match raw_row
+                            .semantic_prompt()
+                            .map_err(vt("row_semantic_prompt"))?
+                        {
+                            libghostty_vt::screen::RowSemanticPrompt::None => PromptKind::None,
+                            libghostty_vt::screen::RowSemanticPrompt::Prompt => PromptKind::Prompt,
+                            libghostty_vt::screen::RowSemanticPrompt::Continuation => {
+                                PromptKind::Continuation
+                            }
+                        };
 
-                let dirty = row_iteration.dirty().map_err(vt("row_dirty"))?;
-                let old_row = reusable.and_then(|old| old.rows.get(render_rows.len()));
+                        (
+                            wrapped,
+                            prompt,
+                            full_redraw || row_iteration.dirty().map_err(vt("row_dirty"))?,
+                        )
+                    };
                 // Ghostty updates row-local selection bounds independently of dirtiness.
                 // A failed traversal disables all reuse on retry, including these bounds.
                 let selection = if has_selection {
@@ -321,13 +342,10 @@ impl<'vt> Projector<'vt> {
                 } else {
                     None
                 };
-                let index = render_rows.len();
-                let selection_changed = previous_selection[index] != selection;
-                previous_selection[index] = selection;
-                let old_pane = previous_pane.as_ref().and_then(|pane| pane.rows.get(index));
-                // Selection changes alone can mark the entire Ghostty screen dirty.
-                // The worker rules out coalesced output, scrolling and resizing.
-                if (selection_only || (!dirty && !full_redraw))
+                let selection_changed = previous_selection
+                    .get_mut(index)
+                    .is_some_and(|old| std::mem::replace(old, selection) != selection);
+                if !dirty
                     && let Some(old) = old_row
                     && old.wrapped == wrapped
                     && let Some(old_pane) = old_pane
@@ -347,6 +365,8 @@ impl<'vt> Projector<'vt> {
                     });
                     continue;
                 }
+                #[cfg(all(test, unix))]
+                CONTENT_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 row_cells.clear();
                 row_cells.reserve(usize::from(size.cols()));
                 row_text.clear();
@@ -459,6 +479,9 @@ impl<'vt> Projector<'vt> {
             }
         }
 
+        if !has_selection {
+            previous_selection.clear();
+        }
         snapshot.clean().map_err(vt("render_set_dirty"))?;
 
         // Taken from the same terminal, in the same call, as the rows above: an

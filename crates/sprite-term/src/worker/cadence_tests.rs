@@ -514,3 +514,70 @@ fn bounded_release_probe() {
         }
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn dragging_and_clearing_selection_skips_content_rebuilds() {
+    isolated(
+        "worker::cadence_tests::dragging_and_clearing_selection_skips_content_rebuilds",
+        || {
+            use crate::{CellPosition, SelectionMode, snapshot::CONTENT_ROWS};
+            let config = SessionConfig::command(
+                "/bin/sh",
+                vec![
+                    "-c".into(),
+                    "printf 'selection ready'; read line; printf 'updated' ; read end".into(),
+                ],
+            );
+            let Spawned {
+                mut session,
+                mut snapshots,
+                events: _events,
+            } = TerminalSession::spawn(config).unwrap();
+            let ready = loop {
+                let frame = snapshots.next_blocking().unwrap();
+                if frame.pane.rows[0].text.contains("selection ready") {
+                    break frame;
+                }
+            };
+            assert!(CONTENT_ROWS.swap(0, Ordering::Relaxed) > 0);
+            for end in [3, 7, 2] {
+                session
+                    .send(TerminalCommand::Select {
+                        anchor: CellPosition { row: 0, column: 0 },
+                        head: CellPosition {
+                            row: 0,
+                            column: end,
+                        },
+                        mode: SelectionMode::Character,
+                        rectangle: false,
+                    })
+                    .unwrap();
+                let frame = snapshots.next_blocking().unwrap();
+                assert!(frame.render.rows[0].cells[usize::from(end)].selected);
+                assert!(!frame.render.rows[0].cells[usize::from(end) + 1].selected);
+                assert!(Arc::ptr_eq(&ready.render.rows[1], &frame.render.rows[1]));
+                assert_eq!(CONTENT_ROWS.load(Ordering::Relaxed), 0);
+            }
+            session.send(TerminalCommand::ClearSelection).unwrap();
+            let clear = snapshots.next_blocking().unwrap();
+            assert_eq!(ready.render.rows, clear.render.rows);
+            assert_eq!(CONTENT_ROWS.load(Ordering::Relaxed), 0);
+            session
+                .send(TerminalCommand::Input(b"go\n".to_vec()))
+                .unwrap();
+            loop {
+                let frame = snapshots.next_blocking().unwrap();
+                if frame
+                    .pane
+                    .rows
+                    .iter()
+                    .any(|row| row.text.contains("updated"))
+                {
+                    break;
+                }
+            }
+            assert!(CONTENT_ROWS.load(Ordering::Relaxed) > 0);
+        },
+    );
+}

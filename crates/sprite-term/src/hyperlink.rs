@@ -167,7 +167,18 @@ fn wrapped_url_at<F: FnMut(u16) -> Option<Line>>(
             let candidate = url_starts(&lines.get(row)?.cells[offset..]).next();
             let Some((start, end)) = candidate else { break };
             let (start, end) = (offset + start, offset + end);
-            offset = start + 1;
+            offset = end;
+            if row == position.row {
+                let column = usize::from(position.column);
+                if start > column {
+                    break;
+                }
+                if end <= column {
+                    continue;
+                }
+            } else if !cut_at_edge(&lines.get(row)?.cells, end) {
+                continue;
+            }
             if let Some(link) = follow_url(lines, row, start, end)
                 && link.1.contains(position)
             {
@@ -244,15 +255,9 @@ fn follow_url<F: FnMut(u16) -> Option<Line>>(
         while part_end < next.cells.len() && is_url_cell(next.cells[part_end]) {
             part_end += 1;
         }
-        // A hard newline followed by ordinary prose is not evidence
-        // of a split host. Keep explicit terminal wraps authoritative.
         let continuation = &next.cells[column..part_end];
-        if !soft {
-            let in_host = !uri.split_once("://")?.1.contains(['/', '?', '#']);
-            let has_path = continuation.iter().any(|c| matches!(c, '/' | '?' | '#'));
-            if continuation.windows(3).any(|s| s == [':', '/', '/']) || (in_host && !has_path) {
-                break;
-            }
+        if !soft && !application_wrap(&uri, continuation, &next.cells[part_end..]) {
+            break;
         }
         resume = Some(column);
         parts[count] = (at + 1, column, part_end);
@@ -283,6 +288,42 @@ fn follow_url<F: FnMut(u16) -> Option<Line>>(
         }
     };
     Some((uri, span))
+}
+
+/// An application break has no wrap marker. Require one token on the
+/// continuation line within this pane. Never extend a complete host, even
+/// when the next token looks like a path or contains user information.
+fn application_wrap(uri: &str, continuation: &[char], rest: &[char]) -> bool {
+    if rest
+        .iter()
+        .take_while(|c| !is_border(**c))
+        .any(|c| !c.is_whitespace())
+        || continuation.windows(3).any(|s| s == [':', '/', '/'])
+    {
+        return false;
+    }
+    let Some((_, address)) = uri.split_once("://") else {
+        return false;
+    };
+    if address.contains(['/', '?', '#']) {
+        return true;
+    }
+
+    // Allow a split like github.c + om/repo. A two-letter suffix
+    // (including .co) can already be a complete domain.
+    let Some((host, suffix)) = address.rsplit_once('.') else {
+        return false;
+    };
+    let tail = continuation
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()
+        .unwrap_or_default();
+    !host.is_empty()
+        && !host.contains(['@', ':', '\\'])
+        && suffix.len() == 1
+        && suffix.as_bytes()[0].is_ascii_alphabetic()
+        && (1..=62).contains(&tail.len())
+        && tail.iter().all(char::is_ascii_alphabetic)
 }
 
 /// Punctuation that ends a sentence rather than an address.
@@ -416,22 +457,33 @@ fn url_at(row: &[char], column: usize) -> Option<(String, usize, usize)> {
 /// Where each URL on a row starts, and where its cells end before closing
 /// punctuation is taken off.
 fn url_starts(row: &[char]) -> impl Iterator<Item = (usize, usize)> + '_ {
-    (0..row.len()).filter_map(|start| {
-        let scheme = ALLOWED_LINK_SCHEMES.iter().find(|scheme| {
-            row.get(start..start + scheme.len() + 3)
-                .is_some_and(|characters| {
-                    characters
-                        .iter()
-                        .copied()
-                        .map(|c| c.to_ascii_lowercase())
-                        .eq(scheme.chars().chain("://".chars()))
-                })
-        })?;
-        let mut end = start + scheme.len() + 3;
-        while end < row.len() && is_url_cell(row[end]) {
-            end += 1;
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        while offset < row.len() {
+            let start = offset;
+            offset += 1;
+            if !matches!(row[start], 'h' | 'H') {
+                continue;
+            }
+            let Some(scheme) = ALLOWED_LINK_SCHEMES.iter().find(|scheme| {
+                row.get(start..start + scheme.len() + 3)
+                    .is_some_and(|characters| {
+                        characters
+                            .iter()
+                            .copied()
+                            .map(|c| c.to_ascii_lowercase())
+                            .eq(scheme.chars().chain("://".chars()))
+                    })
+            }) else {
+                continue;
+            };
+            offset = start + scheme.len() + 3;
+            while offset < row.len() && is_url_cell(row[offset]) {
+                offset += 1;
+            }
+            return Some((start, offset));
         }
-        Some((start, end))
+        None
     })
 }
 
@@ -706,9 +758,9 @@ mod wrapped_url_tests {
 
     #[test]
     fn closing_punctuation_on_the_last_row_is_left_out() {
-        let lines = screen(24, &["(see https://example.co ", "m/x/y)."]);
+        let lines = screen(27, &["(see https://example.com/x/", "y)."]);
         assert_eq!(
-            uri(&lines, 1, 1).as_deref(),
+            uri(&lines, 1, 0).as_deref(),
             Some("https://example.com/x/y")
         );
     }
