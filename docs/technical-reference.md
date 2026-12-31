@@ -88,6 +88,11 @@ over a local socket, and get back something with a schema.
 
 ## Install
 
+> **Linux: use v0.9.1 for now.** v0.10.0 and later can't open a window on Linux
+> until [#192](https://github.com/HundredBillion/Sprite/issues/192) is done.
+> Installing from a newer checkout replaces a working Sprite with one that
+> doesn't open. Run `git checkout v0.9.1` first.
+
 On Arch, from a checkout:
 
 ```sh
@@ -528,7 +533,9 @@ pane's font and cell size, and the theme styles it by highlight-group name:
 
 ## Platform
 
-Linux is the supported platform and the one this is tested on.
+Up to v0.9.1, Linux is the supported platform and the one this is tested on.
+v0.10.0 and later open a window only on macOS until
+[#192](https://github.com/HundredBillion/Sprite/issues/192) is done.
 
 macOS builds. Its socket tests used to fail there, and the cause was
 Sprite's own: a socket-path guard set at a flat 100 bytes, stricter than either
