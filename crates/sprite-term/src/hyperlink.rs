@@ -44,10 +44,21 @@ pub(crate) struct ResolvedHyperlink {
 pub(crate) fn resolve_hyperlink(
     terminal: &Terminal<'_, '_>,
     position: CellPosition,
+    frame: Option<&crate::RenderSnapshot>,
 ) -> Option<ResolvedHyperlink> {
     let columns = usize::from(terminal.cols().ok()?);
     let height = terminal.rows().ok()?;
     let mut lines = Lines::new(|row| {
+        if let Some(line) = frame.and_then(|frame| frame.rows.get(usize::from(row))) {
+            return Some(Line {
+                cells: line
+                    .cells
+                    .iter()
+                    .map(|cell| cell.text.as_str().chars().next().unwrap_or(' '))
+                    .collect(),
+                soft_wrapped: line.wrapped,
+            });
+        }
         (row < height)
             .then(|| read_line(terminal, row, columns))
             .flatten()
@@ -104,23 +115,25 @@ fn read_line(terminal: &Terminal<'_, '_>, row: u16, columns: usize) -> Option<Li
 /// The visible rows, each read once and only when asked for.
 struct Lines<F> {
     read: F,
-    read_rows: std::collections::HashMap<u16, Option<Line>>,
+    // Search up to seven rows above and below the clicked cell.
+    read_rows: [Option<(u16, Option<Line>)>; 2 * MOST_ROWS as usize - 1],
 }
 
 impl<F: FnMut(u16) -> Option<Line>> Lines<F> {
     fn new(read: F) -> Self {
         Self {
             read,
-            read_rows: std::collections::HashMap::new(),
+            read_rows: std::array::from_fn(|_| None),
         }
     }
 
     fn get(&mut self, row: u16) -> Option<&Line> {
-        let read = &mut self.read;
-        self.read_rows
-            .entry(row)
-            .or_insert_with(|| read(row))
-            .as_ref()
+        let index = usize::from(row) % self.read_rows.len();
+        let slot = &mut self.read_rows[index];
+        if slot.as_ref().is_none_or(|(key, _)| *key != row) {
+            *slot = Some((row, (self.read)(row)));
+        }
+        slot.as_ref()?.1.as_ref()
     }
 }
 
@@ -148,8 +161,24 @@ fn wrapped_url_at<F: FnMut(u16) -> Option<Line>>(
     let lowest = position.row.saturating_sub(MOST_ROWS - 1);
     let mut row = position.row;
     loop {
-        let starts: Vec<(usize, usize)> = url_starts(&lines.get(row)?.cells).collect();
-        for (start, end) in starts {
+        // Release the row borrow before fetching continuation rows.
+        let mut offset = 0;
+        loop {
+            let candidate = url_starts(&lines.get(row)?.cells[offset..]).next();
+            let Some((start, end)) = candidate else { break };
+            let (start, end) = (offset + start, offset + end);
+            offset = end;
+            if row == position.row {
+                let column = usize::from(position.column);
+                if start > column {
+                    break;
+                }
+                if end <= column {
+                    continue;
+                }
+            } else if !cut_at_edge(&lines.get(row)?.cells, end) {
+                continue;
+            }
             if let Some(link) = follow_url(lines, row, start, end)
                 && link.1.contains(position)
             {
@@ -178,12 +207,13 @@ fn follow_url<F: FnMut(u16) -> Option<Line>>(
         .rposition(|cell| is_border(*cell))
         .map_or(0, |border| border + 1);
     // (row, start, end) of each row's part of the URL.
-    let mut parts = vec![(row, start, end)];
+    let mut parts = [(row, start, end); MOST_ROWS as usize];
+    let mut count = 1;
+    let mut uri = String::new();
+    uri.extend(&first.cells[start..end]);
     let mut resume: Option<usize> = None;
-    while parts.len() < usize::from(MOST_ROWS) {
-        let Some(&(at, _, part_end)) = parts.last() else {
-            break;
-        };
+    while count < parts.len() {
+        let (at, _, part_end) = parts[count - 1];
         // Every row the URL is cut on is cut at the same column.
         if part_end != end {
             break;
@@ -225,32 +255,26 @@ fn follow_url<F: FnMut(u16) -> Option<Line>>(
         while part_end < next.cells.len() && is_url_cell(next.cells[part_end]) {
             part_end += 1;
         }
-        resume = Some(column);
-        parts.push((at + 1, column, part_end));
-    }
-    // Closing punctuation belongs to the sentence, not the address.
-    let mut text: Vec<Vec<char>> = Vec::with_capacity(parts.len());
-    for &(at, from, to) in &parts {
-        text.push(lines.get(at)?.cells[from..to].to_vec());
-    }
-    loop {
-        let last = text.last_mut()?;
-        while last.last().is_some_and(|cell| TRAILING.contains(*cell)) {
-            last.pop();
-        }
-        if !last.is_empty() || text.len() == 1 {
+        let continuation = &next.cells[column..part_end];
+        if !soft && !application_wrap(&uri, continuation, &next.cells[part_end..]) {
             break;
         }
-        text.pop();
-        parts.pop();
+        resume = Some(column);
+        parts[count] = (at + 1, column, part_end);
+        count += 1;
+        uri.extend(continuation);
     }
-    let uri: String = text.iter().flatten().collect();
+    let mut removed = trim_sentence(&mut uri);
+    let parts = &parts[..count];
+    let mut last = count - 1;
+    while removed >= parts[last].2 - parts[last].1 {
+        removed -= parts[last].2 - parts[last].1;
+        last = last.checked_sub(1)?;
+    }
+    let last_end = parts[last].2 - removed;
     if !is_allowed_link(&uri) {
         return None;
     }
-    let last = parts.len() - 1;
-    let (_, last_start, _) = parts[last];
-    let last_end = last_start + text[last].len();
     let span = if last == 0 {
         crate::HyperlinkSpan::single(row, start as u16, last_end as u16)
     } else {
@@ -258,7 +282,7 @@ fn follow_url<F: FnMut(u16) -> Option<Line>>(
             row,
             start_column: start as u16,
             end_column: last_end as u16,
-            rows: parts.len() as u16,
+            rows: (last + 1) as u16,
             left_column: parts[1].1 as u16,
             right_column: end as u16,
         }
@@ -266,8 +290,66 @@ fn follow_url<F: FnMut(u16) -> Option<Line>>(
     Some((uri, span))
 }
 
+/// An application break has no wrap marker. Require one token on the
+/// continuation line within this pane. Never extend a complete host, even
+/// when the next token looks like a path or contains user information.
+fn application_wrap(uri: &str, continuation: &[char], rest: &[char]) -> bool {
+    if rest
+        .iter()
+        .take_while(|c| !is_border(**c))
+        .any(|c| !c.is_whitespace())
+        || continuation.windows(3).any(|s| s == [':', '/', '/'])
+    {
+        return false;
+    }
+    let Some((_, address)) = uri.split_once("://") else {
+        return false;
+    };
+    if address.contains(['/', '?', '#']) {
+        return true;
+    }
+
+    // Allow a split like github.c + om/repo. A two-letter suffix
+    // (including .co) can already be a complete domain.
+    let Some((host, suffix)) = address.rsplit_once('.') else {
+        return false;
+    };
+    let tail = continuation
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()
+        .unwrap_or_default();
+    !host.is_empty()
+        && !host.contains(['@', ':', '\\'])
+        && suffix.len() == 1
+        && suffix.as_bytes()[0].is_ascii_alphabetic()
+        && (1..=62).contains(&tail.len())
+        && tail.iter().all(char::is_ascii_alphabetic)
+}
+
 /// Punctuation that ends a sentence rather than an address.
-const TRAILING: &str = ".,!?;:)]}>";
+fn trim_sentence(uri: &mut String) -> usize {
+    let original = uri.len();
+    let mut pairs = [('(', ')', 0_i32), ('[', ']', 0), ('{', '}', 0)];
+    if uri.contains([')', ']', '}']) {
+        for c in uri.chars() {
+            for (open, close, balance) in &mut pairs {
+                *balance += i32::from(c == *open) - i32::from(c == *close);
+            }
+        }
+    }
+    while let Some(c) = uri.chars().next_back() {
+        if let Some((_, _, balance)) = pairs.iter_mut().find(|(_, close, _)| *close == c) {
+            if *balance >= 0 {
+                break;
+            }
+            *balance += 1;
+        } else if !".,!?;:>".contains(c) {
+            break;
+        }
+        uri.pop();
+    }
+    original - uri.len()
+}
 
 /// Whether text running to `end` stops there because the row ran out: only
 /// blanks, at most `EDGE_MARGIN` of them, lie between it and the last column
@@ -375,31 +457,41 @@ fn url_at(row: &[char], column: usize) -> Option<(String, usize, usize)> {
 /// Where each URL on a row starts, and where its cells end before closing
 /// punctuation is taken off.
 fn url_starts(row: &[char]) -> impl Iterator<Item = (usize, usize)> + '_ {
-    (0..row.len()).filter_map(|start| {
-        let scheme = ALLOWED_LINK_SCHEMES.iter().find(|scheme| {
-            row.get(start..start + scheme.len() + 3)
-                .is_some_and(|characters| {
-                    characters
-                        .iter()
-                        .copied()
-                        .eq(scheme.chars().chain("://".chars()))
-                })
-        })?;
-        let mut end = start + scheme.len() + 3;
-        while end < row.len() && is_url_cell(row[end]) {
-            end += 1;
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        while offset < row.len() {
+            let start = offset;
+            offset += 1;
+            if !matches!(row[start], 'h' | 'H') {
+                continue;
+            }
+            let Some(scheme) = ALLOWED_LINK_SCHEMES.iter().find(|scheme| {
+                row.get(start..start + scheme.len() + 3)
+                    .is_some_and(|characters| {
+                        characters
+                            .iter()
+                            .copied()
+                            .map(|c| c.to_ascii_lowercase())
+                            .eq(scheme.chars().chain("://".chars()))
+                    })
+            }) else {
+                continue;
+            };
+            offset = start + scheme.len() + 3;
+            while offset < row.len() && is_url_cell(row[offset]) {
+                offset += 1;
+            }
+            return Some((start, offset));
         }
-        Some((start, end))
+        None
     })
 }
 
 /// Every allowed URL printed on a row, with its cell span.
 fn visible_urls(row: &[char]) -> impl Iterator<Item = (String, usize, usize)> + '_ {
     url_starts(row).filter_map(|(start, mut end)| {
-        while end > start && TRAILING.contains(row[end - 1]) {
-            end -= 1;
-        }
-        let uri: String = row[start..end].iter().collect();
+        let mut uri: String = row[start..end].iter().collect();
+        end -= trim_sentence(&mut uri);
         is_allowed_link(&uri).then_some((uri, start, end))
     })
 }
@@ -505,6 +597,42 @@ mod wrapped_url_tests {
 
     fn uri(lines: &[Line], row: u16, column: u16) -> Option<String> {
         link(lines, row, column).map(|(uri, _)| uri)
+    }
+
+    #[test]
+    fn hard_break_does_not_extend_a_hostname() {
+        let lines = screen(19, &["https://example.org", "next command"]);
+        assert_eq!(uri(&lines, 0, 3).as_deref(), Some("https://example.org"));
+        assert_eq!(uri(&lines, 1, 1), None);
+        let links = screen(19, &["https://example.org", "https://example.net"]);
+        assert_eq!(uri(&links, 0, 3).as_deref(), Some("https://example.org"));
+        assert_eq!(uri(&links, 1, 3).as_deref(), Some("https://example.net"));
+    }
+
+    #[test]
+    fn hard_wrapped_host_at_column_zero_continues_into_a_path() {
+        let lines = screen(16, &["https://github.c", "om/org/repo"]);
+        for row in 0..2 {
+            assert_eq!(
+                uri(&lines, row, 2).as_deref(),
+                Some("https://github.com/org/repo")
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_balanced_delimiters() {
+        let lines = screen(50, &["(https://example.org/path_(x))."]);
+        assert_eq!(
+            uri(&lines, 0, 4).as_deref(),
+            Some("https://example.org/path_(x)")
+        );
+    }
+
+    #[test]
+    fn scheme_is_case_insensitive() {
+        let lines = screen(50, &["HtTpS://example.org"]);
+        assert_eq!(uri(&lines, 0, 4).as_deref(), Some("HtTpS://example.org"));
     }
 
     const PR: &str = "https://github.com/HundredBillion/scm.nvim/pull/21";
@@ -630,9 +758,9 @@ mod wrapped_url_tests {
 
     #[test]
     fn closing_punctuation_on_the_last_row_is_left_out() {
-        let lines = screen(24, &["(see https://example.co ", "m/x/y)."]);
+        let lines = screen(27, &["(see https://example.com/x/", "y)."]);
         assert_eq!(
-            uri(&lines, 1, 1).as_deref(),
+            uri(&lines, 1, 0).as_deref(),
             Some("https://example.com/x/y")
         );
     }

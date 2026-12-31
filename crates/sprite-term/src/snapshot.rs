@@ -8,6 +8,12 @@
 
 use std::sync::Arc;
 
+// The worker cadence test runs in its own process so other sessions cannot
+// contribute to its count of rows read through the content iterator.
+#[cfg(all(test, unix))]
+pub(crate) static CONTENT_ROWS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 use libghostty_vt::Terminal;
 use libghostty_vt::color::Rgb as RgbColor;
 use libghostty_vt::fmt::{Format, Formatter};
@@ -45,7 +51,8 @@ pub(crate) struct Projector<'vt> {
     previous: Option<Arc<RenderSnapshot>>,
     previous_pane: Option<Arc<PaneSnapshot>>,
     previous_screen: Option<ScreenKind>,
-    previous_selection: bool,
+    previous_selection: Vec<Option<(u16, u16)>>,
+    row_text: String,
     previous_rows_valid: bool,
     row_cells: Vec<RenderCell>,
     /// On Windows, the title the worker reports, which is not always the
@@ -59,6 +66,12 @@ pub(crate) struct Projector<'vt> {
 }
 
 impl Projector<'static> {
+    pub(crate) fn current_render(&self, generation: u64) -> Option<&RenderSnapshot> {
+        self.previous
+            .as_deref()
+            .filter(|frame| self.previous_rows_valid && frame.generation == generation)
+    }
+
     pub(crate) fn new() -> Result<Self, SessionError> {
         let render_state =
             RenderState::new().map_err(|error| SessionError::new("create_render_state", error))?;
@@ -77,7 +90,8 @@ impl Projector<'static> {
             previous: None,
             previous_pane: None,
             previous_screen: None,
-            previous_selection: false,
+            previous_selection: Vec::new(),
+            row_text: String::new(),
             previous_rows_valid: false,
             row_cells: Vec::new(),
             #[cfg(windows)]
@@ -192,6 +206,7 @@ impl<'vt> Projector<'vt> {
         generation: u64,
         size: ValidTerminalSize,
         has_selection: bool,
+        selection_only: bool,
         terminal: &Terminal<'vt, '_>,
     ) -> Result<SnapshotBundle, SessionError> {
         // A failed traversal may consume dirty flags before it replaces the owned snapshots.
@@ -211,6 +226,7 @@ impl<'vt> Projector<'vt> {
             previous_pane,
             previous_screen,
             previous_selection,
+            row_text,
             previous_rows_valid,
             row_cells,
             #[cfg(windows)]
@@ -274,45 +290,74 @@ impl<'vt> Projector<'vt> {
         let mut pane_rows: Vec<PaneRow> = Vec::with_capacity(usize::from(size.rows()));
 
         {
+            // Keep capacity across gestures, but no bounds to visit when idle.
+            if has_selection || !previous_selection.is_empty() {
+                previous_selection.resize(usize::from(size.rows()), None);
+            }
             let mut row_iteration = rows.update(&snapshot).map_err(vt("row_iterator"))?;
             let mut grapheme = String::new();
 
             while row_iteration.next().is_some() {
-                // Ghostty's render cache permits stale nonvisual metadata on clean rows.
-                let live_row = terminal
-                    .grid_ref(Point::Viewport(PointCoordinate {
-                        x: 0,
-                        y: render_rows.len() as u32,
-                    }))
-                    .map_err(vt("row_grid_ref"))?;
-                let raw_row = live_row.row().map_err(vt("raw_row"))?;
-                let wrapped = raw_row.is_wrapped().map_err(vt("row_is_wrapped"))?;
-                let prompt = match raw_row
-                    .semantic_prompt()
-                    .map_err(vt("row_semantic_prompt"))?
-                {
-                    libghostty_vt::screen::RowSemanticPrompt::None => PromptKind::None,
-                    libghostty_vt::screen::RowSemanticPrompt::Prompt => PromptKind::Prompt,
-                    libghostty_vt::screen::RowSemanticPrompt::Continuation => {
-                        PromptKind::Continuation
-                    }
-                };
+                let index = render_rows.len();
+                let old_row = reusable.and_then(|old| old.rows.get(index));
+                let old_pane = previous_pane.as_ref().and_then(|pane| pane.rows.get(index));
+                let (wrapped, prompt, dirty) =
+                    if selection_only && let (Some(row), Some(pane)) = (old_row, old_pane) {
+                        // The worker excludes output, scrolling and resizing in this batch.
+                        (row.wrapped, pane.prompt, false)
+                    } else {
+                        // Ghostty's render cache permits stale nonvisual metadata on clean rows.
+                        let live_row = terminal
+                            .grid_ref(Point::Viewport(PointCoordinate {
+                                x: 0,
+                                y: index as u32,
+                            }))
+                            .map_err(vt("row_grid_ref"))?;
+                        let raw_row = live_row.row().map_err(vt("raw_row"))?;
+                        let wrapped = raw_row.is_wrapped().map_err(vt("row_is_wrapped"))?;
+                        let prompt = match raw_row
+                            .semantic_prompt()
+                            .map_err(vt("row_semantic_prompt"))?
+                        {
+                            libghostty_vt::screen::RowSemanticPrompt::None => PromptKind::None,
+                            libghostty_vt::screen::RowSemanticPrompt::Prompt => PromptKind::Prompt,
+                            libghostty_vt::screen::RowSemanticPrompt::Continuation => {
+                                PromptKind::Continuation
+                            }
+                        };
 
-                let dirty = row_iteration.dirty().map_err(vt("row_dirty"))?;
-                let old_row = reusable.and_then(|old| old.rows.get(render_rows.len()));
-                // Selection bounds are updated independently of visual row dirtiness.
-                // Compare cells while a selection exists and on the first capture after clearing it.
+                        (
+                            wrapped,
+                            prompt,
+                            full_redraw || row_iteration.dirty().map_err(vt("row_dirty"))?,
+                        )
+                    };
+                // Ghostty updates row-local selection bounds independently of dirtiness.
+                // A failed traversal disables all reuse on retry, including these bounds.
+                let selection = if has_selection {
+                    row_iteration
+                        .selection()
+                        .map_err(vt("row_selection"))?
+                        .map(|r| (r.start_x, r.end_x))
+                } else {
+                    None
+                };
+                let selection_changed = previous_selection
+                    .get_mut(index)
+                    .is_some_and(|old| std::mem::replace(old, selection) != selection);
                 if !dirty
-                    && !full_redraw
-                    && !has_selection
-                    && !*previous_selection
                     && let Some(old) = old_row
                     && old.wrapped == wrapped
-                    && let Some(old_pane) = previous_pane
-                        .as_ref()
-                        .and_then(|pane| pane.rows.get(render_rows.len()))
+                    && let Some(old_pane) = old_pane
                 {
-                    render_rows.push(Arc::clone(old));
+                    let mut row = Arc::clone(old);
+                    if selection_changed {
+                        for (x, cell) in Arc::make_mut(&mut row).cells.iter_mut().enumerate() {
+                            cell.selected = selection
+                                .is_some_and(|(left, right)| (left..=right).contains(&(x as u16)));
+                        }
+                    }
+                    render_rows.push(row);
                     pane_rows.push(PaneRow {
                         text: old_pane.text.clone(),
                         wrapped,
@@ -320,16 +365,25 @@ impl<'vt> Projector<'vt> {
                     });
                     continue;
                 }
+                #[cfg(all(test, unix))]
+                CONTENT_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 row_cells.clear();
                 row_cells.reserve(usize::from(size.cols()));
-                let mut row_text = String::with_capacity(usize::from(size.cols()));
+                row_text.clear();
+                row_text.reserve(usize::from(size.cols()));
 
                 {
                     let mut cell_iteration =
                         cells.update(&row_iteration).map_err(vt("cell_iterator"))?;
 
-                    while cell_iteration.next().is_some() {
-                        let raw_cell = cell_iteration.raw_cell().map_err(vt("raw_cell"))?;
+                    for (x, raw_cell) in row_iteration
+                        .cells_raw()
+                        .map_err(vt("row_cells"))?
+                        .enumerate()
+                    {
+                        cell_iteration
+                            .next()
+                            .ok_or_else(|| SessionError::new("row_cells", "short cell iterator"))?;
                         let width = match raw_cell.wide().map_err(vt("cell_wide"))? {
                             CellWide::Narrow => CellWidth::Narrow,
                             CellWide::Wide => CellWidth::Wide,
@@ -357,17 +411,8 @@ impl<'vt> Projector<'vt> {
                                     color(style.bg_color)
                                 }
                             };
-                        // One FFI call per cell, so it is skipped entirely when
-                        // nothing is selected — the common case. Measured at ~1,900
-                        // calls per capture on a default grid, which was most of a
-                        // 30% regression in keystroke-to-snapshot latency.
-                        let selected = if has_selection {
-                            cell_iteration
-                                .is_selected()
-                                .map_err(vt("cell_is_selected"))?
-                        } else {
-                            false
-                        };
+                        let selected = selection
+                            .is_some_and(|(left, right)| (left..=right).contains(&(x as u16)));
 
                         // A spacer renders nothing and contributes no text: the
                         // wide character before it already occupies both columns.
@@ -411,11 +456,6 @@ impl<'vt> Projector<'vt> {
                     }
                 }
 
-                // The owned copy is complete, so this row no longer needs redrawing.
-                row_iteration
-                    .set_dirty(false)
-                    .map_err(vt("row_set_dirty"))?;
-
                 #[cfg(test)]
                 fail_capture_at(fail_capture, CaptureFailure::AfterRow(render_rows.len()))?;
 
@@ -430,16 +470,19 @@ impl<'vt> Projector<'vt> {
                 };
                 render_rows.push(row);
                 pane_rows.push(PaneRow {
-                    text: row_text.into(),
+                    text: old_pane
+                        .filter(|old| old.text.as_ref() == row_text.as_str())
+                        .map_or_else(|| Arc::from(row_text.as_str()), |old| Arc::clone(&old.text)),
                     wrapped,
                     prompt,
                 });
             }
         }
 
-        snapshot
-            .set_dirty(Dirty::Clean)
-            .map_err(vt("render_set_dirty"))?;
+        if !has_selection {
+            previous_selection.clear();
+        }
+        snapshot.clean().map_err(vt("render_set_dirty"))?;
 
         // Taken from the same terminal, in the same call, as the rows above: an
         // image drawn against text it never accompanied would be a frame that
@@ -465,7 +508,7 @@ impl<'vt> Projector<'vt> {
         });
         *previous = Some(Arc::clone(&render));
         *previous_screen = Some(screen);
-        *previous_selection = has_selection;
+
         let pane = Arc::new(PaneSnapshot {
             generation,
             size,
@@ -722,7 +765,9 @@ mod sharing_tests {
         size: ValidTerminalSize,
         selected: bool,
     ) -> SnapshotBundle {
-        projector.capture(1, size, selected, terminal).unwrap()
+        projector
+            .capture(1, size, selected, false, terminal)
+            .unwrap()
     }
 
     fn assert_oracle(
@@ -786,7 +831,7 @@ mod sharing_tests {
         let saved_pane = before.pane.as_ref().clone();
         terminal.vt_write(b"\x1b[1;1HX\x1b[3;1HY");
         projector.fail_capture = Some(failure);
-        let failed = projector.capture(1, size, false, &terminal);
+        let failed = projector.capture(1, size, false, false, &terminal);
         assert!(failed.is_err(), "fault must execute: {failure:?}");
         assert!(
             projector.fail_capture.is_none(),
@@ -853,7 +898,7 @@ mod sharing_tests {
         terminal
             .set_selection(Some(&Selection::new(start, end, false)))
             .unwrap();
-        let selected = capture(&mut projector, &terminal, size, true);
+        let selected = projector.capture(1, size, true, true, &terminal).unwrap();
         assert!(selected.render.rows[0].cells[0].selected);
         assert!(!Arc::ptr_eq(
             &before.render.rows[0],
@@ -865,7 +910,7 @@ mod sharing_tests {
         ));
         assert_oracle(&selected, &terminal, true);
         terminal.set_selection(None).unwrap();
-        let cleared = capture(&mut projector, &terminal, size, false);
+        let cleared = projector.capture(1, size, false, true, &terminal).unwrap();
         assert_eq!(cleared.render.rows, before.render.rows);
         assert!(!selected.render.rows[0].cells[3].selected);
         assert_oracle(&cleared, &terminal, false);

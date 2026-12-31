@@ -2050,6 +2050,7 @@ version = "0.10.2"
 dependencies = [
  "async-channel",
  "embed-resource",
+ "flate2",
  "image",
  "libc",
  "nix",
