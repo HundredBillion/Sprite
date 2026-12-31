@@ -348,6 +348,17 @@ jobs:
           cargo test --workspace --locked --offline --no-fail-fast
           cargo build --workspace --locked --offline
 
+      - name: Check full Sprite release size and selection cost
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --release -p sprite-app --bin sprite
+          bytes=$(stat -f %z target/release/sprite)
+          echo "Sprite macOS arm64 release size in bytes $bytes"
+          # Unsigned full release, with room for toolchain variation.
+          test "$bytes" -le 11450000
+          cargo test --locked --offline --release -p sprite-term --lib \
+            capture_benchmark::tests::projection_timings -- --exact --ignored --nocapture
+
       - name: Save Ghostty's Zig cache
         if: >-
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -517,3 +528,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & target\debug\sprite.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test the sideloaded ConPTY
+        timeout-minutes: 12
+        shell: pwsh
+        run: packaging\windows\test-conpty.ps1 -Bench target\debug\sprite-term-bench.exe

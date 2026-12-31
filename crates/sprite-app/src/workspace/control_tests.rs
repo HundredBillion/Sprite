@@ -33,6 +33,8 @@ fn private_runtime(module: &str, cx: &sprite_ui::TestAppContext) -> bool {
         &name,
         &[
             ("SPRITE_CONTROL_TEST_CHILD", name.as_ref()),
+            // A test launched inside Sprite must not target the parent window.
+            ("SPRITE_PANE", "".as_ref()),
             ("XDG_RUNTIME_DIR", directory.0.as_os_str()),
             ("TMPDIR", directory.0.as_os_str()),
             ("LOCALAPPDATA", directory.0.as_os_str()),

@@ -497,13 +497,45 @@ fn decode(
 }
 
 #[cfg(feature = "svg-surfaces")]
+fn bundled_font(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(344_000);
+    flate2::read::ZlibDecoder::new(data).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(feature = "svg-surfaces")]
+const FONTS: [&[u8]; 2] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/Regular.zlib")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/Bold.zlib")),
+];
+
+#[cfg(all(test, feature = "svg-surfaces"))]
+#[test]
+fn bundled_fonts_round_trip() -> std::io::Result<()> {
+    assert_eq!(
+        bundled_font(FONTS[0])?,
+        include_bytes!("../../assets/fonts/AdwaitaSans-Regular.ttf").as_slice()
+    );
+    assert_eq!(
+        bundled_font(FONTS[1])?,
+        include_bytes!("../../assets/fonts/AdwaitaSans-Bold.ttf").as_slice()
+    );
+    Ok(())
+}
+
+#[cfg(feature = "svg-surfaces")]
 fn build_font_db(load_system: bool) -> Arc<usvg::fontdb::Database> {
     let mut db = usvg::fontdb::Database::new();
     if load_system {
         db.load_system_fonts();
     }
-    db.load_font_data(include_bytes!("../../assets/fonts/AdwaitaSans-Regular.ttf").to_vec());
-    db.load_font_data(include_bytes!("../../assets/fonts/AdwaitaSans-Bold.ttf").to_vec());
+    for compressed in FONTS {
+        match bundled_font(compressed) {
+            Ok(bytes) => db.load_font_data(bytes),
+            Err(error) => tracing::warn!(%error, "could not load bundled SVG font"),
+        }
+    }
     db.set_sans_serif_family("Adwaita Sans");
     Arc::new(db)
 }

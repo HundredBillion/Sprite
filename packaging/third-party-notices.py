@@ -23,6 +23,9 @@ ROOTS = ("sprite-app", "sprite-term")
 # linked into the binary by libghostty-vt's build script, so its licence has to
 # be carried by hand.
 GHOSTTY_LICENSE = pathlib.Path("vendor/ghostty/LICENSE")
+# Not a Cargo package either: Microsoft's prebuilt ConPTY, installed beside
+# sprite.exe by packaging/windows/update.ps1.
+CONPTY_LICENSE = pathlib.Path("packaging/windows/LICENSE-conpty")
 
 
 def metadata():
@@ -92,6 +95,15 @@ def main():
         "full.\n\n```\n"
     )
     out.write(GHOSTTY_LICENSE.read_text())
+    out.write("```\n\n")
+
+    out.write("## Microsoft ConPTY\n\n")
+    out.write(
+        "Windows installs carry `conpty.dll` and `OpenConsole.exe` from Microsoft's\n"
+        "`Microsoft.Windows.Console.ConPTY` package, unmodified, beside\n"
+        "`sprite.exe`. They are built from <https://github.com/microsoft/terminal>.\n\n```\n"
+    )
+    out.write(CONPTY_LICENSE.read_text())
     out.write("```\n\n")
 
     assets = pathlib.Path("crates/sprite-app/assets/markdown")
