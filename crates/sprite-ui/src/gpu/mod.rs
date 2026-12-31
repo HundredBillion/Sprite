@@ -482,7 +482,8 @@ impl<T> RetirementRing<T> {
     }
 }
 
-/// Internal GPU backend contract implemented by `TestGpu` (M1c), `MetalGpu` (M2) and `WgpuGpu`.
+/// Internal GPU backend contract implemented by `TestGpu` (M1c), `MetalGpu` (M2),
+/// `WgpuGpu` and `SoftwareGpu`.
 pub trait GpuBackend {
     /// Begins recording commands for a frame of `viewport` size at `scale_factor`.
     fn begin_frame(&mut self, viewport: Size<DevicePixels>, scale_factor: f32);
@@ -716,14 +717,26 @@ pub mod atlas;
 #[cfg(target_os = "macos")]
 pub mod metal;
 
+#[cfg(any(target_os = "linux", windows, test))]
+mod shading;
+
+// The tests run everywhere so that it cannot fall behind the other renderers.
+#[cfg(any(windows, test))]
+pub mod software;
+
 #[cfg(target_os = "linux")]
 pub mod wgpu;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_gpu;
 
+#[cfg(all(test, target_os = "linux"))]
+mod renderers_agree;
+
 #[cfg(target_os = "macos")]
 pub use metal::MetalGpu;
+#[cfg(any(windows, test))]
+pub use software::SoftwareGpu;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_gpu::TestGpu;
 #[cfg(target_os = "linux")]
