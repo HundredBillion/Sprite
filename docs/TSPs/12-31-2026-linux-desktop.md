@@ -2862,8 +2862,8 @@ env -u SPRITE_PANE SPRITE_TEST_WATCHDOG_SECS=20 cargo test --workspace --locked 
 **Files:**
 - Modify: `README.md`, `docs/technical-reference.md`, `packaging/README.md`
 
-- [ ] **Step 1: With the owner, beside v0.9.1:** typing, `fcitx5`, copy and paste, file drop, links, Kitty graphics, SVG and Markdown images, sleep and wake, maximize, and scales 1, 1.25, 1.5 and 2.
-- [ ] **Step 2: Remove the notes that send Linux users to v0.9.1.** Keep one mention of the current package file name in the README, because `scripts/prepare_release.py` requires it.
+- [x] **Step 1: With the owner, beside v0.9.1:** typing, `fcitx5`, copy and paste, file drop, links, Kitty graphics, SVG and Markdown images, sleep and wake, maximize, and scales 1, 1.25, 1.5 and 2.
+- [x] **Step 2: Remove the notes that send Linux users to v0.9.1.** Keep one mention of the current package file name in the README, because `scripts/prepare_release.py` requires it.
 
 ## Checked in a hidden `sway` session
 

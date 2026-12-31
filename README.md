@@ -64,18 +64,15 @@ cd Sprite
 For a fixed release, select its tag from the [releases page](https://github.com/HundredBillion/Sprite/releases)
 and update the submodules before building.
 
-On **Linux, use v0.9.1**. Later versions replaced the UI framework and can't
-open a window on Linux yet; [#192](https://github.com/HundredBillion/Sprite/issues/192)
-tracks the work to bring it back. On **Arch Linux**, build and install v0.9.1
-with:
+On **Linux**, Sprite needs Wayland and a Vulkan driver; X11 is not supported yet.
+On **Arch Linux**, build and install your checkout with:
 
 ```sh
-git checkout v0.9.1
-(cd packaging && makepkg -si)
+packaging/update.sh
 ```
 
-Don't install `sprite-0.10.2-1-x86_64.pkg.tar.zst`, which the current recipe
-builds: it installs, but no window opens.
+Don't install `sprite-0.10.2-1-x86_64.pkg.tar.zst`, which `makepkg` builds from
+the v0.10.2 tag: v0.10.0 to v0.10.2 can't open a window on Linux.
 
 On **macOS**, fetch the build dependencies and install the app with:
 
