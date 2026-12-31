@@ -21,10 +21,11 @@ the dependency removes from Sprite.
 
 ## Current direct dependencies
 
-Eleven direct external runtime crates: ten exact version requirements and
+Eighteen direct external runtime crates: seventeen exact version requirements and
 `resvg` with a compatible `0.45.1` requirement. All resolved versions are locked
-in `Cargo.lock`. Test-only dependencies `flate2 =1.1.9` (`sprite-term`) and
-`proptest =1.10.0` (`sprite-app`) are separate from the runtime count.
+in `Cargo.lock`. Test-only dependencies `flate2 =1.1.9` (`sprite-term`),
+`proptest =1.10.0` (`sprite-app`) and `wayland-server =0.31.14` (`sprite-ui`, Linux
+only) are separate from the runtime count.
 
 ### `toml` `=0.8.23`
 
@@ -155,6 +156,110 @@ system fonts and bundled Adwaita Sans fonts for SVG text.
 compatible `0.45.x` releases; `Cargo.lock` currently resolves `0.45.1`.
 This is the exception to the exact-pin policy. Version or feature changes need
 SVG rendering and font validation; locked CI does not automatically update it.
+
+### `cosmic-text` `=0.19.0` (Linux only)
+
+**Capability.** Font discovery, text shaping with fallback fonts, and glyph
+rasterization for `sprite-ui` on Linux.
+
+**Not provided.** `resvg` draws text inside SVG images only. macOS uses CoreText.
+
+**Why not std.** The standard library has no font support.
+
+**Features.** Defaults off; `std`, `swash` (rasterization) and `fontconfig`
+(font folders from the user's Fontconfig settings) are enabled. Its `fontconfig`
+feature does not choose `monospace` as Fontconfig does, so Sprite runs `fc-match`
+for that.
+
+**License and source.** MIT OR Apache-2.0.
+<https://github.com/pop-os/cosmic-text>.
+
+**Pin and updates.** Exact pin. Updates can move or reshape glyphs, so they need
+the `platform::linux::text` tests and a look at real text on Linux.
+
+### `unicode-script` `=0.5.8` (Linux only)
+
+**Capability.** The `Script` type in `cosmic-text`'s `Fallback` trait, which
+Sprite implements to try color emoji before fonts with black and white ones.
+
+**Why not std.** `cosmic-text` does not re-export the type.
+
+**License and source.** MIT OR Apache-2.0.
+<https://github.com/unicode-rs/unicode-script>.
+
+**Pin and updates.** Exact pin, equal to the version `cosmic-text` resolves.
+
+### `wgpu` `=31.0.1` (Linux only)
+
+**Capability.** Drawing on Linux: `sprite-ui`'s renderer reaches Vulkan through
+it. macOS uses Metal directly.
+
+**Why not std.** The standard library has no GPU access. Calling Vulkan directly
+would leave Sprite to own its memory, synchronization and validation code.
+
+**Features.** Defaults off; `std`, `vulkan` and `wgsl` (the shader language) are
+enabled. OpenGL, which it could fall back to, is off.
+
+**License and source.** MIT OR Apache-2.0.
+<https://github.com/gfx-rs/wgpu>.
+
+**Pin and updates.** Exact pin. Major versions change the API often. Updates need
+the `gpu::wgpu` tests on a real GPU and on Mesa's software driver.
+
+### `xkbcommon` `=0.9.0` (Linux only)
+
+**Capability.** Reading the keyboard layout a Wayland compositor sends, and the
+user's dead key and Compose sequences.
+
+**Why not std.** The standard library has no keyboard support. Layouts and
+Compose files have formats of their own, and every Wayland compositor and
+toolkit reads them with this C library.
+
+**Features.** Defaults off. `wayland` would only map the layout's file into
+memory, and Sprite reads it instead. `x11` waits for the X11 decision.
+
+**License and source.** MIT. <https://github.com/rust-x-bindings/xkbcommon-rs>.
+It links the system's `libxkbcommon`, which the Arch package already requires.
+
+**Pin and updates.** Exact pin. Updates need the `platform::linux::keyboard`
+tests.
+
+### `wayland-client` `=0.31.15` and `wayland-protocols` `=0.32.13` (Linux only)
+
+**Capability.** Talking to the Wayland compositor: windows, displays, the
+keyboard and the pointer. `wayland-protocols` adds the parts that are not in the
+core protocol, such as title bars and fractional scales.
+
+**Why not std.** The standard library has no windowing. Wayland is a binary
+protocol whose code is generated from published descriptions.
+
+**Features.** `system` in `wayland-client` uses the system's `libwayland-client`,
+because the Vulkan driver needs its handles to show a window. `client`, `staging`
+and `unstable` in `wayland-protocols` include the protocols Sprite uses.
+
+**License and source.** MIT. <https://github.com/Smithay/wayland-rs>. The Arch
+package already requires `libwayland-client`.
+
+**Pin and updates.** Exact pins. Update both together, with `wayland-server`,
+which the tests use as a small compositor. Updates need the
+`platform::linux::wayland` tests and a run in a real session.
+
+### `rustix` `=1.1.6` (Linux only)
+
+**Capability.** Waiting for the compositor, a key repeat and other threads at
+once, with `poll` and `eventfd`.
+
+**Why not std.** The standard library cannot wait for more than one file.
+`libc` can, but only through `unsafe` calls. An event loop library such as
+`calloop` would add a second scheduler beside Sprite's own.
+
+**Features.** Defaults off; `std` and `event`.
+
+**License and source.** Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
+<https://github.com/bytecodealliance/rustix>.
+
+**Pin and updates.** Exact pin. 1.1.7 needs a newer `libc` than `sprite-app`
+pins, so update them together.
 
 ### `png` `=0.18.1`
 

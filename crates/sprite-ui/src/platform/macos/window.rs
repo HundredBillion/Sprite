@@ -1869,6 +1869,7 @@ mod tests {
             let win = MacWindow::open(
                 AnyWindowHandle::new(win_id, std::any::TypeId::of::<()>()),
                 WindowParams {
+                    app_id: None,
                     bounds: Bounds::new(point(px(20.0), px(20.0)), size(px(320.0), px(240.0))),
                     titlebar: None,
                     kind: crate::platform::WindowKind::Normal,

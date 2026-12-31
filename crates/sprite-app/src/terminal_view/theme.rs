@@ -127,7 +127,12 @@ struct FontCatalog(Option<AvailableFonts>);
 struct AvailableFonts {
     names: Vec<String>,
     fallback: SharedString,
+    /// What is wrong with `fallback`, when nothing better is installed.
+    complaint: Option<String>,
 }
+
+/// Bundled on Linux. It is proportional, so it is only better than no text.
+const LAST_RESORT: &str = "Adwaita Sans";
 
 impl sprite_ui::Global for FontCatalog {}
 
@@ -173,8 +178,18 @@ pub(super) fn chosen_family(
         .is_none_or(|catalog| catalog.0.is_none())
     {
         let names = enumerate_fonts(window, cx);
-        let fallback = monospace_family(&names);
-        cx.set_global(FontCatalog(Some(AvailableFonts { names, fallback })));
+        let fallback = window
+            .text_system()
+            .system_monospace_family()
+            .map_or_else(|| monospace_family(&names), Into::into);
+        let complaint = (fallback == LAST_RESORT).then(|| {
+            format!("no monospaced font is installed; {LAST_RESORT} will not line up in columns")
+        });
+        cx.set_global(FontCatalog(Some(AvailableFonts {
+            names,
+            fallback,
+            complaint,
+        })));
     }
     let Some(available) = cx.global::<FontCatalog>().0.as_ref() else {
         unreachable!("the font catalog was filled just above");
@@ -191,7 +206,10 @@ pub(super) fn chosen_family(
             )],
         );
     }
-    (available.fallback.clone(), Vec::new())
+    (
+        available.fallback.clone(),
+        available.complaint.iter().cloned().collect(),
+    )
 }
 
 /// The first genuinely monospaced family the system offers.
@@ -208,6 +226,9 @@ fn monospace_family(available: &[String]) -> SharedString {
         .find(|name| name.to_lowercase().contains("mono"))
     {
         return found.clone().into();
+    }
+    if available.iter().any(|name| name == LAST_RESORT) {
+        return LAST_RESORT.into();
     }
     "monospace".into()
 }
@@ -700,6 +721,28 @@ mod fallback_admission_tests {
 #[cfg(test)]
 mod font_catalog_tests {
     use super::*;
+
+    #[sprite_ui::test]
+    fn a_proportional_last_resort_is_used_with_a_complaint(cx: &mut sprite_ui::TestAppContext) {
+        let cases = [
+            (vec!["Adwaita Sans", "Hack"], "Hack", 0),
+            (vec!["Adwaita Sans", "Some Serif"], "Adwaita Sans", 1),
+        ];
+        for (installed, expected, complaints) in cases {
+            cx.set_global(FontCatalog::default());
+            cx.set_global(FontDiscoveryProbe {
+                available: Some(installed.into_iter().map(Into::into).collect()),
+                ..Default::default()
+            });
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let (family, said) = chosen_family(window, None, cx);
+                assert_eq!(family, expected);
+                assert_eq!(said.len(), complaints);
+                TerminalView::failed("last resort font test".into(), family, window, cx)
+            });
+            let _ = cx;
+        }
+    }
 
     #[sprite_ui::test]
     fn equivalent_font_preferences_preserve_measurements(cx: &mut sprite_ui::TestAppContext) {

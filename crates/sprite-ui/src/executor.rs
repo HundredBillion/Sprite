@@ -1136,6 +1136,17 @@ impl ProdDispatcher {
         *self.fg_waker.lock() = waker;
     }
 
+    /// Runs the main-thread runnables that are waiting now. Those they add
+    /// wait for the next call, so a busy pane cannot hold up the window.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn run_waiting_main_thread(&self) {
+        for _ in 0..self.fg_rx.len() {
+            if let Ok(runnable) = self.fg_rx.try_recv() {
+                runnable.run();
+            }
+        }
+    }
+
     /// Drains and runs all queued main-thread runnables on the current thread.
     pub fn drain_main_thread(&self) -> usize {
         struct ResignalOnUnwind<'a> {

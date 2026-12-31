@@ -77,8 +77,9 @@ jobs:
             base-devel git curl ncurses python \
             less tmux \
             wayland libxkbcommon libx11 libxcb libxkbcommon-x11 \
-            mesa vulkan-icd-loader vulkan-headers \
-            fontconfig freetype2 openssl alsa-lib
+            mesa vulkan-icd-loader vulkan-headers vulkan-swrast \
+            fontconfig freetype2 openssl alsa-lib \
+            ttf-dejavu noto-fonts-emoji ttf-nerd-fonts-symbols-mono
           tic -V
 
       - name: Install the exact Zig

@@ -62,14 +62,21 @@ cd Sprite
 ```
 
 For a fixed release, select its tag from the [releases page](https://github.com/HundredBillion/Sprite/releases)
-and update the submodules before building. On **Arch Linux**, build and
-install the package with:
+and update the submodules before building.
+
+On **Linux, use v0.9.1**. Later versions replaced the UI framework and can't
+open a window on Linux yet; [#192](https://github.com/HundredBillion/Sprite/issues/192)
+tracks the work to bring it back. On **Arch Linux**, build and install v0.9.1
+with:
 
 ```sh
+git checkout v0.9.1
 (cd packaging && makepkg -si)
 ```
 
-The resulting x86-64 package is named `sprite-0.10.2-1-x86_64.pkg.tar.zst`.
+Don't install `sprite-0.10.2-1-x86_64.pkg.tar.zst`, which the current recipe
+builds: it installs, but no window opens.
+
 On **macOS**, fetch the build dependencies and install the app with:
 
 ```sh

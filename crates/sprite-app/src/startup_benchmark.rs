@@ -229,7 +229,7 @@ fn native(root: std::path::PathBuf, args: &[String]) {
         root.clone().into_os_string(),
     ];
     command.extend(args.iter().map(std::ffi::OsString::from));
-    Application::new().run(move |cx| {
+    Application::new().expect("open the display").run(move |cx| {
         let bounds = Bounds::centered(None, size(px(960.0), px(640.0)), cx);
         let window = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -1016,4 +1016,76 @@ mod tests {
             Some(WorkspaceAction::Focus(Direction::Left))
         );
     }
+
+    /// From a key on a real layout, through `xkbcommon`, to what Sprite does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_keys_reach_shortcuts_and_the_terminal() {
+        use crate::input::gpui_key_event;
+        use sprite_term::KeyAction;
+        use sprite_ui::platform::linux::{KeyOutput, Keyboard};
+
+        const SHIFT: u32 = 1;
+        const CONTROL: u32 = 1 << 2;
+        const ALT: u32 = 1 << 3;
+        const SUPER: u32 = 1 << 6;
+        const ALTGR: u32 = 1 << 7;
+
+        let press = |layout: &str, key: u32, modifiers: u32| {
+            let mut keyboard = Keyboard::for_test(layout, "");
+            keyboard.set_modifiers(modifiers, 0, 0, 0);
+            let output = keyboard.press(key, std::time::Instant::now());
+            let [KeyOutput::Key(event)] = output.as_slice() else {
+                panic!("expected one key, not {output:?}");
+            };
+            event.keystroke.clone()
+        };
+
+        use WorkspaceAction as Action;
+        for (layout, key, modifiers, action) in [
+            ("us", 26, SUPER, Action::Focus(Direction::Left)),
+            ("us", 27, SUPER, Action::Focus(Direction::Right)),
+            ("de", 9, SUPER | ALTGR, Action::Focus(Direction::Left)),
+            ("us", 17, SUPER, Action::Quit),
+            ("us", 20, CONTROL | SHIFT, Action::NewTab),
+            ("ru", 20, CONTROL | SHIFT, Action::NewTab),
+            ("us", 32, CONTROL | SHIFT, Action::SplitRight),
+            ("us", 13, CONTROL | SHIFT, Action::FontLarger),
+            ("us", 12, CONTROL | SHIFT, Action::FontSmaller),
+            ("us", 11, CONTROL | SHIFT, Action::FontReset),
+            ("us", 57, CONTROL | SHIFT, Action::CycleFocus),
+            ("us", 109, CONTROL | SHIFT, Action::NextTab),
+            (
+                "us",
+                105,
+                CONTROL | SHIFT | ALT,
+                Action::Resize(Direction::Left),
+            ),
+        ] {
+            assert_eq!(
+                workspace_action(&press(layout, key, modifiers)),
+                Some(action),
+                "{layout} key {key} with modifiers {modifiers}"
+            );
+        }
+
+        for (layout, key, modifiers, name, text) in [
+            ("us", 30, 0, "a", Some("a")),
+            ("us", 30, SHIFT, "a", Some("A")),
+            ("us", 46, CONTROL, "c", None),
+            ("ru", 46, CONTROL, "c", None),
+            ("ru", 46, 0, "с", Some("с")),
+            ("de", 9, ALTGR, "8", Some("[")),
+            ("us", 28, 0, "enter", None),
+            ("us", 103, 0, "up", None),
+            ("us", 63, 0, "f5", None),
+        ] {
+            let keystroke = press(layout, key, modifiers);
+            assert_eq!(workspace_action(&keystroke), None);
+            let event = gpui_key_event(&keystroke, KeyAction::Press);
+            assert_eq!(event.logical_key, name);
+            assert_eq!(event.text.as_deref(), text, "{layout} {name}");
+            assert_eq!(event.modifiers.control, modifiers & CONTROL != 0);
+        }
+    }
 }

@@ -25,12 +25,16 @@ use crate::geometry::{
 use crate::id::{EntityId, FontId, SlotAllocator, WindowId};
 use crate::input::{Capslock, DispatchEventResult, Modifiers, PlatformInput, PlatformInputHandler};
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
 /// Errors produced by [`Platform`], [`PlatformWindow`], and [`TextBackend`] operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlatformError {
+    /// No display server to open windows on.
+    NoDisplay(String),
     /// Window creation failed.
     WindowCreationFailed(String),
     /// Operation is unsupported on this platform or headless backend.
@@ -48,6 +52,7 @@ pub enum PlatformError {
 impl Display for PlatformError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoDisplay(msg) => f.write_str(msg),
             Self::WindowCreationFailed(msg) => write!(f, "window creation failed: {msg}"),
             Self::Unsupported(msg) => write!(f, "unsupported platform operation: {msg}"),
             Self::FontLoadFailed(msg) => write!(f, "font load failed: {msg}"),
@@ -614,6 +619,8 @@ impl Default for WindowOptions {
 /// Resolved parameters passed to [`Platform::open_window`].
 #[derive(Clone, Debug)]
 pub struct WindowParams {
+    /// Application name that compositor rules match (Linux).
+    pub app_id: Option<String>,
     /// Initial content bounds.
     pub bounds: Bounds<Pixels>,
     /// Titlebar options.
@@ -1358,6 +1365,11 @@ pub trait TextBackend: Send + Sync + 'static {
     /// Lists all available font family names.
     fn all_font_names(&self) -> Vec<String>;
 
+    /// The family the system uses for `monospace`, if it says and is right.
+    fn system_monospace_family(&self) -> Option<String> {
+        None
+    }
+
     /// Resolves a [`Font`] descriptor into a generational [`FontId`].
     fn resolve_font(&self, descriptor: &Font) -> Result<FontId>;
 
@@ -1427,12 +1439,18 @@ impl TextSystem {
             font_ids_by_font: RwLock::default(),
             font_metrics: RwLock::default(),
             wrapper_pool: Mutex::default(),
-            fallback_font_stack: vec![
-                font("Menlo"),
-                font("Helvetica"),
-                font("Arial"),
-                font(".SystemUIFont"),
-            ],
+            // Names listed here are also reported as installed, so Linux names
+            // only the one its backend always resolves.
+            fallback_font_stack: if cfg!(target_os = "linux") {
+                vec![font(".SystemUIFont")]
+            } else {
+                vec![
+                    font("Menlo"),
+                    font("Helvetica"),
+                    font("Arial"),
+                    font(".SystemUIFont"),
+                ]
+            },
         }
     }
 
@@ -1451,6 +1469,11 @@ impl TextSystem {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// The family the system uses for `monospace`, if it says and is right.
+    pub fn system_monospace_family(&self) -> Option<String> {
+        self.backend.system_monospace_family()
     }
 
     /// Registers font file data with the backend.

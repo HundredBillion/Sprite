@@ -281,15 +281,16 @@ pub struct Application {
 
 impl Application {
     /// Creates a desktop application backed by the native platform runtime.
-    pub fn new() -> Self {
+    ///
+    /// Fails on Linux if there is no Wayland compositor to connect to.
+    pub fn new() -> crate::platform::Result<Self> {
         #[cfg(target_os = "macos")]
-        {
-            Self::with_platform(Rc::new(crate::platform::macos::MacPlatform::new()))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Self::with_platform(Rc::new(HeadlessPlatform::new()))
-        }
+        let platform = crate::platform::macos::MacPlatform::new();
+        #[cfg(target_os = "linux")]
+        let platform = crate::platform::linux::WaylandPlatform::connect()?;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let platform = HeadlessPlatform::new();
+        Ok(Self::with_platform(Rc::new(platform)))
     }
 
     /// Creates a headless application suitable for tests and CLI tooling.
@@ -354,12 +355,6 @@ impl Application {
             let mut app = app_for_launch.borrow_mut();
             on_finish_launching(&mut app);
         }));
-    }
-}
-
-impl Default for Application {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1210,6 +1205,7 @@ impl App {
             });
 
         let params = WindowParams {
+            app_id: options.app_id.clone(),
             bounds,
             titlebar: options.titlebar.clone(),
             kind: options.kind,
