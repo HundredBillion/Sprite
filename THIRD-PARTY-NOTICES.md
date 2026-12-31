@@ -465,11 +465,12 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 
 ## Code adapted from GPUI
 
-`crates/sprite-ui/src/platform/linux/text.rs` is adapted from GPUI 0.2.2,
+`text.rs` and `keyboard.rs` in `crates/sprite-ui/src/platform/linux/` are
+adapted from GPUI 0.2.2,
 copyright Zed Industries, Inc., https://github.com/zed-industries/zed,
 under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 
-## Rust packages (336)
+## Rust packages (338)
 
 | Package | Version | Licence | Source |
 |---|---|---|---|
@@ -797,6 +798,8 @@ under Apache-2.0 only. The full text is in `LICENSE-APACHE`.
 | `winnow` | 1.0.4 | MIT | https://github.com/winnow-rs/winnow |
 | `winreg` | 0.10.1 | MIT | https://github.com/gentoo90/winreg-rs |
 | `winreg` | 0.55.0 | MIT | https://github.com/gentoo90/winreg-rs |
+| `xkbcommon` | 0.9.0 | MIT | https://github.com/rust-x-bindings/xkbcommon-rs |
+| `xkeysym` | 0.2.1 | MIT OR Apache-2.0 OR Zlib | https://github.com/notgull/xkeysym |
 | `xmlwriter` | 0.1.0 | MIT | https://github.com/RazrFalcon/xmlwriter |
 | `yazi` | 0.2.2 | Apache-2.0 OR MIT | https://github.com/dfrg/yazi |
 | `yoke` | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |

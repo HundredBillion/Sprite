@@ -21,7 +21,7 @@ the dependency removes from Sprite.
 
 ## Current direct dependencies
 
-Fourteen direct external runtime crates: thirteen exact version requirements and
+Fifteen direct external runtime crates: fourteen exact version requirements and
 `resvg` with a compatible `0.45.1` requirement. All resolved versions are locked
 in `Cargo.lock`. Test-only dependencies `flate2 =1.1.9` (`sprite-term`) and
 `proptest =1.10.0` (`sprite-app`) are separate from the runtime count.
@@ -204,6 +204,24 @@ enabled. OpenGL, which it could fall back to, is off.
 
 **Pin and updates.** Exact pin. Major versions change the API often. Updates need
 the `gpu::wgpu` tests on a real GPU and on Mesa's software driver.
+
+### `xkbcommon` `=0.9.0` (Linux only)
+
+**Capability.** Reading the keyboard layout a Wayland compositor sends, and the
+user's dead key and Compose sequences.
+
+**Why not std.** The standard library has no keyboard support. Layouts and
+Compose files have formats of their own, and every Wayland compositor and
+toolkit reads them with this C library.
+
+**Features.** Defaults off. `wayland` would only map the layout's file into
+memory, and Sprite reads it instead. `x11` waits for the X11 decision.
+
+**License and source.** MIT. <https://github.com/rust-x-bindings/xkbcommon-rs>.
+It links the system's `libxkbcommon`, which the Arch package already requires.
+
+**Pin and updates.** Exact pin. Updates need the `platform::linux::keyboard`
+tests.
 
 ### `png` `=0.18.1`
 

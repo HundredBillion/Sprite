@@ -43,6 +43,7 @@ objc2-quartz-core = { workspace = true }
 cosmic-text = { workspace = true }
 unicode-script = { workspace = true }
 wgpu = { workspace = true }
+xkbcommon = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
