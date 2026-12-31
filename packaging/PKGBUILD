@@ -19,6 +19,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/HundredBillion/Sprite"
 license=('MIT' 'Apache-2.0')
 depends=(
+    'fontconfig'
     'libxcb'
     'libxkbcommon'
     'libxkbcommon-x11'

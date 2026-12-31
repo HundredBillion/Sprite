@@ -3,7 +3,8 @@ name = "sprite-ui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# platform/linux/ holds code adapted from GPUI, which is Apache-2.0 only.
+license = "(MIT OR Apache-2.0) AND Apache-2.0"
 
 [lints]
 workspace = true
@@ -37,6 +38,10 @@ objc2-core-foundation = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-metal = { workspace = true }
 objc2-quartz-core = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cosmic-text = { workspace = true }
+unicode-script = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

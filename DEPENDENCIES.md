@@ -21,7 +21,7 @@ the dependency removes from Sprite.
 
 ## Current direct dependencies
 
-Eleven direct external runtime crates: ten exact version requirements and
+Thirteen direct external runtime crates: twelve exact version requirements and
 `resvg` with a compatible `0.45.1` requirement. All resolved versions are locked
 in `Cargo.lock`. Test-only dependencies `flate2 =1.1.9` (`sprite-term`) and
 `proptest =1.10.0` (`sprite-app`) are separate from the runtime count.
@@ -155,6 +155,38 @@ system fonts and bundled Adwaita Sans fonts for SVG text.
 compatible `0.45.x` releases; `Cargo.lock` currently resolves `0.45.1`.
 This is the exception to the exact-pin policy. Version or feature changes need
 SVG rendering and font validation; locked CI does not automatically update it.
+
+### `cosmic-text` `=0.19.0` (Linux only)
+
+**Capability.** Font discovery, text shaping with fallback fonts, and glyph
+rasterization for `sprite-ui` on Linux.
+
+**Not provided.** `resvg` draws text inside SVG images only. macOS uses CoreText.
+
+**Why not std.** The standard library has no font support.
+
+**Features.** Defaults off; `std`, `swash` (rasterization) and `fontconfig`
+(font folders from the user's Fontconfig settings) are enabled. Its `fontconfig`
+feature does not choose `monospace` as Fontconfig does, so Sprite runs `fc-match`
+for that.
+
+**License and source.** MIT OR Apache-2.0.
+<https://github.com/pop-os/cosmic-text>.
+
+**Pin and updates.** Exact pin. Updates can move or reshape glyphs, so they need
+the `platform::linux::text` tests and a look at real text on Linux.
+
+### `unicode-script` `=0.5.8` (Linux only)
+
+**Capability.** The `Script` type in `cosmic-text`'s `Fallback` trait, which
+Sprite implements to try color emoji before fonts with black and white ones.
+
+**Why not std.** `cosmic-text` does not re-export the type.
+
+**License and source.** MIT OR Apache-2.0.
+<https://github.com/unicode-rs/unicode-script>.
+
+**Pin and updates.** Exact pin, equal to the version `cosmic-text` resolves.
 
 ### `png` `=0.18.1`
 
