@@ -4,8 +4,9 @@
 #
 # Installs sprite.exe (GUI subsystem, no console flash from Start Menu) and
 # sprite.com (console shim prioritized by %PATHEXT% for CLI commands) side by
-# side into %LOCALAPPDATA%\Programs\Sprite, updates the user Path, and writes a
-# Start Menu shortcut.
+# side into %LOCALAPPDATA%\Programs\Sprite with Microsoft's ConPTY (conpty.dll
+# and OpenConsole.exe, see fetch-conpty.ps1), updates the user Path, and writes
+# a Start Menu shortcut.
 
 $ErrorActionPreference = "Stop"
 
@@ -33,6 +34,11 @@ try {
     rustc --edition 2024 -O -o target\release\sprite.com packaging\windows\sprite-shim.rs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    # Before anything installed is touched, so a failed download changes nothing.
+    Write-Host "==> preparing ConPTY"
+    $conptyDir = Join-Path $repoRoot "target\conpty\x64"
+    & (Join-Path $PSScriptRoot "fetch-conpty.ps1") -Destination $conptyDir
+
     $installDir = Join-Path $env:LOCALAPPDATA "Programs\Sprite"
     Write-Host "==> installing to $installDir"
     New-Item -ItemType Directory -Force -Path $installDir | Out-Null
@@ -40,6 +46,9 @@ try {
     try {
         Copy-Item -Path target\release\sprite.exe -Destination (Join-Path $installDir "sprite.exe") -Force
         Copy-Item -Path target\release\sprite.com -Destination (Join-Path $installDir "sprite.com") -Force
+        foreach ($name in @("conpty.dll", "OpenConsole.exe")) {
+            Copy-Item -Path (Join-Path $conptyDir $name) -Destination (Join-Path $installDir $name) -Force
+        }
     } catch {
         Write-Error "Failed to overwrite Sprite binaries in $installDir. Close any running Sprite windows and retry. Details: $($_.Exception.Message)"
         exit 1
