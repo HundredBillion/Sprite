@@ -3,30 +3,39 @@
 // Adapted for Sprite from GPUI 0.2.2, `src/platform/linux/wayland/clipboard.rs`
 // and `client.rs`, with Sprite's changes from v0.9.1:
 // https://github.com/zed-industries/zed.
-// Changed to give up on programs that do not answer, and to send copied text
-// from its own thread.
+// Changed to give up on programs that do not answer, to send copied text from
+// its own thread, and to read dropped files when they are dropped.
 
-//! Copying and pasting between programs.
+//! Copying and pasting between programs, and dropping files on a window.
 
+use std::ffi::OsString;
 use std::io::{PipeReader, Read as _, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+use wayland_client::backend::ObjectId;
 use wayland_client::globals::GlobalList;
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
-use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_seat::WlSeat;
-use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop, event_created_child};
+use wayland_client::{
+    Connection, Dispatch, Proxy as _, QueueHandle, WEnum, delegate_noop, event_created_child,
+};
 
 use super::client::Client;
+use crate::geometry::{Pixels, Point, point, px};
+use crate::input::{ExternalPaths, FileDropEvent, PlatformInput};
 use crate::platform::ClipboardItem;
 
 /// The names of plain text, the best first.
 const TEXT_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+const FILES_TYPE: &str = "text/uri-list";
 /// How long another program may stay silent while the window waits for it.
 const PATIENCE: Duration = Duration::from_secs(1);
 
@@ -34,6 +43,8 @@ const PATIENCE: Duration = Duration::from_secs(1);
 struct Offer {
     offer: WlDataOffer,
     types: Vec<String>,
+    /// Whether both programs agreed on what a drop does.
+    agreed: bool,
 }
 
 impl Offer {
@@ -95,6 +106,13 @@ fn read_all(mut reader: PipeReader, patience: Duration) -> Option<Vec<u8>> {
     }
 }
 
+/// Files held over a window.
+struct Drag {
+    offer: Offer,
+    surface: ObjectId,
+    position: Point<Pixels>,
+}
+
 pub(super) struct Clipboard {
     /// `None` if the compositor cannot share data between programs.
     device: Option<(WlDataDeviceManager, WlDataDevice)>,
@@ -107,6 +125,7 @@ pub(super) struct Clipboard {
     offers: Vec<Offer>,
     /// The compositor sends this only to the window with the keyboard.
     selection: Option<Offer>,
+    drag: Option<Drag>,
 }
 
 impl Clipboard {
@@ -122,6 +141,7 @@ impl Clipboard {
             source: None,
             offers: Vec::new(),
             selection: None,
+            drag: None,
         }
     }
 
@@ -155,8 +175,55 @@ impl Clipboard {
     }
 
     fn offer_mut(&mut self, offer: &WlDataOffer) -> Option<&mut Offer> {
-        self.offers.iter_mut().find(|have| have.offer == *offer)
+        self.offers
+            .iter_mut()
+            .chain(self.drag.as_mut().map(|drag| &mut drag.offer))
+            .find(|have| have.offer == *offer)
     }
+
+    /// Accepts files, and nothing else.
+    fn enter(&mut self, serial: u32, surface: ObjectId, position: Point<Pixels>, offer: Offer) {
+        if offer.has(FILES_TYPE) {
+            offer.offer.accept(serial, Some(FILES_TYPE.to_owned()));
+            offer.offer.set_actions(DndAction::Copy, DndAction::Copy);
+            self.drag = Some(Drag {
+                offer,
+                surface,
+                position,
+            });
+        }
+    }
+
+    /// Ends the drag and returns the dropped files.
+    fn drop_files(&mut self, connection: &Connection) -> Option<(Drag, Vec<PathBuf>)> {
+        let drag = self.drag.take()?;
+        let list = drag.offer.read(connection, FILES_TYPE);
+        if drag.offer.agreed {
+            drag.offer.offer.finish();
+        }
+        let paths: Vec<_> = list?.lines().filter_map(local_path).collect();
+        (!paths.is_empty()).then_some((drag, paths))
+    }
+}
+
+/// The file that a line of a file list names, if it is on this computer.
+fn local_path(line: &str) -> Option<PathBuf> {
+    let rest = line.trim_end().strip_prefix("file://")?;
+    let path = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path.starts_with('/') {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(if byte == b'%' {
+            let mut digit = || char::from(rest.next()?).to_digit(16);
+            u8::try_from(digit()? * 16 + digit()?).ok()?
+        } else {
+            byte
+        });
+    }
+    (!bytes.contains(&0)).then(|| OsString::from_vec(bytes).into())
 }
 
 /// Sends copied text to the program that pastes it, which may read slowly.
@@ -181,7 +248,7 @@ impl Dispatch<WlDataDevice, ()> for Client {
         _: &WlDataDevice,
         event: wl_data_device::Event,
         _: &(),
-        _: &Connection,
+        connection: &Connection,
         _: &QueueHandle<Self>,
     ) {
         let mut clipboard = this.clipboard().borrow_mut();
@@ -189,9 +256,43 @@ impl Dispatch<WlDataDevice, ()> for Client {
             wl_data_device::Event::DataOffer { id } => clipboard.offers.push(Offer {
                 offer: id,
                 types: Vec::new(),
+                agreed: false,
             }),
             wl_data_device::Event::Selection { id } => {
                 clipboard.selection = id.and_then(|id| clipboard.take_offer(&id));
+            }
+            wl_data_device::Event::Enter {
+                serial,
+                surface,
+                x,
+                y,
+                id,
+            } => {
+                if let Some(offer) = id.and_then(|id| clipboard.take_offer(&id)) {
+                    let position = point(px(x as f32), px(y as f32));
+                    clipboard.enter(serial, surface.id(), position, offer);
+                }
+            }
+            wl_data_device::Event::Motion { x, y, .. } => {
+                if let Some(drag) = &mut clipboard.drag {
+                    drag.position = point(px(x as f32), px(y as f32));
+                }
+            }
+            wl_data_device::Event::Leave => clipboard.drag = None,
+            wl_data_device::Event::Drop => {
+                let dropped = clipboard.drop_files(connection);
+                drop(clipboard);
+                if let Some((drag, paths)) = dropped
+                    && let Some(window) = this.window(&drag.surface)
+                {
+                    let position = drag.position;
+                    let paths = ExternalPaths::new(paths);
+                    window.input(PlatformInput::FileDrop(FileDropEvent::Entered {
+                        position,
+                        paths,
+                    }));
+                    window.input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
+                }
             }
             _ => {}
         }
@@ -215,8 +316,12 @@ impl Dispatch<WlDataOffer, ()> for Client {
         let Some(offer) = clipboard.offer_mut(offer) else {
             return;
         };
-        if let wl_data_offer::Event::Offer { mime_type } = event {
-            offer.types.push(mime_type);
+        match event {
+            wl_data_offer::Event::Offer { mime_type } => offer.types.push(mime_type),
+            wl_data_offer::Event::Action { dnd_action } => {
+                offer.agreed = dnd_action == WEnum::Value(DndAction::Copy);
+            }
+            _ => {}
         }
     }
 }
@@ -254,6 +359,21 @@ impl Dispatch<WlDataSource, ()> for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_local_files_have_paths() {
+        let path = |line| local_path(line).map(|path| path.to_string_lossy().into_owned());
+        assert_eq!(path("file:///a/b.txt\r").as_deref(), Some("/a/b.txt"));
+        assert_eq!(
+            path("file://localhost/a%20b/%C3%A9").as_deref(),
+            Some("/a b/é")
+        );
+        assert_eq!(path("file://elsewhere/a"), None);
+        assert_eq!(path("https://example.com/a"), None);
+        assert_eq!(path("# a comment"), None);
+        assert_eq!(path("file:///a%2"), None, "cut short");
+        assert_eq!(path("file:///a%00b"), None, "no file has this name");
+    }
 
     #[test]
     fn a_silent_program_does_not_hold_up_the_window() {

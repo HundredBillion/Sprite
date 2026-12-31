@@ -26,7 +26,7 @@ use wayland_server::backend::ClientData;
 use wayland_server::protocol::wl_callback::WlCallback;
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
 use wayland_server::protocol::wl_data_device::{self, WlDataDevice};
-use wayland_server::protocol::wl_data_device_manager::{self, WlDataDeviceManager};
+use wayland_server::protocol::wl_data_device_manager::{self, DndAction, WlDataDeviceManager};
 use wayland_server::protocol::wl_data_offer::{self, WlDataOffer};
 use wayland_server::protocol::wl_data_source::{self, WlDataSource};
 use wayland_server::protocol::wl_keyboard::{self, WlKeyboard};
@@ -86,6 +86,8 @@ pub struct WindowState {
     pub frames: usize,
     /// The forms in which the application offers what it copied.
     pub copied_types: Vec<String>,
+    /// Whether the application finished taking dropped files.
+    pub drop_finished: bool,
 }
 
 /// What another program offers.
@@ -267,6 +269,19 @@ impl Compositor {
         let mut text = String::new();
         reader.read_to_string(&mut text).expect("text");
         text
+    }
+
+    /// Drags something over the window and drops it at this place.
+    pub fn drop_at(&self, x: f64, y: f64, offered: Offered) {
+        let mut server = self.server();
+        let offer = server.introduce(offered);
+        let state = &server.state;
+        let device = state.data_device.as_ref().expect("device");
+        let surface = state.surface.as_ref().expect("window");
+        device.enter(1, surface, 0.0, 0.0, Some(&offer));
+        offer.action(DndAction::Copy);
+        device.motion(0, x, y);
+        device.drop();
     }
 
     pub fn click(&self, x: f64, y: f64) {
@@ -498,15 +513,15 @@ requests!(WlDataDevice, |state, request, _init| {
     }
 });
 
-requests!(WlDataOffer, |state, request, _init| {
-    if let wl_data_offer::Request::Receive { fd, .. } = request {
-        match &state.offered.data {
-            Some(data) => std::fs::File::from(fd)
-                .write_all(data.as_bytes())
-                .expect("send"),
-            None => state.unanswered.push(fd),
-        }
-    }
+requests!(WlDataOffer, |state, request, _init| match request {
+    wl_data_offer::Request::Receive { fd, .. } => match &state.offered.data {
+        Some(data) => std::fs::File::from(fd)
+            .write_all(data.as_bytes())
+            .expect("send"),
+        None => state.unanswered.push(fd),
+    },
+    wl_data_offer::Request::Finish => state.window.drop_finished = true,
+    _ => {}
 });
 
 requests!(WpFractionalScaleManagerV1, |state, request, init| {

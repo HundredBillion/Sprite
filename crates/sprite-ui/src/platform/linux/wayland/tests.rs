@@ -15,10 +15,10 @@ use wayland_server::protocol::wl_keyboard::KeyState;
 use self::compositor::{Compositor, Offered, Offers};
 use super::WaylandPlatform;
 use crate::app::{App, AppContext as _, Application, Context};
-use crate::element::{IntoElement, ParentElement as _};
+use crate::element::{InteractiveElement as _, IntoElement, ParentElement as _};
 use crate::focus::FocusHandle;
 use crate::geometry::{Bounds, Pixels, Point, px, size};
-use crate::input::{EntityInputHandler, UTF16Selection};
+use crate::input::{EntityInputHandler, ExternalPaths, UTF16Selection};
 use crate::platform::linux::Keyboard;
 use crate::platform::{ClipboardItem, TitlebarOptions, WindowBounds, WindowOptions};
 use crate::view::Render;
@@ -50,7 +50,10 @@ impl Render for Editor {
         }
         let editor = cx.entity();
         let focus = self.focus.clone();
-        div().size_full().child(
+        let files = cx.listener(|editor, paths: &ExternalPaths, _, _| {
+            editor.note(format!("files {:?}", paths.paths()));
+        });
+        div().size_full().on_drop(files).child(
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, cx| {
@@ -386,4 +389,25 @@ fn a_key_released_during_a_long_wait_does_not_repeat() {
     });
     let pastes = log.iter().filter(|line| *line == "pasted None").count();
     assert_eq!(pastes, 1, "{log:?}");
+}
+
+#[test]
+fn dropped_files_reach_the_window_and_other_things_do_not() {
+    let log = run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.drop_at(200.0, 50.0, text_offer(Some("file:///not/a/file")));
+        let files = "file:///a%20b\r\nhttps://example.com/\r\nfile:///c\r\n";
+        compositor.drop_at(
+            200.0,
+            50.0,
+            Offered {
+                types: vec!["text/plain", "text/uri-list"],
+                data: Some(files.to_owned()),
+            },
+        );
+        wait_for_line(log, "files [\"/a b\", \"/c\"]");
+        compositor.wait("the end of the drop", |window| window.drop_finished);
+        compositor.close();
+    });
+    assert_eq!(log.len(), 2, "{log:?}");
 }
