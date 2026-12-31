@@ -359,6 +359,17 @@ impl WindowGlyphKey {
             is_emoji: params.is_emoji,
         }
     }
+
+    const fn params(self) -> RenderGlyphParams {
+        RenderGlyphParams {
+            font_id: self.font_id,
+            glyph_id: self.glyph_id,
+            font_size: px(f32::from_bits(self.font_size_bits)),
+            subpixel_variant: point(self.subpixel_x, self.subpixel_y),
+            scale_factor: f32::from_bits(self.scale_bits),
+            is_emoji: self.is_emoji,
+        }
+    }
 }
 
 /// Complete window runtime holding layout engine, scene graph, hitboxes, focus tree,
@@ -2381,6 +2392,52 @@ impl Window {
         self.glyph_frame_index = self.glyph_frame_index.wrapping_add(1);
         let _reclaimed_mono = self.glyph_atlas_mono.reclaim_retired(completed);
         let _reclaimed_poly = self.glyph_atlas_poly.reclaim_retired(completed);
+        if let Some(gpu) = self.platform_window.gpu_backend_mut()
+            && gpu.recover_lost_device()
+        {
+            self.restore_glyphs();
+            // The next draw uploads these again.
+            self.render_image_textures.clear();
+            self.refresh();
+        }
+    }
+
+    /// Uploads every cached glyph again after the GPU was lost, each to the
+    /// place it had, because terminal grids remember those places.
+    fn restore_glyphs(&mut self) {
+        let Some(gpu) = self.platform_window.gpu_backend_mut() else {
+            return;
+        };
+        let backend = self.text_system.backend();
+        for (key, tile) in self
+            .glyph_atlas_mono
+            .tiles()
+            .chain(self.glyph_atlas_poly.tiles())
+        {
+            let params = key.params();
+            let raster_bounds = self
+                .glyph_raster_bounds
+                .get(&key)
+                .copied()
+                .unwrap_or_default();
+            let Ok((size, pixels)) = backend.rasterize_glyph(&params, raster_bounds) else {
+                continue;
+            };
+            let Ok(page) = u16::try_from(tile.texture_id.index) else {
+                continue;
+            };
+            if size == tile.bounds.size {
+                let _uploaded = gpu
+                    .upload_atlas_tile(
+                        tile.texture_id.kind,
+                        page,
+                        tile.bounds.origin,
+                        size,
+                        &pixels,
+                    )
+                    .is_ok();
+            }
+        }
     }
 
     /// Returns the number of distinct ordering regions in the last rendered scene.
@@ -4206,80 +4263,109 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn live_text_and_render_image_produce_lit_metal_pixels() {
-        use crate::gpu::MetalGpu;
-        use crate::id::WindowId;
-        use crate::platform::macos::CoreTextBackend;
+    use crate::gpu::MetalGpu as OffscreenGpu;
+    #[cfg(target_os = "linux")]
+    use crate::gpu::WgpuGpu as OffscreenGpu;
+    #[cfg(target_os = "linux")]
+    use crate::platform::linux::CosmicTextBackend as NativeTextBackend;
+    #[cfg(target_os = "macos")]
+    use crate::platform::macos::CoreTextBackend as NativeTextBackend;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct OffscreenWindow {
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        gpu: OffscreenGpu,
+        input_handler: Option<PlatformInputHandler>,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl PlatformWindow for OffscreenWindow {
+        fn bounds(&self) -> Bounds<Pixels> {
+            self.bounds
+        }
+        fn content_size(&self) -> Size<Pixels> {
+            self.bounds.size
+        }
+        fn resize(&mut self, size: Size<Pixels>) {
+            self.bounds.size = size;
+        }
+        fn scale_factor(&self) -> f32 {
+            self.scale_factor
+        }
+        fn mouse_position(&self) -> Point<Pixels> {
+            Point::default()
+        }
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::none()
+        }
+        fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+            self.input_handler = Some(input_handler);
+        }
+        fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+            self.input_handler.take()
+        }
+        fn activate(&self) {}
+        fn is_active(&self) -> bool {
+            true
+        }
+        fn set_title(&mut self, _: &str) {}
+        fn gpu_backend_mut(&mut self) -> Option<&mut dyn GpuBackend> {
+            Some(&mut self.gpu)
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const DEV_W: u32 = 160;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const DEV_H: u32 = 64;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const SCALE: f32 = 2.0;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl OffscreenWindow {
+        fn open() -> (Window, Arc<TextSystem>) {
+            use crate::id::WindowId;
+
+            let gpu = OffscreenGpu::new_offscreen(DEV_W, DEV_H, SCALE).expect("offscreen GPU");
+            let platform_window = Self {
+                bounds: Bounds::new(
+                    Point::default(),
+                    size(px(DEV_W as f32 / SCALE), px(DEV_H as f32 / SCALE)),
+                ),
+                scale_factor: SCALE,
+                gpu,
+                input_handler: None,
+            };
+            let text_system = Arc::new(TextSystem::new(Arc::new(NativeTextBackend::new())));
+            let window = Window::new(
+                AnyWindowHandle::new(WindowId::from(1), TypeId::of::<crate::view::EmptyView>()),
+                Box::new(platform_window),
+                Arc::clone(&text_system),
+                Rc::new(WindowInvalidator::new()),
+            );
+            (window, text_system)
+        }
+
+        fn of(window: &mut Window) -> &mut Self {
+            window
+                .platform_window
+                .as_any_mut()
+                .downcast_mut::<Self>()
+                .expect("OffscreenWindow")
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn paint_text_and_image(
+        window: &mut Window,
+        text_system: &TextSystem,
+        image: &crate::widgets::RenderImage,
+    ) {
         use crate::platform::{TextRun, font};
-        use crate::widgets::RenderImage;
-
-        struct OffscreenMetalWindow {
-            bounds: Bounds<Pixels>,
-            scale_factor: f32,
-            gpu: MetalGpu,
-            input_handler: Option<PlatformInputHandler>,
-        }
-
-        impl PlatformWindow for OffscreenMetalWindow {
-            fn bounds(&self) -> Bounds<Pixels> {
-                self.bounds
-            }
-            fn content_size(&self) -> Size<Pixels> {
-                self.bounds.size
-            }
-            fn resize(&mut self, size: Size<Pixels>) {
-                self.bounds.size = size;
-            }
-            fn scale_factor(&self) -> f32 {
-                self.scale_factor
-            }
-            fn mouse_position(&self) -> Point<Pixels> {
-                Point::default()
-            }
-            fn modifiers(&self) -> Modifiers {
-                Modifiers::none()
-            }
-            fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-                self.input_handler = Some(input_handler);
-            }
-            fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
-                self.input_handler.take()
-            }
-            fn activate(&self) {}
-            fn is_active(&self) -> bool {
-                true
-            }
-            fn set_title(&mut self, _: &str) {}
-            fn gpu_backend_mut(&mut self) -> Option<&mut dyn GpuBackend> {
-                Some(&mut self.gpu)
-            }
-            fn as_any_mut(&mut self) -> &mut dyn Any {
-                self
-            }
-        }
-
-        const DEV_W: u32 = 160;
-        const DEV_H: u32 = 64;
-        const SCALE: f32 = 2.0;
-
-        let gpu = MetalGpu::new_offscreen(DEV_W, DEV_H, SCALE).expect("offscreen MetalGpu");
-        let platform_window = OffscreenMetalWindow {
-            bounds: Bounds::new(
-                Point::default(),
-                size(px(DEV_W as f32 / SCALE), px(DEV_H as f32 / SCALE)),
-            ),
-            scale_factor: SCALE,
-            gpu,
-            input_handler: None,
-        };
-        let text_system = Arc::new(TextSystem::new(Arc::new(CoreTextBackend::new())));
-        let mut window = Window::new(
-            AnyWindowHandle::new(WindowId::from(1), TypeId::of::<crate::view::EmptyView>()),
-            Box::new(platform_window),
-            Arc::clone(&text_system),
-            Rc::new(WindowInvalidator::new()),
-        );
 
         let app_cell = App::new_for_test(Rc::new(HeadlessPlatform::new()));
         let mut app_guard = app_cell.borrow_mut();
@@ -4299,29 +4385,31 @@ mod tests {
         };
         let shaped = text_system.shape_line(text, px(16.0), &[run], None);
         shaped
-            .paint(point(px(4.0), px(4.0)), px(20.0), &mut window, app)
+            .paint(point(px(4.0), px(4.0)), px(20.0), window, app)
             .expect("ShapedLine::paint");
 
-        // 2. Paint a 16x16 solid red RenderImage in the right half (logical x: 56..72, y: 8..24).
-        let red_rgba: Vec<u8> = [255_u8, 0, 0, 255].repeat(16 * 16);
-        let red_image = RenderImage::from_rgba(16, 16, red_rgba).expect("RenderImage::from_rgba");
+        // 2. Paint the image in the right half (logical x: 56..72, y: 8..24).
         window.paint_image(
             Bounds::new(point(px(56.0), px(8.0)), size(px(16.0), px(16.0))),
             Corners::all(px(0.0)),
-            &red_image,
+            image,
             false,
         );
 
         window.next_frame.scene.finish();
         std::mem::swap(&mut window.rendered_frame, &mut window.next_frame);
         window.present_to_platform();
+    }
 
-        let pw = window
-            .platform_window
-            .as_any_mut()
-            .downcast_mut::<OffscreenMetalWindow>()
-            .expect("OffscreenMetalWindow");
-        let bgra = pw
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn live_text_and_render_image_produce_lit_pixels() {
+        let (mut window, text_system) = OffscreenWindow::open();
+        let red_rgba: Vec<u8> = [255_u8, 0, 0, 255].repeat(16 * 16);
+        let red_image = crate::widgets::RenderImage::from_rgba(16, 16, red_rgba)
+            .expect("RenderImage::from_rgba");
+        paint_text_and_image(&mut window, &text_system, &red_image);
+        let bgra = OffscreenWindow::of(&mut window)
             .gpu
             .readback_offscreen_bgra()
             .expect("readback_offscreen_bgra");
@@ -4358,6 +4446,46 @@ mod tests {
             }
         }
         assert!(red_image_pixels > 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_lost_gpu_is_replaced_and_draws_the_same_frame() {
+        let (mut window, text_system) = OffscreenWindow::open();
+        let image = crate::widgets::RenderImage::from_rgba(1, 1, vec![255, 0, 0, 255])
+            .expect("RenderImage::from_rgba");
+        let pixels = |window: &mut Window| {
+            OffscreenWindow::of(window)
+                .gpu
+                .readback_offscreen_bgra()
+                .expect("readback_offscreen_bgra")
+        };
+        paint_text_and_image(&mut window, &text_system, &image);
+        let before = pixels(&mut window);
+        let cached = window.glyph_atlas_mono.tile_count();
+        assert!(cached > 0);
+        window.dirty = false;
+
+        OffscreenWindow::of(&mut window).gpu.lose_device();
+        window.present_to_platform();
+        assert!(window.dirty, "the window must draw again");
+        assert!(window.render_image_textures.is_empty());
+
+        // The glyphs are back in place: the old scene draws them, without the image.
+        window.present_to_platform();
+        let restored = pixels(&mut window);
+        let text = |pixels: &[u8]| -> Vec<u8> {
+            pixels
+                .chunks(DEV_W as usize * 4)
+                .flat_map(|row| row[..96 * 4].to_vec())
+                .collect()
+        };
+        assert!(text(&restored).iter().any(|byte| *byte > 20));
+        assert_eq!(text(&restored), text(&before));
+
+        paint_text_and_image(&mut window, &text_system, &image);
+        assert_eq!(window.glyph_atlas_mono.tile_count(), cached);
+        assert_eq!(pixels(&mut window), before);
     }
 
     #[test]
