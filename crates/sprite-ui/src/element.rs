@@ -1069,10 +1069,8 @@ impl Interactivity {
         paint_inner: impl FnOnce(&mut Window, &mut App),
     ) {
         if let Some(hb) = hitbox {
-            if let Some(cursor) = style.mouse_cursor
-                && hb.is_hovered(window)
-            {
-                window.set_cursor_style(cursor);
+            if let Some(cursor) = style.mouse_cursor {
+                window.set_hitbox_cursor_style(hb.id, cursor);
             }
 
             if let Some(builder) = &self.tooltip_builder

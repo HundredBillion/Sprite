@@ -169,6 +169,7 @@ pub struct PrepaintRange {
     modifiers_listeners: Range<usize>,
     frame_focus_listeners: Range<usize>,
     input_handlers: Range<usize>,
+    cursor_styles: Range<usize>,
     tab_ops: Range<usize>,
     debug_bounds: Range<usize>,
     focus_nodes: Range<usize>,
@@ -201,6 +202,9 @@ impl PrepaintRange {
         if self.input_handlers.is_empty() {
             self.input_handlers = paint_range.input_handlers;
         }
+        if self.cursor_styles.is_empty() {
+            self.cursor_styles = paint_range.cursor_styles;
+        }
     }
 }
 
@@ -216,6 +220,7 @@ pub struct PrepaintIndex {
     modifiers_listeners: usize,
     frame_focus_listeners: usize,
     input_handlers: usize,
+    cursor_styles: usize,
     tab_ops: usize,
     debug_bounds: usize,
     focus_nodes: usize,
@@ -234,6 +239,7 @@ impl PrepaintIndex {
             modifiers_listeners: self.modifiers_listeners..end.modifiers_listeners,
             frame_focus_listeners: self.frame_focus_listeners..end.frame_focus_listeners,
             input_handlers: self.input_handlers..end.input_handlers,
+            cursor_styles: self.cursor_styles..end.cursor_styles,
             tab_ops: self.tab_ops..end.tab_ops,
             debug_bounds: self.debug_bounds..end.debug_bounds,
             focus_nodes: self.focus_nodes..end.focus_nodes,
@@ -293,7 +299,9 @@ struct Frame {
     recorded_focus_ops: Vec<Option<FocusId>>,
     recorded_view_ops: Vec<Option<EntityId>>,
     active_tooltip: Option<ActiveTooltip>,
-    cursor_style: CursorStyle,
+    /// Pointer shapes asked for, the topmost last. A shape without a hitbox
+    /// applies everywhere.
+    cursor_styles: Vec<(Option<HitboxId>, CursorStyle)>,
 }
 
 impl Frame {
@@ -317,7 +325,7 @@ impl Frame {
         self.recorded_focus_ops.clear();
         self.recorded_view_ops.clear();
         self.active_tooltip = None;
-        self.cursor_style = CursorStyle::Arrow;
+        self.cursor_styles.clear();
     }
 }
 
@@ -980,8 +988,26 @@ impl Window {
 
     /// Sets the cursor style for the current frame.
     pub fn set_cursor_style(&mut self, style: CursorStyle) {
-        self.next_frame.cursor_style = style;
+        self.next_frame.cursor_styles.push((None, style));
         self.platform_window.set_cursor_style(style);
+    }
+
+    /// Sets the cursor style while the pointer is over `hitbox`.
+    pub(crate) fn set_hitbox_cursor_style(&mut self, hitbox: HitboxId, style: CursorStyle) {
+        self.next_frame.cursor_styles.push((Some(hitbox), style));
+        if self.is_hitbox_hovered(hitbox) {
+            self.platform_window.set_cursor_style(style);
+        }
+    }
+
+    /// The cursor style that the last drawn frame asks for at the pointer.
+    fn wanted_cursor_style(&self) -> CursorStyle {
+        self.rendered_frame
+            .cursor_styles
+            .iter()
+            .rev()
+            .find(|(hitbox, _)| hitbox.is_none_or(|hitbox| self.is_hitbox_hovered(hitbox)))
+            .map_or_else(CursorStyle::default, |(_, style)| *style)
     }
 
     /// Sets the OS window title.
@@ -1259,6 +1285,7 @@ impl Window {
             modifiers_listeners: self.next_frame.modifiers_listeners.len(),
             frame_focus_listeners: self.next_frame.frame_focus_listeners.len(),
             input_handlers: self.next_frame.input_handlers.len(),
+            cursor_styles: self.next_frame.cursor_styles.len(),
             tab_ops: self.next_frame.tab_stops.paint_index(),
             debug_bounds: self.next_frame.debug_bounds_log.len(),
             focus_nodes: self.next_frame.recorded_focus_ops.len(),
@@ -1340,6 +1367,17 @@ impl Window {
                     hitbox_id: mapped,
                     listener: entry.listener.clone(),
                 });
+            }
+        }
+
+        if let Some(slice) = self
+            .rendered_frame
+            .cursor_styles
+            .get(range.cursor_styles.clone())
+        {
+            for (hitbox, style) in slice {
+                let mapped = hitbox.map(|id| hitbox_remap.get(&id).copied().unwrap_or(id));
+                self.next_frame.cursor_styles.push((mapped, *style));
             }
         }
 
@@ -2348,6 +2386,8 @@ impl Window {
             .hit_test_hitboxes(self.mouse_position, false)
             .into_iter()
             .collect();
+        self.platform_window
+            .wanted_cursor_style(self.wanted_cursor_style());
 
         let mut registered_ids: Vec<EntityId> =
             self.rendered_frame.dispatch_tree.view_ids().collect();
@@ -2668,6 +2708,8 @@ impl Window {
             &mut self.rendered_frame.hovered_hitboxes,
             new_hovered.clone(),
         );
+        self.platform_window
+            .wanted_cursor_style(self.wanted_cursor_style());
 
         let hover_entries = self.rendered_frame.hover_listeners.clone();
         for entry in &hover_entries {
@@ -2714,6 +2756,8 @@ impl Window {
 
     fn dispatch_mouse_exit(&mut self, ev: &MouseExitEvent, cx: &mut App) {
         let prev_hovered = std::mem::take(&mut self.rendered_frame.hovered_hitboxes);
+        self.platform_window
+            .wanted_cursor_style(self.wanted_cursor_style());
         let hover_entries = self.rendered_frame.hover_listeners.clone();
         for entry in &hover_entries {
             if prev_hovered.contains(&entry.hitbox_id) {
@@ -3812,6 +3856,67 @@ mod tests {
                 .expect("normal drop");
         }
         assert_eq!(dropped_count.get(), 1);
+    }
+
+    #[test]
+    fn a_cached_view_keeps_its_cursor_style_and_moving_away_ends_it() {
+        use crate::element::ParentElement as _;
+        use crate::style::{StyleRefinement, Styled as _};
+        use crate::view::Render;
+        use crate::widgets::div;
+
+        struct Link;
+        impl Render for Link {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> impl crate::element::IntoElement {
+                div().w(px(80.0)).h(px(40.0)).cursor_pointer()
+            }
+        }
+        struct Host(AnyView);
+        impl Render for Host {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> impl crate::element::IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        let app_cell = App::new_for_test(Rc::new(HeadlessPlatform::new()));
+        let mut app = app_cell.borrow_mut();
+        let window = app
+            .open_window(WindowOptions::default(), |_, cx| {
+                let link = AnyView::from(cx.new(|_| Link))
+                    .cached(StyleRefinement::default().w(px(80.0)).h(px(40.0)));
+                cx.new(|_| Host(link))
+            })
+            .expect("open");
+        window
+            .into_any()
+            .update(&mut *app, |_, window, cx| {
+                window.draw(cx);
+                let event = |x| {
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(x), px(20.0)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    })
+                };
+                window.dispatch_event(event(200.0), cx);
+                assert_eq!(window.wanted_cursor_style(), CursorStyle::Arrow);
+                window.dispatch_event(event(20.0), cx);
+                assert_eq!(window.wanted_cursor_style(), CursorStyle::PointingHand);
+                // The second frame reuses the link from the first.
+                window.draw(cx);
+                assert_eq!(window.wanted_cursor_style(), CursorStyle::PointingHand);
+                window.dispatch_event(event(200.0), cx);
+                assert_eq!(window.wanted_cursor_style(), CursorStyle::Arrow);
+            })
+            .expect("update");
     }
 
     #[test]

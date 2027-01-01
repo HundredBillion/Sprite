@@ -30,6 +30,9 @@ struct Varying {
     @location(2) @interpolate(flat) border: vec4<f32>,
     @location(3) @interpolate(flat) stop0: vec4<f32>,
     @location(4) @interpolate(flat) stop1: vec4<f32>,
+    @location(5) @interpolate(flat) clip: vec4<f32>,
+    // One color, with square corners and no border.
+    @location(6) @interpolate(flat) plain: u32,
 }
 
 @vertex
@@ -46,6 +49,11 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
         out.stop0 = srgb_to_oklab(out.stop0);
         out.stop1 = srgb_to_oklab(out.stop1);
     }
+    out.clip = quad.clip;
+    let square = all(quad.corner_radii <= vec4<f32>(0.0));
+    let borderless = all(quad.border_widths <= vec4<f32>(0.0));
+    let one_color = quad.background != GRADIENT && quad.background != STRIPES;
+    out.plain = select(0u, 1u, square && borderless && one_color);
     return out;
 }
 
@@ -108,10 +116,15 @@ fn inner_distance(corner_to_point: vec2<f32>, corner_center_to_point: vec2<f32>,
 
 @fragment
 fn fragment(in: Varying) -> @location(0) vec4<f32> {
-    let quad = quads[in.index];
-    if !inside(in.position.xy, quad.clip) {
+    if !inside(in.position.xy, in.clip) {
         return vec4<f32>(0.0);
     }
+    // Backgrounds cover the whole window, and loading the quad for each of
+    // their pixels takes most of the frame.
+    if in.plain != 0u {
+        return in.solid;
+    }
+    let quad = quads[in.index];
     let from_origin = in.position.xy - quad.bounds.xy;
     let half_size = quad.bounds.zw * 0.5;
     let from_center = from_origin - half_size;

@@ -146,10 +146,9 @@ terminfo, and `vendor/ghostty` skips terminfo emission on Windows targets.
 
 ## Building it
 
-> **Linux: use v0.9.1 for now.** v0.10.0 and later can't open a window on Linux
-> until [#192](https://github.com/HundredBillion/Sprite/issues/192) is done.
-> Installing from a newer checkout replaces a working Sprite with one that
-> doesn't open. Run `git checkout v0.9.1` first.
+> **Until the release after v0.10.2, use `packaging/update.sh` on Linux.** It
+> builds your checkout. The commands below build the tag named in `PKGBUILD`,
+> and v0.10.0 to v0.10.2 can't open a window on Linux.
 
 ~~~bash
 cd packaging
