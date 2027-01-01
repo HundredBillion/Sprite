@@ -9,6 +9,10 @@ mod device;
 mod instances;
 mod pipelines;
 #[cfg(test)]
+#[path = "../pixel_tests.rs"]
+#[allow(clippy::duplicate_mod, reason = "each renderer runs the same tests")]
+mod pixel_tests;
+#[cfg(test)]
 mod tests;
 
 use std::ops::Range;
@@ -20,11 +24,12 @@ use rustc_hash::FxHashMap;
 
 use self::device::{Device, Target};
 use self::instances::{
-    FrameUniforms, Glyph, GridUniforms, PathVertex, Quad, Shadow, Sprite, Underline, rect,
+    FrameUniforms, Glyph, GridUniforms, PathVertex, Quad, Shadow, Sprite, Underline,
 };
 use self::pipelines::{Layouts, Pipelines};
 use crate::geometry::{Bounds, DevicePixels, Point, ScaledPixels, Size};
 use crate::gpu::atlas::{ATLAS_BYTE_CAP, DEFAULT_ATLAS_PAGE_SIZE};
+use crate::gpu::shading::rect;
 use crate::gpu::{
     AtlasTextureKind, GlyphPrimitive, GpuBackend, GpuError, GridCellInstance,
     GridDecorationInstance, PathPrimitive, QuadPrimitive, ShadowPrimitive, SpritePrimitive,

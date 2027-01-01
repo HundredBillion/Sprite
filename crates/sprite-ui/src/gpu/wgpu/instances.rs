@@ -6,14 +6,11 @@ use bytemuck::{Pod, Zeroable};
 use crate::geometry::{
     BackgroundTag, BorderStyle, Bounds, ColorSpace, Corners, Hsla, ScaledPixels,
 };
+use crate::gpu::shading::{TEXT_CONTRAST, TEXT_GAMMA, finite_or, rect, source_rect};
 use crate::gpu::{
     AtlasTextureKind, GlyphPrimitive, PathPrimitive, QuadPrimitive, ShadowPrimitive,
     TexturePlacementRef, UnderlinePrimitive,
 };
-
-// The text gamma and contrast of the Metal renderer, which are v0.9.1's.
-const NORM13: f32 = (65536.0_f64 / (255.0 * 255.0) * 4.0) as f32;
-const NORM24: f32 = (256.0_f64 / 255.0 * 4.0) as f32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -28,14 +25,9 @@ impl FrameUniforms {
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             viewport: [width as f32, height as f32],
-            text_contrast: 1.0,
+            text_contrast: TEXT_CONTRAST,
             pad: 0.0,
-            text_gamma: [
-                (0.1469 / 4.0) * NORM13,
-                (-0.8911 / 4.0) * NORM24,
-                (1.4644 / 4.0) * NORM13,
-                (-0.3234 / 4.0) * NORM24,
-            ],
+            text_gamma: TEXT_GAMMA,
         }
     }
 }
@@ -125,17 +117,6 @@ pub(super) struct PathVertex {
     pad: [f32; 2],
 }
 
-/// Returns `bounds` for a shader, or `None` if it covers nothing.
-pub(super) fn rect(bounds: Bounds<ScaledPixels>) -> Option<[f32; 4]> {
-    let rect = [
-        bounds.origin.x.0,
-        bounds.origin.y.0,
-        bounds.size.width.0,
-        bounds.size.height.0,
-    ];
-    (rect.iter().all(|side| side.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0).then_some(rect)
-}
-
 const fn hsla(color: Hsla) -> [f32; 4] {
     [color.h, color.s, color.l, color.a]
 }
@@ -147,10 +128,6 @@ const fn corners(radii: Corners<ScaledPixels>) -> [f32; 4] {
         radii.bottom_right.0,
         radii.bottom_left.0,
     ]
-}
-
-const fn finite_or(value: f32, fallback: f32) -> f32 {
-    if value.is_finite() { value } else { fallback }
 }
 
 impl Quad {
@@ -240,15 +217,6 @@ impl Glyph {
     }
 }
 
-/// Clamps one axis of a source rectangle to the image: its start and length.
-fn source_axis(start: f32, length: f32) -> [f32; 2] {
-    if !start.is_finite() || !length.is_finite() || length <= 0.0 {
-        return [0.0; 2];
-    }
-    let from = start.clamp(0.0, 1.0);
-    [from, (start + length).clamp(from, 1.0) - from]
-}
-
 impl Sprite {
     pub fn new(
         bounds: Bounds<ScaledPixels>,
@@ -256,12 +224,10 @@ impl Sprite {
         source: Bounds<f32>,
         opacity: f32,
     ) -> Option<Self> {
-        let [left, width] = source_axis(source.origin.x, source.size.width);
-        let [top, height] = source_axis(source.origin.y, source.size.height);
         Some(Self {
             bounds: rect(bounds)?,
             clip: rect(clip)?,
-            source: [left, top, width, height],
+            source: source_rect(source),
             opacity: finite_or(opacity, 0.0).clamp(0.0, 1.0),
             pad: [0.0; 3],
         })
@@ -319,13 +285,5 @@ mod tests {
         assert_eq!(size_of::<Glyph>(), 80);
         assert_eq!(size_of::<Sprite>(), 64);
         assert_eq!(size_of::<PathVertex>(), 48);
-    }
-
-    #[test]
-    fn a_source_rectangle_stays_inside_the_image() {
-        assert_eq!(source_axis(0.25, 0.5), [0.25, 0.5]);
-        assert_eq!(source_axis(-0.5, 1.0), [0.0, 0.5]);
-        assert_eq!(source_axis(0.75, 1.0), [0.75, 0.25]);
-        assert_eq!(source_axis(f32::NAN, 1.0), [0.0, 0.0]);
     }
 }
