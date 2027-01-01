@@ -25,7 +25,7 @@ use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
-    self, WpCursorShapeDeviceV1,
+    Shape, WpCursorShapeDeviceV1,
 };
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
@@ -44,6 +44,9 @@ use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
+use super::clipboard::Clipboard;
+use super::links;
+use super::text_input::TextInput;
 use super::window::{WaylandWindow, WindowInner};
 use crate::geometry::{Bounds, Pixels, Point, Size, point, px, size};
 use crate::input::{
@@ -52,7 +55,8 @@ use crate::input::{
 };
 use crate::platform::linux::Keyboard;
 use crate::platform::{
-    AnyWindowHandle, DisplayId, PlatformDisplay, PlatformError, Result, WindowParams,
+    AnyWindowHandle, ClipboardItem, CursorStyle, DisplayId, PlatformDisplay, PlatformError, Result,
+    WindowParams,
 };
 
 /// How far one notch of a mouse wheel scrolls.
@@ -197,11 +201,62 @@ impl Scroll {
 struct Pointer {
     device: Option<WlPointer>,
     cursor: Option<WpCursorShapeDeviceV1>,
+    style: CursorStyle,
+    /// When the pointer entered the window, which allows changing its shape.
+    entered: u32,
     window: Option<Rc<WindowInner>>,
     position: Point<Pixels>,
     pressed: Option<MouseButton>,
     clicks: Clicks,
     scroll: Scroll,
+}
+
+impl Pointer {
+    /// Tells the compositor which shape the pointer has.
+    fn show_style(&self) {
+        if let Some(shape) = shape(self.style) {
+            if let Some(cursor) = &self.cursor {
+                cursor.set_shape(self.entered, shape);
+            }
+        } else if let Some(device) = &self.device {
+            device.set_cursor(self.entered, None, 0, 0);
+        }
+    }
+}
+
+/// The compositor's name for a style, or nothing for a hidden pointer.
+const fn shape(style: CursorStyle) -> Option<Shape> {
+    Some(match style {
+        CursorStyle::Arrow => Shape::Default,
+        CursorStyle::IBeam => Shape::Text,
+        CursorStyle::Crosshair => Shape::Crosshair,
+        CursorStyle::ClosedHand => Shape::Grabbing,
+        CursorStyle::OpenHand => Shape::Grab,
+        CursorStyle::PointingHand => Shape::Pointer,
+        CursorStyle::ResizeLeft => Shape::WResize,
+        CursorStyle::ResizeRight => Shape::EResize,
+        CursorStyle::ResizeLeftRight => Shape::EwResize,
+        CursorStyle::ResizeUp => Shape::NResize,
+        CursorStyle::ResizeDown => Shape::SResize,
+        CursorStyle::ResizeUpDown => Shape::NsResize,
+        CursorStyle::ResizeUpLeftDownRight => Shape::NwseResize,
+        CursorStyle::ResizeUpRightDownLeft => Shape::NeswResize,
+        CursorStyle::ResizeColumn => Shape::ColResize,
+        CursorStyle::ResizeRow => Shape::RowResize,
+        CursorStyle::IBeamCursorForVerticalLayout => Shape::VerticalText,
+        CursorStyle::OperationNotAllowed => Shape::NotAllowed,
+        CursorStyle::DragLink => Shape::Alias,
+        CursorStyle::DragCopy => Shape::Copy,
+        CursorStyle::ContextualMenu => Shape::ContextMenu,
+        CursorStyle::None => return None,
+    })
+}
+
+/// What a token from the compositor is for.
+enum Token {
+    /// Bringing this window to the front.
+    Activate(WlSurface),
+    OpenUrl(String),
 }
 
 struct Seat {
@@ -232,6 +287,8 @@ struct Shared {
     windows: RefCell<HashMap<ObjectId, Rc<WindowInner>>>,
     outputs: RefCell<HashMap<ObjectId, Output>>,
     seat: RefCell<Seat>,
+    clipboard: RefCell<Clipboard>,
+    text_input: RefCell<TextInput>,
     /// Tests have no compositor that can show frames.
     #[cfg(test)]
     draws: Cell<bool>,
@@ -243,9 +300,12 @@ impl Client {
         globals: &GlobalList,
         queue: &QueueHandle<Self>,
     ) -> Result<Self> {
+        let bound = Rc::new(Globals::bind(globals, queue)?);
+        let clipboard = Clipboard::new(globals, &bound.seat, queue);
+        let text_input = TextInput::new(globals, &bound.seat, queue);
         let this = Self(Rc::new(Shared {
             connection: connection.clone(),
-            globals: Rc::new(Globals::bind(globals, queue)?),
+            globals: bound,
             quitting: Cell::new(false),
             windows: RefCell::default(),
             outputs: RefCell::default(),
@@ -259,6 +319,8 @@ impl Client {
                 just_entered: false,
                 serial: 0,
             }),
+            clipboard: RefCell::new(clipboard),
+            text_input: RefCell::new(text_input),
             #[cfg(test)]
             draws: Cell::new(true),
         }));
@@ -339,7 +401,7 @@ impl Client {
         }
     }
 
-    fn window(&self, surface: &ObjectId) -> Option<Rc<WindowInner>> {
+    pub fn window(&self, surface: &ObjectId) -> Option<Rc<WindowInner>> {
         self.0.windows.borrow().get(surface).cloned()
     }
 
@@ -360,6 +422,57 @@ impl Client {
         self.0.seat.borrow().capslock
     }
 
+    pub fn clipboard(&self) -> &RefCell<Clipboard> {
+        &self.0.clipboard
+    }
+
+    pub fn text_input(&self) -> &RefCell<TextInput> {
+        &self.0.text_input
+    }
+
+    pub fn copy(&self, item: ClipboardItem) {
+        let serial = self.0.seat.borrow().serial;
+        let mut clipboard = self.0.clipboard.borrow_mut();
+        clipboard.write(item, serial, &self.0.globals.queue);
+    }
+
+    /// Waits for the program that has the text, but not for long.
+    pub fn paste(&self) -> Option<ClipboardItem> {
+        self.0.clipboard.borrow().read(&self.0.connection)
+    }
+
+    /// Changes the pointer while it is over the window.
+    pub fn set_cursor_style(&self, surface: &ObjectId, style: CursorStyle) {
+        let mut seat = self.0.seat.borrow_mut();
+        let pointer = &mut seat.pointer;
+        let is_over = |window: &Rc<WindowInner>| window.surface().id() == *surface;
+        if pointer.style == style || !pointer.window.as_ref().is_some_and(is_over) {
+            return;
+        }
+        pointer.style = style;
+        pointer.show_style();
+    }
+
+    /// Opens a link, after asking for a token that lets the browser come to
+    /// the front.
+    pub fn open_url(&self, url: &str) {
+        let globals = &self.0.globals;
+        let seat = self.0.seat.borrow();
+        let Some((activation, window)) = globals.activation.as_ref().zip(
+            seat.keyboard_window
+                .as_ref()
+                .or(seat.pointer.window.as_ref()),
+        ) else {
+            links::open(url, None);
+            return;
+        };
+        let purpose = Token::OpenUrl(url.to_owned());
+        let token = activation.get_activation_token(&globals.queue, purpose);
+        token.set_serial(seat.serial, &globals.seat);
+        token.set_surface(window.surface());
+        token.commit();
+    }
+
     /// Asks the compositor to bring a window to the front. It may only mark
     /// the window as wanting attention, for which it needs the `app_id`.
     pub fn activate(&self, surface: &WlSurface, app_id: Option<&str>) {
@@ -367,7 +480,8 @@ impl Client {
         let Some(activation) = &globals.activation else {
             return;
         };
-        let token = activation.get_activation_token(&globals.queue, surface.clone());
+        let token =
+            activation.get_activation_token(&globals.queue, Token::Activate(surface.clone()));
         if let Some(app_id) = app_id {
             token.set_app_id(app_id.to_owned());
         }
@@ -482,6 +596,7 @@ impl Client {
         if let Some((window, unfinished)) = keyboard_window.zip(unfinished) {
             window.key(unfinished);
         }
+        self.stop_composing();
         let (window, event) = {
             let mut seat = self.0.seat.borrow_mut();
             let first_mouse = std::mem::take(&mut seat.just_entered);
@@ -608,6 +723,7 @@ impl Dispatch<WlCallback, ObjectId> for Client {
             && let Some(window) = this.window(surface)
         {
             window.frame();
+            this.follow_cursor(&window);
         }
     }
 }
@@ -691,22 +807,28 @@ impl Dispatch<WpFractionalScaleV1, ObjectId> for Client {
     }
 }
 
-impl Dispatch<XdgActivationTokenV1, WlSurface> for Client {
+impl Dispatch<XdgActivationTokenV1, Token> for Client {
     fn event(
         this: &mut Self,
         token: &XdgActivationTokenV1,
         event: xdg_activation_token_v1::Event,
-        surface: &WlSurface,
+        purpose: &Token,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_activation_token_v1::Event::Done { token: granted } = event {
-            token.destroy();
-            if let Some(activation) = &this.0.globals.activation
-                && this.window(&surface.id()).is_some()
-            {
-                activation.activate(granted, surface);
+        let xdg_activation_token_v1::Event::Done { token: granted } = event else {
+            return;
+        };
+        token.destroy();
+        match purpose {
+            Token::Activate(surface) => {
+                if let Some(activation) = &this.0.globals.activation
+                    && this.window(&surface.id()).is_some()
+                {
+                    activation.activate(granted, surface);
+                }
             }
+            Token::OpenUrl(url) => links::open(url, Some(&granted)),
         }
     }
 }
@@ -877,9 +999,9 @@ impl Dispatch<WlPointer, ()> for Client {
                     pointer.pressed = None;
                     pointer.window.clone_from(&window);
                     // The pointer keeps its last shape until someone sets one.
-                    if let Some(cursor) = &pointer.cursor {
-                        cursor.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
-                    }
+                    pointer.entered = serial;
+                    pointer.style = CursorStyle::default();
+                    pointer.show_style();
                 }
                 if let Some(window) = window {
                     window.set_hovered(true);

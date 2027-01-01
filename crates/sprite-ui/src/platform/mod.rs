@@ -1761,6 +1761,11 @@ pub trait PlatformWindow {
     /// Sets the cursor style for this window.
     fn set_cursor_style(&self, _style: CursorStyle) {}
 
+    /// Says which cursor style the window wants now, after each frame and each
+    /// pointer move: the arrow if nothing under the pointer wants another. For
+    /// platforms that keep the last style until told otherwise.
+    fn wanted_cursor_style(&self, _style: CursorStyle) {}
+
     /// Registers the frame callback.
     fn on_request_frame(&self, _callback: Box<dyn FnMut(RequestFrameOptions)>) {}
 

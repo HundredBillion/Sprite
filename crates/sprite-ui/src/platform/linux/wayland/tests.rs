@@ -10,16 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use wayland_client::Connection;
+use wayland_server::protocol::wl_keyboard::KeyState;
 
-use self::compositor::{Compositor, Offers};
-use super::WaylandPlatform;
+use self::compositor::{Compositor, Offered, Offers};
+use super::{WaylandPlatform, links};
 use crate::app::{App, AppContext as _, Application, Context};
-use crate::element::{IntoElement, ParentElement as _};
+use crate::element::{InteractiveElement as _, IntoElement, ParentElement as _};
 use crate::focus::FocusHandle;
-use crate::geometry::{Bounds, Pixels, Point, px, size};
-use crate::input::{EntityInputHandler, UTF16Selection};
+use crate::geometry::{Bounds, Pixels, Point, point, px, size};
+use crate::input::{EntityInputHandler, ExternalPaths, UTF16Selection};
 use crate::platform::linux::Keyboard;
-use crate::platform::{ClipboardItem, Platform as _, TitlebarOptions, WindowBounds, WindowOptions};
+use crate::platform::{ClipboardItem, TitlebarOptions, WindowBounds, WindowOptions};
 use crate::view::Render;
 use crate::window::Window;
 use crate::{Styled as _, canvas, div};
@@ -31,6 +32,8 @@ struct Editor {
     focus: FocusHandle,
     log: Log,
     marked: Option<Range<usize>>,
+    /// How many times text arrived. Each moves the cursor.
+    typed: usize,
     seen: Option<(f32, f32, f32)>,
 }
 
@@ -49,7 +52,12 @@ impl Render for Editor {
         }
         let editor = cx.entity();
         let focus = self.focus.clone();
-        div().size_full().child(
+        let files = cx.listener(|editor, paths: &ExternalPaths, _, _| {
+            editor.note(format!("files {:?}", paths.paths()));
+        });
+        // The pointer is a hand over a strip at the left.
+        let strip = div().absolute().w(px(100.0)).h_full().cursor_pointer();
+        div().size_full().on_drop(files).child(strip).child(
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, cx| {
@@ -94,7 +102,17 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         self.marked = None;
+        self.typed += 1;
         self.note(format!("text {text}"));
+        match text {
+            "o" => cx.open_url("https://example.com/"),
+            "c" => cx.write_to_clipboard(ClipboardItem::new_string("copied".to_owned())),
+            "v" => {
+                let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+                self.note(format!("pasted {pasted:?}"));
+            }
+            _ => {}
+        }
         cx.notify();
     }
 
@@ -122,7 +140,8 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        None
+        let left = px(self.typed as f32 * 10.0);
+        Some(Bounds::new(point(left, px(5.0)), size(px(10.0), px(20.0))))
     }
 
     fn character_index_for_point(
@@ -180,6 +199,7 @@ fn open(cx: &mut App, log: Log) {
             focus,
             log,
             marked: None,
+            typed: 0,
             seen: None,
         })
     })
@@ -309,13 +329,182 @@ fn a_failed_connection_says_what_sprite_needs() {
     assert!(none.contains("needs a Wayland session"), "{none}");
 }
 
+/// Opens the window and gives it the keyboard.
+fn ready(compositor: &Compositor, log: &Log) {
+    compositor.configure(0, 0);
+    wait_for_line(log, "size 640x480 at 1");
+    compositor.focus_keyboard();
+}
+
+fn text_offer(data: Option<&str>) -> Offered {
+    Offered {
+        types: vec!["text/html", "text/plain;charset=utf-8"],
+        data: data.map(str::to_owned),
+    }
+}
+
 #[test]
-fn copying_works_within_sprite() {
-    let (ours, theirs) = UnixStream::pair().expect("socket");
-    let _compositor = Compositor::start(theirs, Offers::default());
-    let connection = Connection::from_socket(ours).expect("connection");
-    let platform = WaylandPlatform::with_connection(connection).expect("platform");
-    platform.write_to_clipboard(ClipboardItem::new_string("a".to_owned()));
-    let copied = platform.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(copied.as_deref(), Some("a"));
+fn copied_text_reaches_other_programs_and_sprite_itself() {
+    run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.type_key(compositor::C);
+        compositor.wait("the copy", |window| window.copied_types.len() == 4);
+        assert_eq!(compositor.read_copied(), "copied");
+        compositor.type_key(compositor::V);
+        wait_for_line(log, "pasted Some(\"copied\")");
+        compositor.close();
+    });
+}
+
+#[test]
+fn text_from_another_program_replaces_a_copy() {
+    run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.type_key(compositor::C);
+        compositor.wait("the copy", |window| window.copied_types.len() == 4);
+        compositor.offer(text_offer(Some("one\r\ntwo é")));
+        compositor.type_key(compositor::V);
+        wait_for_line(log, "pasted Some(\"one\\ntwo é\")");
+        compositor.close();
+    });
+}
+
+#[test]
+fn pasting_gives_up_on_a_silent_program() {
+    run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.offer(text_offer(None));
+        compositor.type_key(compositor::V);
+        wait_for_line(log, "pasted None");
+        compositor.type_key(compositor::A);
+        wait_for_line(log, "text a");
+        compositor.close();
+    });
+}
+
+#[test]
+fn a_key_released_during_a_long_wait_does_not_repeat() {
+    let log = run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.offer(text_offer(None));
+        compositor.key(compositor::V, KeyState::Pressed);
+        // Sprite is now waiting for the paste, for longer than the repeat delay.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        compositor.key(compositor::V, KeyState::Released);
+        compositor.type_key(compositor::A);
+        wait_for_line(log, "text a");
+        compositor.close();
+    });
+    let pastes = log.iter().filter(|line| *line == "pasted None").count();
+    assert_eq!(pastes, 1, "{log:?}");
+}
+
+#[test]
+fn dropped_files_reach_the_window_and_other_things_do_not() {
+    let log = run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.drop_at(200.0, 50.0, text_offer(Some("file:///not/a/file")));
+        let files = "file:///a%20b\r\nhttps://example.com/\r\nfile:///c\r\n";
+        compositor.drop_at(
+            200.0,
+            50.0,
+            Offered {
+                types: vec!["text/plain", "text/uri-list"],
+                data: Some(files.to_owned()),
+            },
+        );
+        wait_for_line(log, "files [\"/a b\", \"/c\"]");
+        compositor.wait("the end of the drop", |window| window.drop_finished);
+        compositor.close();
+    });
+    assert_eq!(log.len(), 2, "{log:?}");
+}
+
+#[test]
+fn a_link_opens_with_a_token_for_the_browser() {
+    run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.type_key(compositor::O);
+        let expected = (
+            "https://example.com/".to_owned(),
+            Some("a token".to_owned()),
+        );
+        compositor::wait_until("the link", || {
+            links::OPENED.lock().expect("links").contains(&expected)
+        });
+        compositor.close();
+    });
+}
+
+#[test]
+fn the_pointer_changes_over_links_and_back() {
+    use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+    let is = |shape: Shape| {
+        move |window: &compositor::WindowState| window.pointer_shape == Some(shape.into())
+    };
+    run(Offers::default(), move |compositor, log| {
+        ready(compositor, log);
+        compositor.move_pointer(300.0, 50.0);
+        compositor.wait("an arrow", is(Shape::Default));
+        compositor.move_pointer(50.0, 50.0);
+        compositor.wait("a hand", is(Shape::Pointer));
+        compositor.move_pointer(300.0, 50.0);
+        compositor.wait("an arrow again", is(Shape::Default));
+        compositor.close();
+    });
+}
+
+#[test]
+fn an_input_method_types_each_text_once() {
+    let log = run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.focus_text_input();
+        compositor.wait("the cursor", |window| {
+            window.text_cursor == Some((0, 5, 10, 20))
+        });
+        compositor.compose(None, Some("ni"));
+        compositor.compose(None, Some("nih"));
+        // Finishing a word can start the next one.
+        compositor.compose(Some("你"), Some("h"));
+        compositor.compose(Some("好"), None);
+        // An ordinary key that the input method sends as text.
+        compositor.compose(Some("a"), None);
+        wait_for_line(log, "text a");
+        compositor.wait("the cursor to move", |window| {
+            window.text_cursor == Some((30, 5, 10, 20))
+        });
+        compositor.close();
+    });
+    assert_eq!(
+        log[1..],
+        [
+            "marked ni",
+            "marked nih",
+            "text 你",
+            "marked h",
+            "text 好",
+            "text a"
+        ]
+    );
+}
+
+#[test]
+fn unfinished_text_goes_away_with_a_click_or_the_keyboard() {
+    let log = run(Offers::default(), |compositor, log| {
+        ready(compositor, log);
+        compositor.focus_text_input();
+        compositor.compose(None, Some("ni"));
+        wait_for_line(log, "marked ni");
+        compositor.click(300.0, 10.0);
+        compositor.wait("a fresh start", |window| window.text_enabled == 2);
+        compositor.compose(None, Some("hao"));
+        compositor.leave_text_input();
+        compositor.type_key(compositor::A);
+        wait_for_line(log, "text a");
+        compositor.close();
+    });
+    assert_eq!(
+        log[1..],
+        ["marked ni", "text ", "marked hao", "text ", "text a"]
+    );
 }

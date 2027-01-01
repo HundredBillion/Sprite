@@ -320,6 +320,29 @@ impl Keyboard {
     }
 }
 
+/// The key that types `text`, if that is one plain character.
+pub(super) fn typed_key(text: &str) -> Option<KeyDownEvent> {
+    let character = text.chars().next().filter(|_| text.len() == 1)?;
+    if character != ' ' && !character.is_ascii_graphic() {
+        return None;
+    }
+    let keystroke = normalize_keystroke(RawKeyInput {
+        modifiers: Modifiers {
+            shift: character.is_ascii_uppercase(),
+            ..Modifiers::default()
+        },
+        named_key: (character == ' ').then_some("space"),
+        unmodified: text,
+        with_shift: text,
+        characters: text,
+        printable: Some(text),
+    });
+    Some(KeyDownEvent {
+        keystroke,
+        is_held: false,
+    })
+}
+
 /// The accent that a dead key adds. Pressing a dead key twice types it.
 fn accent(compose: &xkb::compose::State, dead_key: Keysym) -> Option<String> {
     let mut twice =

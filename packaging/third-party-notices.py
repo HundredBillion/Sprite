@@ -117,8 +117,9 @@ def main():
 
     out.write("## Code adapted from GPUI\n\n")
     out.write(
-        "`text.rs`, `keyboard.rs`, `wayland/client.rs` and `wayland/window.rs` in\n"
-        "`crates/sprite-ui/src/platform/linux/` are adapted from GPUI 0.2.2,\n"
+        "`text.rs`, `keyboard.rs`, and `client.rs`, `clipboard.rs`, `text_input.rs`\n"
+        "and `window.rs` in `wayland/`, all in\n"
+        "`crates/sprite-ui/src/platform/linux/`, are adapted from GPUI 0.2.2,\n"
         "copyright Zed Industries, Inc., https://github.com/zed-industries/zed,\n"
         "under Apache-2.0 only. The full text is in `LICENSE-APACHE`.\n\n"
     )
